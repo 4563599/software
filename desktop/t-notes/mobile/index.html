@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+ <meta name="theme-color" content="#ffffff">
+ <meta name="apple-mobile-web-app-capable" content="yes">
+ <meta name="mobile-web-app-capable" content="yes">
+ <meta name="apple-mobile-web-app-title" content="随手记">
+ <meta name="referrer" content="no-referrer">
+ <title>随手记</title>
+ <link rel="icon" href="icon.svg">
+ <link rel="manifest" href="manifest.webmanifest">
+ <link rel="stylesheet" href="style.css">
+ <script src="app.js" type="module"></script>
+</head>
+<body>
+<section id="login" class="login" hidden>
+ <div class="login-intro">
+  <span class="brand-mark">T</span>
+  <h1>随手记</h1>
+  <p>手机上解密，服务器只保存密文</p>
+ </div>
+ <form id="login-form" class="login-form" autocomplete="on">
+  <label class="field">资料库名称<input id="login-name" name="username" required minlength="3" maxlength="40" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+  <label class="field">主密码<input id="login-master" name="password" type="password" required autocomplete="current-password"></label>
+  <label class="check-row"><input id="login-remember" type="checkbox" checked>记住这台手机</label>
+  <button id="login-submit" class="primary wide" type="submit">登录</button>
+  <p id="login-error" class="login-error" role="alert"></p>
+  <p class="login-note">和电脑上的随手记是同一个资料库，用同一个名称和主密码。新资料库请在电脑上创建。</p>
+ </form>
+</section>
+
+<div id="app" class="app" hidden>
+ <main id="tab-records" class="tab" aria-label="记录">
+  <header class="tab-head">
+   <div class="tab-title"><h1>随手记</h1><span id="sync-line" class="sync-line">尚未同步</span></div>
+   <button id="sync-now" class="round soft" type="button" aria-label="立即同步"></button>
+   <button id="new-record" class="round accent" type="button" aria-label="新建记录"></button>
+  </header>
+  <label class="search"><span class="search-icon" aria-hidden="true"></span><input id="record-search" type="search" placeholder="搜索标题、正文、标签、网站" aria-label="搜索记录" autocomplete="off"></label>
+  <nav id="record-chips" class="chips" aria-label="记录类型"></nav>
+  <ul id="record-list" class="list"></ul>
+ </main>
+
+ <main id="tab-todo" class="tab" aria-label="待办" hidden>
+  <header class="tab-head">
+   <div class="tab-title tab-title-row"><h1>待办</h1><span id="todo-count" class="sync-line"></span></div>
+  </header>
+  <div id="todo-add" class="todo-add">
+   <div class="todo-add-row">
+    <span class="todo-plus" aria-hidden="true"></span>
+    <input id="todo-title" placeholder="添加待办" aria-label="新待办的标题" autocomplete="off" enterkeyhint="done">
+    <input id="todo-tag" class="todo-tag-input" placeholder="标签" aria-label="新待办的标签" autocomplete="off" maxlength="40">
+   </div>
+   <textarea id="todo-body" rows="1" placeholder="内容（可不填，可粘贴表格）" aria-label="新待办的内容"></textarea>
+   <div id="todo-tag-picks" class="tag-picks" hidden></div>
+   <div class="todo-add-foot"><button id="todo-submit" class="primary small" type="button">添加</button></div>
+  </div>
+  <nav id="todo-chips" class="chips" aria-label="标签筛选"></nav>
+  <ul id="todo-list" class="list"></ul>
+  <div id="todo-done-head" class="done-head" hidden>
+   <button id="todo-done-toggle" class="text" type="button" aria-expanded="false"></button>
+   <button id="todo-clear" class="text" type="button">清除</button>
+  </div>
+  <ul id="todo-done-list" class="list" hidden></ul>
+ </main>
+
+ <main id="tab-vault" class="tab" aria-label="保险箱" hidden>
+  <header class="tab-head"><div class="tab-title"><h1>保险箱</h1><span class="sync-line">账号和密码</span></div>
+   <button id="new-password" class="round accent" type="button" aria-label="新建账号"></button></header>
+  <label class="search"><span class="search-icon" aria-hidden="true"></span><input id="vault-search" type="search" placeholder="搜索名称、账户、网站" aria-label="搜索账号" autocomplete="off"></label>
+  <ul id="vault-list" class="list"></ul>
+ </main>
+
+ <main id="tab-grammar" class="tab" aria-label="语法学习" hidden>
+  <header class="tab-head">
+   <div class="tab-title"><h1>语法学习</h1><span id="grammar-line" class="sync-line"></span></div>
+   <button id="grammar-refresh" class="round soft" type="button" aria-label="重新读取语法课"></button>
+  </header>
+  <div class="g-nav">
+   <button id="grammar-prev" class="round plain" type="button" aria-label="前一篇"></button>
+   <button id="grammar-date" class="g-date" type="button" aria-expanded="false" aria-controls="grammar-days"><span id="grammar-date-text">语法学习</span><span id="grammar-date-sub" class="g-date-sub"></span></button>
+   <button id="grammar-next" class="round plain" type="button" aria-label="后一篇"></button>
+  </div>
+  <div id="grammar-days" class="g-days" aria-label="语法课列表" hidden></div>
+  <div id="grammar-day" class="g-page"></div>
+ </main>
+
+ <main id="tab-me" class="tab" aria-label="我的" hidden>
+  <header class="tab-head"><div class="tab-title"><h1>我的</h1></div></header>
+  <div id="me-home">
+   <section class="card">
+    <div class="card-row"><span class="card-label">资料库</span><strong id="me-vault"></strong></div>
+    <div class="card-row"><span class="card-label">服务器</span><span id="me-server"></span></div>
+    <div class="card-row"><span class="card-label">同步</span><span id="me-sync"></span><button id="me-sync-now" class="text" type="button">立即同步</button></div>
+   </section>
+   <section class="card">
+    <button id="me-trash" class="card-link" type="button"><span>回收站</span><span id="me-trash-count" class="muted"></span></button>
+    <button id="me-errors" class="card-link" type="button"><span>错误日志</span><span id="me-error-count" class="muted"></span></button>
+   </section>
+   <section class="card">
+    <button id="me-logout" class="card-link danger" type="button"><span>退出登录</span></button>
+   </section>
+   <p class="about">数据在这台手机上用主密码解密，服务器和网络上只有密文。记住这台手机时，解密用的密钥保存在这个浏览器里，退出登录会清除。</p>
+  </div>
+  <div id="me-sub" hidden>
+   <div class="sub-head"><button id="me-back" class="round plain" type="button" aria-label="返回"></button><h2 id="me-sub-title"></h2><button id="me-sub-action" class="text" type="button" hidden></button></div>
+   <ul id="me-sub-list" class="list"></ul>
+  </div>
+ </main>
+
+ <nav id="tabbar" class="tabbar" aria-label="主导航">
+  <button class="tab-btn active" data-tab="records" type="button"><span class="tab-icon" data-icon="layers"></span>记录</button>
+  <button class="tab-btn" data-tab="todo" type="button"><span class="tab-icon" data-icon="list-checks"></span>待办<span id="todo-badge" class="badge" hidden></span></button>
+  <button class="tab-btn" data-tab="vault" type="button"><span class="tab-icon" data-icon="lock"></span>保险箱</button>
+  <button class="tab-btn" data-tab="grammar" type="button"><span class="tab-icon" data-icon="graduation-cap"></span>语法</button>
+  <button class="tab-btn" data-tab="me" type="button"><span class="tab-icon" data-icon="user"></span>我的<span id="me-badge" class="dot" hidden></span></button>
+ </nav>
+</div>
+
+<div id="sheet-layer" class="sheet-layer" hidden>
+ <div id="sheet-scrim" class="scrim"></div>
+ <section id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <div id="sheet-grip" class="sheet-grip"><span></span></div>
+  <div id="sheet-body" class="sheet-body"></div>
+  <div id="sheet-actions" class="sheet-actions"></div>
+ </section>
+</div>
+
+<section id="editor" class="editor" hidden aria-label="编辑记录">
+ <header class="editor-head">
+  <button id="editor-cancel" class="text" type="button">取消</button>
+  <h2 id="editor-title">新建记录</h2>
+  <button id="editor-save" class="primary small" type="button">保存</button>
+ </header>
+ <form id="editor-form" class="editor-form">
+  <label class="field">类型<select id="ed-kind"><option value="note">备忘录</option><option value="prompt">AI 提示词</option><option value="password">账号密码</option><option value="config">配置</option><option value="todo">待办</option></select></label>
+  <label class="field">标题<input id="ed-title" maxlength="200" placeholder="给这条记录起个名字" autocomplete="off"></label>
+  <div id="ed-secret" hidden>
+   <label class="field">账户<input id="ed-account" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+   <label class="field">密码<span class="field-row"><input id="ed-password" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"><button id="ed-reveal" class="round plain" type="button" aria-label="显示或隐藏密码"></button><button id="ed-generate" class="round plain" type="button" aria-label="生成随机密码"></button></span></label>
+   <label class="field">网站<input id="ed-site" placeholder="https://" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></label>
+  </div>
+  <label id="ed-format-row" class="field" hidden>格式<select id="ed-lang"></select></label>
+  <label class="field"><span id="ed-body-label">内容</span><textarea id="ed-body" rows="8" maxlength="50000" placeholder="记录你的想法…（可粘贴表格）"></textarea></label>
+  <label id="ed-note-row" class="field" hidden>说明<textarea id="ed-note" rows="4" maxlength="50000" placeholder="这段配置做什么用、要注意什么…"></textarea></label>
+  <label class="field">标签<input id="ed-tag" maxlength="40" placeholder="工作 / 学习" autocomplete="off" list="ed-tag-list"></label>
+  <datalist id="ed-tag-list"></datalist>
+ </form>
+</section>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

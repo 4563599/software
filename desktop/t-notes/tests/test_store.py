@@ -1,7 +1,10 @@
 import base64
 import hashlib
+import http.client
 import importlib.util
+import json
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -83,6 +86,70 @@ class StoreTests(unittest.TestCase):
         for value in ({}, {'iv':'x','data':'y'}, 'plaintext'):
             with self.assertRaises(server.ApiError):server.envelope(value)
         with self.assertRaises(server.ApiError):server.identifier('../../other')
+
+
+class PageTests(unittest.TestCase):
+    """The phone listener serves the page's files (and only them) beside the same API; the desktop listener serves none."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        (root / 'page').mkdir()
+        (root / 'page' / 'index.html').write_text('<!doctype html><title>t</title>', encoding='utf-8')
+        (root / 'page' / 'app.js').write_text('export {};', encoding='utf-8')
+        (root / 'page' / 'notes.txt').write_text('not served', encoding='utf-8')
+        (root / 'secret.js').write_text('outside the page folder', encoding='utf-8')
+        store = server.Store(root / 'db.sqlite3', '')
+        self.servers = []
+        self.phone = self.start(server.SyncServer(('127.0.0.1', 0), store, str(root / 'page')))
+        self.desktop = self.start(server.SyncServer(('127.0.0.1', 0), store))
+
+    def start(self, http):
+        self.servers.append(http)
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        return 'http://127.0.0.1:%d' % http.server_address[1]
+
+    def tearDown(self):
+        for http in self.servers:
+            http.shutdown()
+            http.server_close()
+        self.temp.cleanup()
+
+    def get(self, base, path):
+        connection = http.client.HTTPConnection(base.split('//')[1], timeout=5)
+        try:
+            connection.request('GET', path)
+            response = connection.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            connection.close()
+
+    def test_page_with_strict_headers(self):
+        status, headers, body = self.get(self.phone, '/')
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'<!doctype html><title>t</title>')
+        self.assertEqual(headers['Content-Type'], 'text/html; charset=utf-8')
+        self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
+        self.assertIn("frame-ancestors 'none'", headers['Content-Security-Policy'])
+        self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+        status, headers, _ = self.get(self.phone, '/app.js')
+        self.assertEqual((status, headers['Content-Type']), (200, 'text/javascript; charset=utf-8'))
+
+    def test_only_page_files(self):
+        for path in ('/notes.txt', '/../secret.js', '/%2e%2e/secret.js', '/page/app.js', '/.env', '/app.js.bak', '/App.js', '/missing.js'):
+            status, _, _ = self.get(self.phone, path)
+            self.assertEqual(status, 404, path)
+
+    def test_api_beside_the_page(self):
+        status, _, body = self.get(self.phone, '/health')
+        self.assertEqual((status, json.loads(body)), (200, {'ok': True, 'schema': 1}))
+        status, _, _ = self.get(self.phone, '/v1/records')
+        self.assertEqual(status, 401)
+
+    def test_no_page_on_the_desktop_listener(self):
+        status, _, body = self.get(self.desktop, '/')
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body), {'error': 'Not found'})
 
 
 if __name__=='__main__':unittest.main()

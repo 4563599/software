@@ -39,6 +39,7 @@
   <button data-filter="password"><i data-lucide="key-round"></i>保险箱</button>
   <button data-filter="config"><i data-lucide="file-code"></i>配置</button>
   <button data-filter="todo"><i data-lucide="list-checks"></i>待办</button>
+  <button data-filter="grammar"><i data-lucide="graduation-cap"></i>语法学习</button>
   <button data-filter="pinned"><i data-lucide="pin"></i>已置顶</button>
   <button data-filter="trash"><i data-lucide="trash-2"></i>回收站</button>
   <label class="tag-search">标签筛选<input id="tag-filter" placeholder="输入标签"></label>
@@ -48,6 +49,7 @@
   <div class="todo-add" hidden><input id="todo-title-library" class="todo-title" maxlength="200" placeholder="添加待办" title="待办的标题，回车添加；不填时用下面内容的第一行" aria-label="新待办的标题" autocomplete="off"><i data-lucide="plus"></i><textarea id="todo-add-library" rows="1" maxlength="50000" placeholder="内容（可不填，可粘贴表格）" title="回车添加，Shift+回车换行" aria-label="新待办的内容"></textarea><span class="todo-tag-field"><i data-lucide="tag"></i><input id="todo-tag-library" maxlength="40" placeholder="标签" aria-label="新待办的标签" autocomplete="off"><button class="todo-tag-open" type="button" tabindex="-1" title="选择用过的标签" aria-label="选择用过的标签"><i data-lucide="chevron-down"></i></button><div class="todo-tag-menu" aria-label="用过的标签" hidden></div></span></div>
   <div id="todo-tags-library" class="todo-tags" hidden></div>
   <div id="record-list"></div>
+  <div id="grammar-days" class="grammar-days" aria-label="语法学习的日期" hidden></div>
  </section>
  <main class="editor">
   <div class="editor-top">
@@ -93,13 +95,18 @@
    <button id="delete" title="移到回收站" aria-label="移到回收站" disabled><i data-lucide="trash-2"></i><span>删除</span></button>
   </div>
  </main>
+ <main id="grammar-page" class="grammar-page" aria-label="语法学习" hidden>
+  <div class="g-head"><h1 id="grammar-title">语法学习</h1><span id="grammar-summary" class="muted"></span></div>
+  <div id="grammar-day"></div>
+ </main>
  <section class="recent">
   <div class="recent-heading"><span id="quick-title">全部记录</span><span id="quick-count" class="muted"></span><button id="quick-new" title="新建记录（Ctrl+N）" aria-label="新建记录"><i data-lucide="plus"></i></button><button id="open-library" class="text">资料库<i data-lucide="arrow-up-right"></i></button></div>
   <div class="quick-search"><i data-lucide="search"></i><input id="quick-search" placeholder="搜索记录" aria-label="快速搜索记录" title="搜索标题、正文、标签、网站（Ctrl+F）"></div>
-  <nav class="quick-filters" aria-label="记录类型筛选"><button data-quick-filter="all" class="active" aria-pressed="true">全部</button><button data-quick-filter="note" aria-pressed="false">备忘录</button><button data-quick-filter="prompt" aria-pressed="false">提示词</button><button data-quick-filter="password" aria-pressed="false">账号</button><button data-quick-filter="config" aria-pressed="false">配置</button><button data-quick-filter="todo" aria-pressed="false">待办</button><button data-quick-filter="pinned" aria-pressed="false"><i data-lucide="pin"></i>置顶</button></nav>
+  <nav class="quick-filters" aria-label="记录类型筛选"><button data-quick-filter="all" class="active" aria-pressed="true">全部</button><button data-quick-filter="note" aria-pressed="false">备忘录</button><button data-quick-filter="prompt" aria-pressed="false">提示词</button><button data-quick-filter="password" aria-pressed="false">账号</button><button data-quick-filter="config" aria-pressed="false">配置</button><button data-quick-filter="todo" aria-pressed="false">待办</button><button data-quick-filter="grammar" aria-pressed="false">语法</button><button data-quick-filter="pinned" aria-pressed="false"><i data-lucide="pin"></i>置顶</button></nav>
   <div class="todo-add" hidden><input id="todo-title-quick" class="todo-title" maxlength="200" placeholder="添加待办" title="待办的标题，回车添加；不填时用下面内容的第一行" aria-label="新待办的标题" autocomplete="off"><i data-lucide="plus"></i><textarea id="todo-add-quick" rows="1" maxlength="50000" placeholder="内容（可不填，Shift+回车换行，可粘贴表格）" title="回车添加，Shift+回车换行" aria-label="新待办的内容"></textarea><span class="todo-tag-field"><i data-lucide="tag"></i><input id="todo-tag-quick" maxlength="40" placeholder="标签" aria-label="新待办的标签" autocomplete="off"><button class="todo-tag-open" type="button" tabindex="-1" title="选择用过的标签" aria-label="选择用过的标签"><i data-lucide="chevron-down"></i></button><div class="todo-tag-menu" aria-label="用过的标签" hidden></div></span></div>
   <div id="todo-tags-quick" class="todo-tags" hidden></div>
   <div id="recent-list"></div>
+  <div id="grammar-quick" class="grammar-days" aria-label="语法学习的日期" hidden></div>
  </section>
 </div>
 <footer><span id="sync-label">尚未登录</span><button id="error-log" class="text" title="查看错误日志" hidden><i data-lucide="circle-alert"></i><span>错误日志</span></button><button id="sync-now" class="text" disabled><i data-lucide="refresh-cw"></i>同步</button></footer>

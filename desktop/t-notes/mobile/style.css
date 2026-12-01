@@ -1,0 +1,242 @@
+/* T Notes on the phone: design A (a light list with a bottom tab bar), rows that slide left for pin and delete, and
+   records that open in a sheet sliding up from the bottom. */
+:root{--accent:#2563eb;--accent-dark:#1d4ed8;--tint:#edf3ff;--text:#172026;--muted:#5e6b74;--soft:#f2f4f7;--line:#eceff2;--border:#e3e8ec;--danger:#b53b3b;--danger-strong:#dc2626;--mono:'Cascadia Mono',Consolas,'SFMono-Regular',Menlo,monospace;--safe-bottom:env(safe-area-inset-bottom,0px);--tabbar:calc(60px + var(--safe-bottom))}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#fff;color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC',sans-serif;font-size:15px;line-height:1.5}
+body{overscroll-behavior-y:none}
+[hidden]{display:none!important}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+svg{width:20px;height:20px;flex:none}
+h1,h2,p{margin:0}
+.muted{color:var(--muted)}
+
+/* Buttons */
+.round{width:44px;height:44px;border:0;border-radius:22px;display:grid;place-items:center;background:transparent;color:var(--text);padding:0}
+.round.soft{background:var(--soft);color:#3a4750}.round.accent{background:var(--accent);color:#fff}.round.plain{background:transparent}
+.round.accent svg{width:22px;height:22px}
+.primary{border:0;border-radius:12px;background:var(--accent);color:#fff;font-weight:600;min-height:44px;padding:0 18px}
+.primary.small{min-height:36px;padding:0 14px;font-size:14px;border-radius:10px}
+.primary.wide{width:100%;min-height:48px;font-size:16px}
+.primary:disabled{opacity:.5}
+.text{border:0;background:transparent;color:var(--accent);min-height:40px;padding:0 8px;font-size:14px}
+
+/* Login */
+.login{min-height:100%;padding:56px 24px calc(24px + var(--safe-bottom));display:flex;flex-direction:column;gap:32px;max-width:440px;margin:0 auto}
+.login-intro{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.brand-mark{width:56px;height:56px;border-radius:16px;background:var(--tint);color:var(--accent);display:grid;place-items:center;font-size:30px;font-weight:700}
+.login-intro h1{font-size:26px}.login-intro p{color:var(--muted);font-size:13px}
+.login-form{display:flex;flex-direction:column;gap:16px}
+.field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)}
+.field input,.field textarea,.field select{width:100%;border:1px solid var(--border);border-radius:12px;background:#fff;padding:11px 12px;font-size:16px;color:var(--text);outline:none}
+.field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent);box-shadow:0 0 0 3px #e3ecfe}
+.field textarea{resize:vertical;line-height:1.55}
+/* The editor's 内容 / 备注 / 说明 grow with their text (fitText in app.js): no scrollbar or resize handle of their own. */
+#ed-body,#ed-note{resize:none;overflow-y:hidden}
+.field-row{display:flex;align-items:center;gap:4px}.field-row input{flex:1;min-width:0}
+.check-row{display:flex;align-items:center;gap:10px;font-size:15px}.check-row input{width:20px;height:20px;margin:0;accent-color:var(--accent)}
+.login-error{color:var(--danger);font-size:14px;min-height:1.5em;white-space:pre-wrap}
+.login-note{color:var(--muted);font-size:12px;line-height:1.6}
+
+/* App frame: one tab at a time above the bottom bar */
+.app{height:100%}
+.tab{height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:calc(var(--tabbar) + 16px)}
+.tab-head{display:flex;align-items:center;gap:8px;padding:calc(16px + env(safe-area-inset-top,0px)) 16px 4px 20px}
+.tab-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.tab-title h1{font-size:28px;font-weight:700;line-height:1.25}
+.tab-title-row{flex-direction:row;align-items:baseline;gap:10px}
+.sync-line{font-size:12px;color:var(--muted)}.sync-line.error{color:var(--danger)}
+.search{display:flex;align-items:center;gap:8px;height:44px;margin:12px 16px 0 20px;padding:0 14px;border-radius:12px;background:var(--soft);color:var(--muted)}
+.search input{flex:1;min-width:0;border:0;background:transparent;font-size:16px;color:var(--text);outline:none;-webkit-appearance:none;appearance:none}
+.search-icon{display:grid;place-items:center}.search-icon svg{width:18px;height:18px}
+.chips{display:flex;gap:8px;padding:14px 16px 10px 20px;overflow-x:auto;scrollbar-width:none}.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;height:34px;padding:0 14px;border:0;border-radius:17px;background:var(--soft);color:#3a4750;font-size:14px;white-space:nowrap}
+.chip.active{background:var(--text);color:#fff;font-weight:600}
+.chip small{color:var(--muted);font-size:12px;margin-left:4px}.chip.active small{color:#cfd6db}
+.chip.danger{background:#fff;border:1px solid #f0caca;color:var(--danger)}
+#todo-chips .chip.active{background:var(--tint);color:var(--accent-dark)}#todo-chips .chip.active small{color:var(--accent)}
+
+/* Lists: each row slides left to show pin and delete */
+.list{list-style:none;margin:0;padding:0}
+.empty{padding:40px 24px;text-align:center;color:var(--muted);font-size:14px}
+.row{position:relative;overflow:hidden;border-bottom:1px solid var(--line);background:#fff}
+.row-actions{position:absolute;top:0;right:0;bottom:0;width:150px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));visibility:hidden}
+.row.open .row-actions,.row.dragging .row-actions,.row.closing .row-actions{visibility:visible}
+.row-actions button{border:0;font-size:13px;font-weight:600;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.row-actions .pin{background:#dbe6fd;color:var(--accent-dark)}.row-actions .del{background:var(--danger-strong);color:#fff}
+.row-actions svg{width:19px;height:19px}
+.row-main{position:relative;z-index:1;display:flex;align-items:flex-start;gap:12px;padding:14px 12px 14px 20px;background:#fff;touch-action:pan-y;transition:transform .22s ease;will-change:transform;user-select:none;-webkit-user-select:none}
+.row.dragging .row-main{transition:none}
+.mark{flex:none;width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-size:13px;font-weight:700}
+.mark.note{background:#e8effe;color:#1d4ed8}.mark.prompt{background:#f1ebfe;color:#6d28d9}.mark.password{background:#fdf1e3;color:#b45309}.mark.config{background:#e9edf2;color:#334155}.mark.todo{background:#dcfce7;color:#166534}
+.row-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.row-title{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:600;min-width:0}
+.row-title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-title svg{width:14px;height:14px;color:var(--accent)}
+.row-meta{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-preview{font-size:14px;color:#3a4750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-preview.code{font-family:var(--mono);font-size:12.5px}
+.row-quick{flex:none;display:flex;margin:-6px -4px 0 0}
+.row-quick button{width:44px;height:44px;border:0;border-radius:12px;background:transparent;color:var(--accent);display:grid;place-items:center}
+.row-quick button.done svg{color:#16a34a}
+.pill{display:inline-block;padding:0 6px;border-radius:4px;background:var(--tint);color:var(--accent-dark);font-size:11px;line-height:18px}
+
+/* To-dos */
+.todo-add{margin:14px 16px 0;border:1.5px solid var(--border);border-radius:14px;background:#fff}
+.todo-add:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px #e3ecfe}
+.todo-add-row{display:flex;align-items:center;gap:8px;padding:0 12px;min-height:48px}
+.todo-plus{color:var(--accent);display:grid;place-items:center}.todo-plus svg{width:18px;height:18px}
+#todo-title{flex:1;min-width:0;border:0;outline:none;font-size:16px;font-weight:600;background:transparent}
+.todo-tag-input{flex:0 0 96px;min-width:0;border:0;border-left:1px solid var(--border);padding:4px 0 4px 10px;outline:none;font-size:14px;background:transparent}
+#todo-body{display:block;width:calc(100% - 52px);margin:0 12px 0 40px;border:0;border-top:1px solid var(--border);padding:10px 0;resize:none;outline:none;font-size:14px;line-height:1.55;max-height:180px;background:transparent}
+.tag-picks{display:flex;flex-wrap:wrap;gap:6px;padding:4px 12px 4px 40px}
+.tag-picks button{height:30px;padding:0 10px;border:0;border-radius:15px;background:var(--soft);font-size:13px}
+.todo-add-foot{display:flex;justify-content:flex-end;padding:0 10px 10px}
+.check{flex:none;width:44px;height:44px;margin:-6px 0 -6px -12px;border:0;border-radius:22px;background:transparent;color:#8a959c;display:grid;place-items:center}
+.check svg{width:23px;height:23px}.check.on{color:var(--accent)}
+.row.done .row-title span{text-decoration:line-through;color:var(--muted);font-weight:500}
+.row.todo .row-title{font-weight:500}
+.done-head{display:flex;align-items:center;justify-content:space-between;padding:4px 10px 4px 12px;border-bottom:1px solid var(--line)}
+.done-head .text{color:var(--muted);display:flex;align-items:center;gap:4px}.done-head svg{width:16px;height:16px}
+
+/* Me */
+.card{margin:16px;border:1px solid var(--border);border-radius:14px;overflow:hidden}
+.card-row{display:flex;align-items:center;gap:12px;min-height:50px;padding:0 8px 0 16px;border-bottom:1px solid var(--line);font-size:15px}
+.card-row:last-child{border-bottom:0}.card-row>span:nth-child(2),.card-row>strong{flex:1;min-width:0;overflow-wrap:anywhere}
+.card-label{width:56px;color:var(--muted);font-size:13px}
+.card-link{width:100%;display:flex;align-items:center;justify-content:space-between;min-height:52px;padding:0 16px;border:0;border-bottom:1px solid var(--line);background:#fff;font-size:15px;text-align:left}
+.card-link:last-child{border-bottom:0}.card-link.danger{color:var(--danger)}
+.card-link .muted.alert{color:var(--danger);font-weight:600}
+.about{margin:4px 20px 20px;color:var(--muted);font-size:12px;line-height:1.7}
+.sub-head{display:flex;align-items:center;gap:4px;padding:calc(10px + env(safe-area-inset-top,0px)) 8px 6px}
+.sub-head h2{flex:1;font-size:18px}
+.log-row{padding:12px 20px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:2px;font-size:14px}
+.log-row time{color:var(--muted);font-size:12px}.log-row span{color:var(--danger);overflow-wrap:anywhere}
+.log-row.done span{color:var(--muted);text-decoration:line-through}.log-row small{color:#2f7d32;font-size:12px}
+
+/* Bottom tab bar */
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;height:var(--tabbar);padding:6px 8px var(--safe-bottom);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--border);background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.tab-btn{position:relative;border:0;background:transparent;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.tab-btn.active{color:var(--accent);font-weight:600}
+.tab-icon svg{width:24px;height:24px}
+.badge{position:absolute;top:2px;left:50%;margin-left:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger-strong);color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center}
+.dot{position:absolute;top:6px;left:50%;margin-left:8px;width:8px;height:8px;border-radius:4px;background:var(--danger-strong)}
+
+/* The record sheet: slides up over the list; dragging its top edge down closes it, up makes it full height. */
+.sheet-layer{position:fixed;inset:0;z-index:20}
+.scrim{position:absolute;inset:0;background:rgba(15,23,32,.42);opacity:0;transition:opacity .25s ease}
+.sheet{position:absolute;left:0;right:0;bottom:0;max-height:88%;min-height:min(60%,560px);display:flex;flex-direction:column;background:#fff;border-radius:22px 22px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.12);transform:translateY(100%);transition:transform .28s cubic-bezier(.2,.8,.2,1),max-height .25s ease}
+.sheet-layer.show .scrim{opacity:1}.sheet-layer.show .sheet{transform:translateY(0)}
+.sheet.full{max-height:100%;height:100%;border-radius:0}
+.sheet.dragging{transition:none}
+.sheet-grip{flex:none;height:26px;display:grid;place-items:center;touch-action:none;cursor:grab}
+.sheet-grip span{width:40px;height:5px;border-radius:3px;background:#d4d8dc}
+.sheet-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 20px 16px;overscroll-behavior:contain}
+.sheet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);touch-action:none}
+.kind-chip{padding:2px 9px;border-radius:9px;font-size:12px;font-weight:600}
+.kind-chip.note{background:#e8effe;color:#1d4ed8}.kind-chip.prompt{background:#f1ebfe;color:#6d28d9}.kind-chip.password{background:#fdf1e3;color:#b45309}.kind-chip.config{background:#e9edf2;color:#334155}.kind-chip.todo{background:#dcfce7;color:#166534}
+.sheet-title{margin:8px 0 6px;font-size:22px;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.sheet-title.done{text-decoration:line-through;color:var(--muted)}
+.sheet-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;font-size:12px;color:var(--muted)}
+.sheet-meta .tag{padding:1px 9px;border-radius:10px;background:var(--tint);color:var(--accent-dark)}
+.sheet-actions{flex:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:10px 16px calc(12px + var(--safe-bottom));border-top:1px solid var(--border);background:#fff}
+.sheet-actions button{min-height:52px;border:1px solid var(--border);border-radius:12px;background:#fff;font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.sheet-actions button.main{border-color:#c7d7fb;background:var(--tint);color:var(--accent-dark);font-weight:600}
+.sheet-actions button.danger{border-color:#f0caca;color:var(--danger)}
+.sheet-actions button.on{border-color:#c7d7fb;background:var(--tint);color:var(--accent-dark)}
+.sheet-actions.single{grid-template-columns:1fr}
+/* The text of a note, prompt or to-do on a soft card; at the end of the sheet it fills the space down to the buttons,
+   so a short note still reads as a page rather than one line on white. */
+.note-card{flex:none;padding:14px 16px;border-radius:16px;background:#f7f8fa}
+.note-card:last-child{flex-grow:1}
+.note-card .md-table tr,.note-card .md-table td{background:#fff}
+@media (min-width:720px){.sheet{margin:0 auto;max-width:680px}}
+.secret-field{display:flex;align-items:center;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
+.secret-field>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.secret-field label,.secret-field .label{font-size:12px;color:var(--muted)}
+.secret-field .value{font-size:16px;overflow-wrap:anywhere}
+.secret-field input{border:0;padding:0;font-size:16px;background:transparent;outline:none;min-width:0}
+.secret-field button{width:44px;height:44px;border:0;border-radius:12px;background:var(--soft);color:var(--accent);display:grid;place-items:center}
+.section-label{display:block;margin:16px 0 6px;font-size:12px;color:var(--muted)}
+.fill{display:flex;flex-direction:column;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.fill strong{font-size:14px}
+.fill-result{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;padding:10px 12px;border-radius:10px;background:var(--soft)}
+
+/* The editor: a full screen above everything */
+.editor{position:fixed;inset:0;z-index:30;background:#fff;display:flex;flex-direction:column}
+.editor-head{flex:none;display:flex;align-items:center;gap:8px;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;border-bottom:1px solid var(--border)}
+.editor-head h2{flex:1;text-align:center;font-size:16px}
+.editor-form{flex:1;overflow-y:auto;padding:16px 16px calc(24px + var(--safe-bottom));display:flex;flex-direction:column;gap:14px}
+#ed-body.code{font-family:var(--mono);font-size:13px;white-space:pre;overflow-x:auto;tab-size:4}
+
+/* Messages float above the tab bar and go away by themselves; errors also wait in 我的 › 错误日志. */
+.toast{position:fixed;left:50%;bottom:calc(var(--tabbar) + 14px);z-index:40;transform:translate(-50%,8px);max-width:calc(100% - 32px);padding:10px 16px;border-radius:12px;background:#1f2a30;color:#fff;font-size:14px;line-height:1.5;opacity:0;pointer-events:none;transition:opacity .2s ease,transform .2s ease;overflow-wrap:anywhere}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.error{background:var(--danger)}
+
+/* Rich text in records (shared with the desktop, rich.js): tables, code, headings, rules, links. On a phone a table
+   becomes cards: the first cell as the heading, the others under the names of their columns. */
+.rich{font-size:16px;line-height:1.8;overflow-wrap:anywhere;container-type:inline-size;user-select:text;-webkit-user-select:text}
+.md-text{white-space:pre-wrap}
+.md-code{font-family:var(--mono);font-size:.86em;background:#f1f3f6;color:#24292f;border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
+.md-h{font-weight:600;line-height:1.5;margin:14px 0 6px}.md-h1{font-size:20px}.md-h2{font-size:18px}.md-h3{font-size:16px}.rich>.md-h:first-child{margin-top:0}
+.md-hr{border:0;border-top:1px solid var(--border);margin:14px 0}
+.md-pre{margin:10px 0;padding:10px 12px;background:#f7f9fa;border:1px solid var(--border);border-radius:8px;font-family:var(--mono);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.md-table-wrap{margin:12px 0;overflow-x:auto;border:1px solid var(--border);border-radius:10px}
+.md-table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.65;table-layout:fixed}
+.md-table th,.md-table td{padding:10px 12px;text-align:left;vertical-align:top;border-bottom:1px solid #edf0f2;overflow-wrap:anywhere}
+.md-table th{font-size:13px;font-weight:600;color:#4b5963;background:#f7f9fa}
+.md-table tbody tr:last-child td{border-bottom:0}
+@container (max-width:560px){
+ .md-table-wrap{border:0;border-radius:0;overflow:visible}
+ .md-table colgroup,.md-table thead{display:none}
+ .md-table,.md-table tbody,.md-table tr,.md-table td{display:block;width:auto}
+ .md-table tr{margin:0 0 10px;padding:12px 14px;border:1px solid var(--border);border-radius:12px}
+ .md-table td{padding:3px 0;border:0}
+ .md-table td:first-child{font-size:15px;font-weight:600}
+ .md-table td:not(:first-child)::before{content:attr(data-label);display:block;font-size:12px;font-weight:400;color:var(--muted)}
+ .md-table td:not(:first-child):empty{display:none}
+}
+.web-link{color:var(--accent);text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
+.md-file{border-bottom:1px dotted #9aa6ad}
+.code-box{margin:4px 0 6px;border:1px solid var(--border);border-radius:10px;background:#f7f9fa;overflow:hidden}
+.code-head{display:flex;align-items:center;gap:8px;padding:4px 4px 4px 12px;border-bottom:1px solid var(--border);font-size:12px;color:var(--muted)}
+.code-head strong{color:var(--text)}.code-head button{margin-left:auto}
+pre.code{margin:0;padding:10px 12px 12px 8px;font-family:var(--mono);font-size:12.5px;line-height:1.6;color:#24292f;counter-reset:line;user-select:text;-webkit-user-select:text;tab-size:4}
+.code-line{display:block;position:relative;min-height:1.6em;padding-left:calc(var(--gutter,2ch) + 12px);white-space:pre-wrap;overflow-wrap:anywhere}
+.code-line::before{counter-increment:line;content:counter(line);position:absolute;left:0;width:var(--gutter,2ch);text-align:right;color:#a3adb4;user-select:none;-webkit-user-select:none}
+.tk-comment{color:#2f7d32;font-style:italic}.tk-string{color:#a3361f}.tk-key,.tk-attr{color:#0451a5}.tk-number,.tk-literal{color:#b35c00}
+.tk-keyword{color:#8b2fc9}.tk-variable{color:#c2185b}.tk-func{color:#00796b}.tk-type,.tk-tag{color:#3730a3;font-weight:600}.tk-punct{color:#6b7780}
+.var-chip{padding:1px 7px;border-radius:7px;background:#f1ebfe;color:#6d28d9}
+/* 语法学习: one day at a time; the date between ‹ and › opens the list of days. */
+.g-nav{display:flex;align-items:center;gap:4px;padding:6px 8px 8px}
+.g-nav .round:disabled{opacity:.3}
+.g-date{flex:1;min-width:0;border:0;background:var(--soft);border-radius:12px;padding:7px 12px;display:flex;flex-direction:column;align-items:center;gap:1px}
+#grammar-date-text{max-width:100%;font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g-date-sub{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);white-space:pre}
+.g-date[aria-expanded=true]{background:var(--tint);color:var(--accent-dark)}
+.g-day-head{display:flex;align-items:baseline;gap:8px;padding:14px 20px 6px;background:#f8f9fb;border-bottom:1px solid var(--line)}
+.g-day-head strong{font-size:13px;font-weight:600;color:#3a4750;white-space:pre}.g-day-head small{font-size:12px;color:var(--muted)}
+.g-entry{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:transparent;padding:11px 20px 11px 24px;color:inherit}
+.g-entry.active{background:var(--tint)}
+.g-entry-top{display:flex;align-items:center;gap:7px;min-width:0}
+.g-entry-top strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.g-entry small{display:block;margin-top:2px;font-size:12px;color:var(--muted)}
+.g-entry-note{display:block;margin-top:1px;font-size:13px;color:#56626a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g-source{flex:none;border-radius:5px;padding:0 6px;font-size:11px;font-weight:600;line-height:18px}
+.g-source.claude{background:#fbeee6;color:#a1461f}.g-source.codex{background:#e3f4ee;color:#11704f}
+.g-page{padding:4px 14px 12px}
+.g-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 2px 14px}
+.g-chips-label{font-size:12px;color:var(--muted);margin-right:2px}
+.g-chip{border:0;border-radius:14px;background:var(--soft);color:#3a4750;font-size:13px;padding:4px 11px}
+.g-lesson{border:1px solid var(--border);border-radius:12px;margin-bottom:14px;overflow:hidden}
+.g-lesson-head{width:100%;display:flex;align-items:center;gap:8px;border:0;background:#f7f9fa;padding:11px 14px;text-align:left}
+.g-time{color:var(--muted);font-variant-numeric:tabular-nums;font-size:14px}
+.g-title{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.g-meta{font-size:12px;color:var(--muted);padding:8px 14px 0}
+.g-body{padding:2px 14px 12px;overflow-wrap:anywhere}.g-body>.md-h:first-child{margin-top:8px}
+.g-lesson.folded .g-meta,.g-lesson.folded .g-body{display:none}
+.g-body .md-h{scroll-margin-top:12px}.g-flash{animation:g-flash 1.8s ease-out}@keyframes g-flash{from{background:#fff1b8}to{background:transparent}}
+/* kte keeps each code line whole with its // comment, so code is not broken into lines here: it runs the full width of
+   the card in a smaller font and scrolls sideways (a swipe that starts in it scrolls the code, not the page). */
+.g-body .md-pre{margin:10px -14px;padding:10px 14px;border-left:0;border-right:0;border-radius:0;font-size:12px;line-height:1.55;white-space:pre;overflow-wrap:normal;overflow-x:auto;overscroll-behavior-x:contain}

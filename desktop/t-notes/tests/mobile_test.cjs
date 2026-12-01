@@ -1,0 +1,324 @@
+// The phone page (t-notes/mobile) against a stand-in for the sync server (the same /v1 rules as server/server.py,
+// which needs Python and so cannot run on this computer), in Chrome with a phone's screen and touch. The vault is
+// made with the real crypto.js, so logging in, decrypting, editing and syncing are the real thing.
+const assert=(ok,message)=>{if(!ok)throw Error(message);};
+const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),os=require('node:os'),zlib=require('node:zlib');
+const {chromium,devices}=require(path.join(__dirname,'..','..','node_modules','playwright'));
+const root=path.join(__dirname,'..'),shots=process.env.TNOTES_MOBILE_SHOTS||'';
+// The same headers server.py sends with the page, so the page is tested under the same rules.
+const policy="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
+const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js':'mobile/app.js','/style.css':'mobile/style.css','/manifest.webmanifest':'mobile/manifest.webmanifest','/crypto.js':'client/web/crypto.js','/rich.js':'client/web/rich.js','/grammar.js':'client/web/grammar.js','/icon.svg':'client/web/icon.svg'};
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
+
+function fakeServer(){
+ const state={user:null,records:new Map(),sessions:new Map(),puts:0,blobs:new Map(),blobGets:0};
+ const send=(res,code,data)=>{const raw=Buffer.from(JSON.stringify(data));res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Content-Length':raw.length,'Cache-Control':'no-store'});res.end(raw);};
+ const server=http.createServer((req,res)=>{
+  const url=new URL(req.url,'http://x');
+  if(req.method==='GET'&&files[url.pathname]){
+   const file=path.join(root,files[url.pathname]),raw=fs.readFileSync(file);
+   res.writeHead(200,{'Content-Type':types[path.extname(file)],'Content-Length':raw.length,'Cache-Control':'no-cache','Content-Security-Policy':policy,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(raw);
+  }
+  let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+   try{
+    const data=body?JSON.parse(body):{};
+    const owner=()=>{const session=state.sessions.get((req.headers.authorization||'').replace('Bearer ',''));if(!session||session<Date.now())throw [401,'Session expired'];return true;};
+    if(req.method==='GET'&&url.pathname==='/v1/profile'){if(!state.user||url.searchParams.get('name')!==state.user.name)throw [404,'Vault not found'];const {id,name,salt,check}=state.user;return send(res,200,{id,name,salt,check,kdf:'pbkdf2-sha256-hkdf-v1'});}
+    if(req.method==='POST'&&url.pathname==='/v1/login'){
+     if(!state.user||data.name!==state.user.name||crypto.createHash('sha256').update(String(data.auth)).digest('hex')!==state.user.authHash)throw [401,'Invalid credentials'];
+     const token=crypto.randomBytes(16).toString('hex');state.sessions.set(token,Date.now()+3600000);return send(res,200,{token});
+    }
+    if(req.method==='GET'&&url.pathname==='/v1/records'){owner();return send(res,200,{items:[...state.records.values()]});}
+    if(req.method==='PUT'&&url.pathname==='/v1/records'){
+     owner();const row=state.records.get(data.id);state.puts++;
+     if(row&&JSON.stringify(row.envelope)===JSON.stringify(data.envelope))return send(res,200,{id:data.id,rev:row.rev});
+     if((!row&&data.base!==0)||(row&&row.rev!==data.base))throw [409,'Revision conflict'];
+     const rev=(row?row.rev:0)+1;state.records.set(data.id,{id:data.id,rev,envelope:data.envelope,updated:Date.now()});return send(res,200,{id:data.id,rev});
+    }
+    // The blob store (AI records and the grammar books); the page only reads it.
+    if(req.method==='GET'&&url.pathname==='/v1/blobs'){
+     owner();const id=url.searchParams.get('id');
+     if(!id)return send(res,200,{items:[...state.blobs].map(([id,row])=>({id,rev:row.rev,size:JSON.stringify(row.envelope).length,updated:0})),used:0,limit:33554432});
+     state.blobGets++;const row=state.blobs.get(id);if(!row)throw [404,'Not found'];return send(res,200,{id,rev:row.rev,envelope:row.envelope,updated:0});
+    }
+    throw [404,'Not found'];
+   }catch(e){if(Array.isArray(e))return send(res,e[0],{error:e[1]});send(res,500,{error:String(e.message||e)});}
+  });
+ });
+ return {server,state};
+}
+
+(async()=>{
+ const {derive,encrypt,decrypt,randomSalt}=await import('file:///'+path.join(root,'client','web','crypto.js').replace(/\\/g,'/'));
+ const master='phone-test-'+crypto.randomBytes(6).toString('hex');
+ const {server,state}=fakeServer();
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const origin='http://127.0.0.1:'+server.address().port;
+ // The vault, as the desktop would have made it.
+ const profile={id:crypto.randomUUID(),name:'qa-phone',salt:randomSalt()};
+ const keys=await derive(master,profile.salt);
+ profile.check=await encrypt(keys.key,profile.id,'check',{ok:'tnotes-v1'});
+ state.user={...profile,authHash:crypto.createHash('sha256').update(keys.auth).digest('hex')};
+ const now=Date.now(),base={tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',done:false,deleted:false};
+ const table='| 类名 | 位置 | 后面怎么做 |\n| --- | --- | --- |\n| `ChargerInfoState` | Repo.kt:108 | 等后端给字段名 |\n| `MoreSettingsActivity` | More.kt:443 | 需要确认 |';
+ const seed={
+  note:{...base,kind:'note',title:'部署笔记',body:'1. git pull\n2. npm ci\n访问 https://example.com/health',tag:'运维',pinned:true,created:now-5000,updated:now-5000},
+  summary:{...base,kind:'note',title:'TODO 总结',body:table,created:now-6000,updated:now-6000},
+  prompt:{...base,kind:'prompt',title:'翻译提示词',body:'把下面的 {{语言}} 文字翻译成中文：\n{{原文}}',created:now-7000,updated:now-7000},
+  account:{...base,kind:'password',title:'公司邮箱',account:'someone@example.com',password:'Secret-123!',site:'mail.example.com',body:'每 90 天改一次密码',created:now-8000,updated:now-8000},
+  config:{...base,kind:'config',title:'同步配置',body:'server:\n  port: 47321   # 本机端口\nsync:\n  interval: 60',note:'换服务器时改 sync.remote',created:now-9000,updated:now-9000},
+  todo1:{...base,kind:'todo',title:'设置页添加2项',body:table,tag:'2.9.5',created:now-1000,updated:now-1000},
+  todo2:{...base,kind:'todo',title:'买牛奶',created:now-2000,updated:now-2000},
+  todo3:{...base,kind:'todo',title:'发布测试包',tag:'工作',done:true,doneAt:now-500,created:now-3000,updated:now-500},
+  old:{...base,kind:'note',title:'旧笔记',body:'不要了',deleted:true,created:now-10000,updated:now-10000}
+ };
+ const ids={};
+ for(const [key,value] of Object.entries(seed)){const id=crypto.randomUUID();ids[key]=id;state.records.set(id,{id,rev:1,envelope:await encrypt(keys.key,profile.id,id,value),updated:now});}
+ const serverValue=async id=>{const row=state.records.get(id);return row?decrypt(keys.key,profile.id,id,row.envelope):null;};
+ // 语法学习 books, published the way the desktop's notes backend does it (grammar.cjs) from made-up archives, one per
+ // tool (Claude or Codex) as the AI records keep them.
+ const rawKey=Buffer.from((await derive(master,profile.salt,true)).material,'base64');
+ const {createGrammar}=require(path.join(root,'client','grammar.cjs')),aiSync=require(path.join(root,'client','ai-sync.cjs'));
+ const lessonAnswer=(feature,file,names)=>['> **功能**：'+feature,'','## 1 / 1　'+file,'……','','---','','## 语法学习（按主题分组）','','### 一、空安全','',
+  ...names.flatMap((name,i)=>['#### '+(i+1)+'. '+name+'（Kotlin 独有）','- **代码**：`val a = b ?: c`','','| 写法 | 结果 |','| --- | --- |','| `a ?: b` | a 是 null 时得到 b |','',
+   '```kotlin','val name: String? = null','val label = if (name == null) "未知" else name.trim()          // name 是 null 时显示 未知，否则去掉首尾空格','```','']),'---','','收尾'].join('\n');
+ async function publishLessons(list){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'phone-grammar-'));
+  try{
+   const ticks=(d,h,m)=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate(),h,m)*10000+621355968000000000;
+   fs.mkdirSync(path.join(dir,'sessions'));
+   for(const source of ['Claude','Codex']){
+    const records=list.filter(l=>(l.source||'Claude')===source).map(l=>({Question:'/kte',Answer:lessonAnswer(l.feature,l.file,l.names),QuestionTicks:ticks(l.day,l.h,l.m)}));
+    if(records.length)fs.writeFileSync(path.join(dir,'sessions',source+'.json.gz'),zlib.gzipSync(JSON.stringify({Session:source,Project:'evchargo',Source:source,Records:records})));
+   }
+   const remote=new Map([...state.blobs].map(([id,row])=>[id,{id,rev:row.rev}]));
+   await createGrammar({root:dir}).sync({key:rawKey,vault:profile.id,remote,unseal:aiSync.unseal,pack:aiSync.pack,unpack:aiSync.unpack,
+    fetchBlob:async id=>{const row=state.blobs.get(id);return row?{id,rev:row.rev,envelope:row.envelope}:null;},
+    putBlob:async(id,plain)=>{const rev=(state.blobs.get(id)?.rev||0)+1;state.blobs.set(id,{rev,envelope:aiSync.seal(rawKey,profile.id,id,plain)});remote.set(id,{id,rev});return rev;}});
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+ }
+ const weekdayName=d=>(d.getFullYear()===new Date().getFullYear()?'':d.getFullYear()+'年')+(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][d.getDay()];
+ const lessonDays=[0,-3].map(offset=>{const d=new Date();d.setDate(d.getDate()+offset);return d;});
+
+ const browser=await chromium.launch({headless:true,channel:'chrome'});
+ const errors=[];
+ try{
+  const context=await browser.newContext({...devices['Pixel 7'],locale:'zh-CN'});
+  await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
+  const page=await context.newPage();
+  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});page.on('dialog',d=>d.accept());
+  const shot=async name=>{if(shots)await page.screenshot({path:path.join(shots,name+'.png')});};
+  // Windows hands clipboard text back with CRLF line ends.
+  const clipboard=async()=>(await page.evaluate(()=>navigator.clipboard.readText())).replace(/\r\n/g,'\n');
+  const toast=text=>page.waitForFunction(wanted=>{const box=document.getElementById('toast');return box.classList.contains('show')&&box.textContent.includes(wanted);},text,{timeout:8000});
+  const row=(list,title)=>page.locator('#'+list+' .row',{has:page.locator('.row-title span',{hasText:title})});
+  const titles=list=>page.locator('#'+list+' .row-title span').allTextContents();
+  // The list catches up with changes a moment after a row closes; a swipe starts once it has.
+  const swipe=async(list,title)=>{
+   await page.waitForTimeout(600);await row(list,title).locator('.row-main').waitFor();
+   const box=await row(list,title).locator('.row-main').boundingBox();const y=box.y+box.height/2;
+   await page.mouse.move(box.x+box.width-30,y);await page.mouse.down();
+   for(let step=1;step<=8;step++)await page.mouse.move(box.x+box.width-30-step*25,y);
+   await page.mouse.up();await page.waitForTimeout(300);
+  };
+  const sheetOpen=()=>page.waitForFunction(()=>document.getElementById('sheet-layer').classList.contains('show'));
+  const sheetClosed=()=>page.waitForFunction(()=>document.getElementById('sheet-layer').hidden);
+  const synced=async()=>{await page.waitForFunction(()=>/已同步/.test(document.getElementById('sync-line').textContent),null,{timeout:15000});};
+
+  // Logging in: a wrong master password is refused; the right one opens the vault and syncs it down.
+  await page.goto(origin);
+  await page.locator('#login').waitFor({state:'visible'});
+  await shot('01-login');
+  await page.locator('#login-name').fill('qa-phone');await page.locator('#login-master').fill('wrong-password');await page.locator('#login-submit').click();
+  await page.waitForFunction(()=>document.getElementById('login-error').textContent.includes('主密码不对'),null,{timeout:20000});
+  await page.locator('#login-master').fill(master);await page.locator('#login-submit').click();
+  await page.locator('#app').waitFor({state:'visible',timeout:20000});await synced();
+  // 全部 leaves out to-dos and configs (they are features of their own), pinned first; the trash is not listed.
+  assert(JSON.stringify(await titles('record-list'))==='["部署笔记","TODO 总结","翻译提示词","公司邮箱"]','全部 shows the wrong records: '+JSON.stringify(await titles('record-list')));
+  await shot('02-records');
+  await page.locator('#record-chips .chip',{hasText:'配置'}).click();
+  assert(JSON.stringify(await titles('record-list'))==='["同步配置"]','配置 does not show the config');
+  await page.locator('#record-chips .chip',{hasText:'全部'}).click();
+  await page.locator('#record-search').fill('someone');assert(JSON.stringify(await titles('record-list'))==='["公司邮箱"]','Search by account failed');
+  await page.locator('#record-search').fill('');
+
+  // A tap opens the record in the sheet: a table becomes cards on the phone; copying puts the Markdown on the clipboard.
+  await row('record-list','TODO 总结').locator('.row-text').click();await sheetOpen();
+  const cards=await page.evaluate(()=>{const td=document.querySelector('#sheet-body .md-table td:nth-child(2)');return {rows:document.querySelectorAll('#sheet-body tbody tr').length,display:td&&getComputedStyle(td).display,label:td?.dataset.label};});
+  assert(cards.rows===2&&cards.display==='block'&&cards.label==='位置','The table is not shown as cards: '+JSON.stringify(cards));
+  await shot('03-sheet-table');
+  await page.locator('#sheet-actions button',{hasText:'复制'}).click();await toast('已复制');
+  { const got=await clipboard(); assert(got===seed.summary.body,'Copy did not give the Markdown text: '+JSON.stringify(got).slice(0,200)); }
+  // Dragging the top edge down closes the sheet; the back gesture does too.
+  const grip=await page.locator('#sheet-grip').boundingBox();
+  await page.mouse.move(grip.x+grip.width/2,grip.y+10);await page.mouse.down();await page.mouse.move(grip.x+grip.width/2,grip.y+80,{steps:4});await page.mouse.move(grip.x+grip.width/2,grip.y+200,{steps:4});await page.mouse.up();
+  await sheetClosed();
+  await row('record-list','部署笔记').locator('.row-text').click();await sheetOpen();
+  assert(await page.locator('#sheet-body a.web-link').getAttribute('href')==='https://example.com/health','A web address in a note is not a link');
+  // A short note still opens a sheet of some height, its text on a card reaching down to the buttons.
+  await page.waitForTimeout(350);
+  { const size=await page.evaluate(()=>{const sheet=document.getElementById('sheet').getBoundingClientRect(),body=document.getElementById('sheet-body').getBoundingClientRect(),card=document.querySelector('#sheet-body .note-card').getBoundingClientRect();return {sheet:sheet.height,view:innerHeight,gap:body.bottom-card.bottom};});
+    assert(size.sheet>=size.view*0.55&&size.gap>=0&&size.gap<=20,'A short note does not fill the sheet: '+JSON.stringify(size)); }
+  await shot('03b-sheet-short');
+  await page.goBack();await sheetClosed();
+
+  // Sliding a row left shows 置顶 and 删除: pinning moves the record to the top, deleting puts it in the trash.
+  await swipe('record-list','公司邮箱');
+  assert(await row('record-list','公司邮箱').evaluate(el=>el.classList.contains('open')),'Sliding left did not open the row');
+  await shot('04-row-swiped');
+  await row('record-list','公司邮箱').locator('.row-actions .pin').click();await toast('已置顶');
+  assert((await titles('record-list'))[0]==='公司邮箱'||(await titles('record-list'))[1]==='公司邮箱','A pinned record did not move up: '+JSON.stringify(await titles('record-list')));
+  await swipe('record-list','翻译提示词');await row('record-list','翻译提示词').locator('.row-actions .del').click();await toast('已移到回收站');
+  assert(await row('record-list','翻译提示词').count()===0,'A deleted record is still listed');
+  await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-trash').click();
+  assert(JSON.stringify(await titles('me-sub-list'))==='["翻译提示词","旧笔记"]','The trash is wrong: '+JSON.stringify(await titles('me-sub-list')));
+  await page.locator('#me-sub-list .row',{hasText:'翻译提示词'}).locator('button[aria-label="恢复"]').click();await toast('已恢复');
+  await page.locator('#me-back').click();await page.locator('#me-home').waitFor({state:'visible'});
+  await page.locator('.tab-btn[data-tab="records"]').click();
+  assert(await row('record-list','翻译提示词').count()===1,'Restoring did not bring the record back');
+
+  // Accounts: the row copies the password; the sheet shows it hidden until asked.
+  await row('record-list','公司邮箱').locator('button[aria-label="复制密码"]').click();await toast('已复制密码');
+  assert(await clipboard()==='Secret-123!','The row did not copy the password');
+  await row('record-list','公司邮箱').locator('.row-text').click();await sheetOpen();
+  const passwordBox=page.locator('#sheet-body input[aria-label="密码"]');
+  assert(await passwordBox.getAttribute('type')==='password','The password shows without being asked');
+  await page.locator('#sheet-body button[aria-label="显示或隐藏密码"]').click();
+  assert(await passwordBox.getAttribute('type')==='text'&&await passwordBox.inputValue()==='Secret-123!','Showing the password failed');
+  await shot('05-sheet-account');
+  await page.goBack();await sheetClosed();
+
+  // A prompt with {{variables}}: the sheet fills them in and copies the result.
+  await row('record-list','翻译提示词').locator('button[aria-label="填充变量后复制"]').click();await sheetOpen();
+  await page.locator('#sheet-body input[aria-label="语言"]').fill('英语');await page.locator('#sheet-body input[aria-label="原文"]').fill('Hello');
+  await page.locator('#sheet-actions button',{hasText:'复制结果'}).click();await toast('已复制');
+  assert(await clipboard()==='把下面的 英语 文字翻译成中文：\nHello','The filled prompt is wrong: '+JSON.stringify(await clipboard()));
+  await page.goBack();await sheetClosed();
+
+  // A config shows its code with line numbers and coloured syntax, its 说明 under it.
+  await page.locator('#record-chips .chip',{hasText:'配置'}).click();
+  await row('record-list','同步配置').locator('.row-text').click();await sheetOpen();
+  const code=await page.evaluate(()=>({lines:document.querySelectorAll('#sheet-body .code-line').length,comment:document.querySelector('#sheet-body .tk-comment')?.textContent,note:document.querySelector('#sheet-body .rich')?.textContent}));
+  assert(code.lines===4&&code.comment==='# 本机端口'&&code.note==='换服务器时改 sync.remote','The config is not shown right: '+JSON.stringify(code));
+  await shot('06-sheet-config');
+  await page.goBack();await sheetClosed();
+  await page.locator('#record-chips .chip',{hasText:'全部'}).click();
+
+  // To-dos: a title and a note, a tag; checked off, a to-do folds under 已完成; 清除 moves the finished ones away.
+  await page.locator('.tab-btn[data-tab="todo"]').click();
+  assert(await page.locator('#todo-badge').textContent()==='2'&&await page.locator('#todo-count').textContent()==='2 条未完成','Wrong open count');
+  await page.locator('#todo-title').fill('网络选择');await page.locator('#todo-body').fill('步骤一\n步骤二');await page.locator('#todo-tag').fill('2.9.5');
+  await page.locator('#todo-submit').click();await row('todo-list','网络选择').waitFor();
+  assert(await row('todo-list','网络选择').locator('.row-preview').textContent()==='步骤一'&&await row('todo-list','网络选择').locator('.pill').textContent()==='2.9.5','A new to-do lost its note or tag');
+  assert(await page.locator('#todo-chips .chip',{hasText:'2.9.5'}).textContent()==='2.9.52','The tag filter does not count open to-dos');
+  await shot('07-todos');
+  await row('todo-list','买牛奶').locator('.check').click();await toast('已完成');
+  assert(await page.locator('#todo-done-toggle').textContent()==='已完成 2','A finished to-do did not move under 已完成');
+  await page.locator('#todo-clear').click();await toast('已移到回收站');
+  assert(await page.locator('#todo-done-head').isHidden(),'清除 did not clear the finished to-dos');
+  await swipe('todo-list','设置页添加2项');await row('todo-list','设置页添加2项').locator('.row-actions .pin').click();await toast('已置顶');
+
+  // Editing: a new note, then a change to it, from the sheet.
+  await page.locator('.tab-btn[data-tab="records"]').click();
+  await page.locator('#new-record').click();await page.locator('#editor').waitFor({state:'visible'});
+  // 内容 grows with its text, so all of it shows (no box scrolling inside the page), and shrinks back with it.
+  const bodyBox=()=>page.locator('#ed-body').evaluate(e=>({height:e.clientHeight,content:e.scrollHeight}));
+  const emptyBox=await bodyBox();
+  await page.locator('#ed-body').fill(Array.from({length:16},(_,i)=>'第 '+(i+1)+' 行：需要一个几乎光头，添加1阴1阳被吃').join('\n'));
+  const longBox=await bodyBox();
+  assert(longBox.content<=longBox.height+1&&longBox.height>emptyBox.height*1.5,'A long 内容 does not show in full: '+JSON.stringify([emptyBox,longBox]));
+  await shot('08-editor-long');
+  await page.locator('#ed-title').fill('手机上新建');await page.locator('#ed-body').fill('第一行\n第二行');await page.locator('#ed-tag').fill('手机');
+  assert((await bodyBox()).height===emptyBox.height,'内容 did not shrink back with its text');
+  await page.locator('#editor-save').click();await toast('已保存');await page.locator('#editor').waitFor({state:'hidden'});
+  await row('record-list','手机上新建').locator('.row-text').click();await sheetOpen();
+  await page.locator('#sheet-actions button',{hasText:'编辑'}).click();await page.locator('#editor').waitFor({state:'visible'});
+  assert(await page.locator('#sheet-layer').isHidden(),'The sheet stayed open under the editor');
+  await page.locator('#ed-title').fill('手机上新建（改）');await page.locator('#editor-save').click();await toast('已保存');
+  await row('record-list','手机上新建（改）').waitFor();
+
+  // Everything reached the server encrypted, and reads back as written.
+  // (The label may still say 已同步 from the sync before, so the server itself is watched.)
+  await page.locator('#sync-now').click();
+  let values=[];const byTitle=title=>values.find(v=>v&&v.title===title);
+  for(const deadline=Date.now()+15000;Date.now()<deadline;await new Promise(resolve=>setTimeout(resolve,300))){
+   values=await Promise.all([...state.records.keys()].map(serverValue));
+   if(byTitle('手机上新建（改）')&&byTitle('网络选择')&&(await serverValue(ids.account)).pinned)break;
+  }
+  if(!byTitle('手机上新建（改）')){
+   const seen=await page.evaluate(()=>({sync:document.getElementById('sync-line').textContent,errors:localStorage.getItem('tnotes-mobile-errors')}));
+   throw Error('The edited note did not reach the server. Server titles: '+JSON.stringify(values.map(v=>v&&v.title))+' page: '+JSON.stringify(seen)+' puts: '+state.puts);
+  }
+  assert(byTitle('手机上新建（改）').body==='第一行\n第二行'&&byTitle('手机上新建（改）').tag==='手机','The edited note reached the server changed');
+  assert(byTitle('网络选择')?.body==='步骤一\n步骤二'&&byTitle('网络选择').kind==='todo','The new to-do did not reach the server');
+  assert((await serverValue(ids.account)).pinned===true&&(await serverValue(ids.todo2)).deleted===true&&(await serverValue(ids.todo1)).pinned===true,'Pin or delete did not reach the server');
+  assert(![...state.records.values()].some(row=>JSON.stringify(row.envelope).includes('手机上新建')),'Plain text reached the server');
+  // A change made on another device (the desktop) comes down on the next sync.
+  const desktopValue={...seed.note,title:'部署笔记（电脑改）',updated:Date.now()};
+  state.records.set(ids.note,{id:ids.note,rev:state.records.get(ids.note).rev+1,envelope:await encrypt(keys.key,profile.id,ids.note,desktopValue),updated:Date.now()});
+  await page.locator('#sync-now').click();await synced();await row('record-list','部署笔记（电脑改）').waitFor();
+
+  // 语法学习: the books the desktop publishes, one class of one day at a time, marked Claude or Codex; ‹ › and a
+  // sideways swipe turn to the next, the name above lists them by day, a chip leads to its syntax. Code keeps its lines
+  // whole and scrolls sideways.
+  await publishLessons([{day:lessonDays[0],h:9,m:17,feature:'网络配置页',file:'DeviceCaroActivity.kt',names:['安全调用 `?.`','Elvis 操作符 `?:`']},
+   {day:lessonDays[0],h:14,m:5,feature:'接地检测页',file:'EarthingSystemActivity.kt',source:'Codex',names:['安全调用 `?.`']},
+   {day:lessonDays[1],h:20,m:40,feature:'设备列表',file:'DeviceListFragment.kt',names:['伴生对象 `companion object`']}]);
+  assert([...state.blobs.values()].every(row=>!JSON.stringify(row.envelope).includes('网络配置页')),'A grammar book reached the server in plain text');
+  const showing=name=>page.waitForFunction(name=>document.getElementById('grammar-date-text').textContent===name&&document.querySelector('#grammar-day .g-lesson'),name,{timeout:15000});
+  const sub=()=>page.locator('#grammar-date-sub').textContent();
+  await page.locator('.tab-btn[data-tab="grammar"]').click();
+  await showing('EarthingSystemActivity.kt');
+  assert(await sub()==='Codex'+weekdayName(lessonDays[0])+' · 1 个语法'&&await page.locator('#grammar-date-sub .g-source.codex').count()===1,'The newest class is not shown first: '+await sub());
+  assert(await page.locator('#grammar-line').innerText()==='2 天 · 3 篇'&&await page.locator('#grammar-next').isDisabled()&&await page.locator('#grammar-prev').isEnabled(),'Grammar header is wrong');
+  assert(await page.locator('#grammar-day .g-lesson').count()===1&&JSON.stringify(await page.locator('#grammar-day .g-chip').allInnerTexts())===JSON.stringify(['安全调用 ?.'])&&await page.locator('#grammar-day .md-table-wrap').count()===1,'The lesson page is incomplete');
+  const codeBlock=await page.locator('#grammar-day .md-pre').first().evaluate(e=>({whiteSpace:getComputedStyle(e).whiteSpace,scrolls:e.scrollWidth>e.clientWidth,width:Math.round(e.getBoundingClientRect().width),card:Math.round(e.closest('.g-lesson').clientWidth)}));
+  assert(codeBlock.whiteSpace==='pre'&&codeBlock.scrolls&&codeBlock.width===codeBlock.card,'Code lines are broken, or the block is not as wide as the card: '+JSON.stringify(codeBlock));
+  await shot('20-grammar');
+  const swipeLesson=(selector,dx)=>page.evaluate(([selector,dx])=>{
+   const area=document.getElementById('grammar-day'),target=area.querySelector(selector)||area,at=(x,y)=>new Touch({identifier:1,target,clientX:x,clientY:y});
+   target.dispatchEvent(new TouchEvent('touchstart',{touches:[at(200,400)],changedTouches:[at(200,400)],bubbles:true}));
+   target.dispatchEvent(new TouchEvent('touchend',{touches:[],changedTouches:[at(200+dx,410)],bubbles:true}));
+  },[selector,dx]);
+  await swipeLesson('.md-pre',160);await page.waitForTimeout(300);
+  assert(await page.locator('#grammar-date-text').textContent()==='EarthingSystemActivity.kt','A swipe in code that scrolls sideways turned the page');
+  await swipeLesson('.g-meta',160);await showing('DeviceCaroActivity.kt');
+  assert((await sub()).startsWith('Claude'+weekdayName(lessonDays[0]))&&await page.locator('#grammar-day .g-lesson').count()===1,'Another class of the same day is not shown on its own');
+  await swipeLesson('.g-meta',160);await showing('DeviceListFragment.kt');
+  assert(await page.locator('#grammar-prev').isDisabled(),'Swiping right did not reach the oldest');
+  await swipeLesson('.g-meta',-160);await showing('DeviceCaroActivity.kt');
+  await page.locator('#grammar-prev').click();await showing('DeviceListFragment.kt');
+  await page.locator('#grammar-next').click();await showing('DeviceCaroActivity.kt');
+  await page.locator('#grammar-date').click();await page.locator('#grammar-days').waitFor({state:'visible'});
+  assert(await page.locator('#grammar-days .g-day-head').count()===2&&await page.locator('#grammar-days .g-entry').count()===3&&await page.locator('#grammar-day').isHidden(),'The list does not show each class under its day');
+  assert((await page.locator('#grammar-days .g-entry.active').innerText()).includes('DeviceCaroActivity.kt')&&await page.locator('#grammar-days .g-source.codex').count()===1,'The list does not mark the open class or the tool');
+  await shot('21-grammar-days');
+  await page.locator('#grammar-days .g-entry').nth(2).click();await page.locator('#grammar-days').waitFor({state:'hidden'});
+  await showing('DeviceListFragment.kt');
+  // The back gesture closes the list.
+  await page.locator('#grammar-date').click();await page.locator('#grammar-days').waitFor({state:'visible'});
+  await page.goBack();await page.locator('#grammar-days').waitFor({state:'hidden'});
+  await page.locator('#grammar-next').click();await showing('DeviceCaroActivity.kt');
+  await page.locator('#grammar-day .g-chip').nth(1).click();
+  await page.waitForFunction(()=>[...document.querySelectorAll('#grammar-day .md-h')].some(h=>h.classList.contains('g-flash')&&h.textContent.startsWith('2. Elvis')));
+  const bookReads=state.blobGets;
+  await page.locator('.tab-btn[data-tab="records"]').click();
+
+  // Remembered: reopening the page goes straight in, with the records kept on the phone.
+  await page.reload();await page.locator('#app').waitFor({state:'visible',timeout:20000});
+  assert(await page.locator('#login').isHidden()&&await row('record-list','手机上新建（改）').count()===1,'The remembered phone did not reopen the vault');
+  // The books were kept on the phone: the lessons show again without downloading them a second time.
+  await page.locator('.tab-btn[data-tab="grammar"]').click();
+  await showing('EarthingSystemActivity.kt');
+  await page.waitForFunction(()=>!/正在读取/.test(document.getElementById('grammar-line').textContent),null,{timeout:15000});
+  assert(state.blobGets===bookReads,'Unchanged grammar books were downloaded again');
+  await page.locator('.tab-btn[data-tab="records"]').click();
+  // Logging out forgets the phone: the next visit asks for the master password.
+  await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-logout').click();
+  await page.locator('#login').waitFor({state:'visible'});
+  await page.reload();await page.locator('#login').waitFor({state:'visible'});
+  assert(await page.locator('#login-name').inputValue()==='qa-phone','The vault name is not offered again');
+  assert(!errors.length,'The page reported errors: '+errors.join(' | '));
+  console.log(JSON.stringify({mobile_login:'passed',mobile_lists:'passed',mobile_sheet:'passed',mobile_swipe:'passed',mobile_accounts:'passed',mobile_prompt:'passed',mobile_config:'passed',mobile_todos:'passed',mobile_editor:'passed',mobile_sync:'passed',mobile_grammar:'passed',mobile_remember:'passed'}));
+ }finally{await browser.close();server.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

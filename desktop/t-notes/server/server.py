@@ -25,6 +25,13 @@ MAX_BLOB_BYTES = 32 * 1024 * 1024
 MAX_BLOBS = 4000
 LIMITS = {"records": (MAX_VAULT_BYTES, 2000), "blobs": (MAX_BLOB_BYTES, MAX_BLOBS)}
 NAME = re.compile(r"^[a-zA-Z0-9_-]{3,40}$")
+# The phone page: plain files in one folder, served only on the phone listener ("mobile" in the config). Only names
+# of this shape and these types are served, so nothing else on the server can be reached through it.
+PAGE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+              ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json"}
+PAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*\.[a-z]+$")
+PAGE_POLICY = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'")
 
 
 class ApiError(Exception):
@@ -50,6 +57,19 @@ def identifier(value):
         return str(uuid.UUID(value))
     except (ValueError, TypeError, AttributeError):
         raise ApiError(400, "Invalid record id")
+
+
+def page_file(folder, path):
+    """The phone page's file for a request path, as (bytes, content type); "/" is index.html."""
+    name = "index.html" if path in ("", "/") else path[1:]
+    suffix = Path(name).suffix
+    if not PAGE_NAME.fullmatch(name) or suffix not in PAGE_TYPES:
+        raise ApiError(404, "Not found")
+    base = Path(folder).resolve()
+    target = (base / name).resolve()
+    if target.parent != base or not target.is_file():
+        raise ApiError(404, "Not found")
+    return target.read_bytes(), PAGE_TYPES[suffix]
 
 
 class Store:
@@ -179,9 +199,10 @@ class SyncServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 16
 
-    def __init__(self, address, store):
+    def __init__(self, address, store, page_folder=None):
         super().__init__(address, Handler)
         self.store = store
+        self.page_folder = page_folder
         self.sessions = {}
         self.rates = defaultdict(deque)
         self.guard = threading.Lock()
@@ -223,6 +244,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def page(self, raw, content_type):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        # Always asked again, so a phone picks up a new version of the page at once.
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Security-Policy", PAGE_POLICY)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -293,6 +327,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self):
         try:
+            route = urlsplit(self.path).path
+            if (self.command == "GET" and self.server.page_folder and route != "/health"
+                    and not route.startswith("/v1/")):
+                self.limit("api")
+                self.page(*page_file(self.server.page_folder, route))
+                return
             self.response(200, self.handle_api())
         except ApiError as exc:
             self.response(exc.status, {"error": exc.message})
@@ -304,21 +344,33 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = dispatch
 
 
+def listener(config, store, port, cert, key, page_folder=None):
+    host = config.get("host", "127.0.0.1")
+    server = SyncServer((host, port), store, page_folder)
+    # TLS is mandatory for any non-loopback listener.
+    if cert and key:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert, key)
+        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    elif host not in ("127.0.0.1", "::1"):
+        raise RuntimeError("TLS required")
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
     store = Store(config["database"], config.get("enrollment_digest", ""))
-    server = SyncServer((config.get("host", "127.0.0.1"), config.get("port", 18443)), store)
-    # TLS is mandatory for any non-loopback listener.
-    if config.get("cert") and config.get("key"):
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(config["cert"], config["key"])
-        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
-    elif config.get("host", "127.0.0.1") not in ("127.0.0.1", "::1"):
-        raise RuntimeError("TLS required")
+    server = listener(config, store, config.get("port", 18443), config.get("cert"), config.get("key"))
+    # Phones: the page and the same API on a port of their own, with a certificate phones accept (setup_mobile.py),
+    # so the desktops keep the certificate they already trust on the main port.
+    mobile = config.get("mobile")
+    if mobile:
+        phone = listener(config, store, mobile["port"], mobile.get("cert"), mobile.get("key"), mobile["root"])
+        threading.Thread(target=phone.serve_forever, daemon=True).start()
     server.serve_forever()
 
 

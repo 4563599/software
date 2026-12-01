@@ -8,6 +8,8 @@ const net=require('node:net');
 const os=require('node:os');
 const path=require('node:path');
 const root=path.resolve(__dirname,'..');
+// A folder to save screenshots of some views in, to look at them.
+const shots=process.env.TNOTES_UI_SHOTS||'';
 const work=fs.mkdtempSync(path.join(os.tmpdir(),'tnotes-ui-test-'));
 const master=crypto.randomBytes(15).toString('base64');
 const secret='QA-'+crypto.randomBytes(9).toString('hex');
@@ -40,10 +42,30 @@ function browserPreferences(){
  fs.writeFileSync(path.join(profile,'Default','Preferences'),'{broken');
  assert(run()===3&&fs.readFileSync(path.join(profile,'Default','Preferences'),'utf8')==='{broken','An unreadable preferences file was overwritten');
 }
+// A made-up AI records folder for 语法学习 (grammar.cjs): today two classes (one explained in Claude, one in Codex),
+// yesterday a third.
+const lessonDays=[0,-1].map(offset=>{const d=new Date();d.setDate(d.getDate()+offset);return d;});
+function grammarRecords(){
+ const dir=path.join(work,'records'),ticks=(d,h,m)=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate(),h,m)*10000+621355968000000000;
+ const answer=(feature,file,names)=>['> **功能**：'+feature,'','## 1 / 1　'+file,'……','','---','','## 语法学习（按主题分组）','','### 一、空安全','',
+  ...names.flatMap((name,i)=>['#### '+(i+1)+'. '+name+'（Kotlin 独有）','- **代码**：`val a = b ?: c`','','```kotlin','val name: String? = null','val label = if (name == null) "未知" else name.trim()          // name 是 null 时显示 未知，否则去掉首尾空格','```','']),'---','','收尾总结'].join('\n');
+ const records=[
+  {Question:'/kte A',Answer:answer('网络配置页','DeviceCaroActivity.kt',['安全调用 `?.`','Elvis 操作符 `?:`']),QuestionTicks:ticks(lessonDays[0],9,15),AnswerTicks:ticks(lessonDays[0],9,17)},
+  {Question:'/kte C',Answer:answer('设备列表','DeviceListFragment.kt',['伴生对象 `companion object`']),QuestionTicks:ticks(lessonDays[1],20,40)},
+ ];
+ const codex=[{Question:'$kte B',Answer:answer('接地检测页','EarthingSystemActivity.kt',['安全调用 `?.`']),QuestionTicks:ticks(lessonDays[0],14,5)}];
+ const zlib=require('node:zlib');
+ fs.mkdirSync(path.join(dir,'sessions'),{recursive:true});
+ fs.writeFileSync(path.join(dir,'sessions','demo.json.gz'),zlib.gzipSync(JSON.stringify({Session:'demo',Project:'evchargo',Records:records})));
+ fs.writeFileSync(path.join(dir,'sessions','codex-demo.json.gz'),zlib.gzipSync(JSON.stringify({Session:'codex-demo',Project:'evchargo',Source:'Codex',Records:codex})));
+ return dir;
+}
+const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][d.getDay()];
 (async()=>{
  browserPreferences();
  const portA=await freePort(),portB=await freePort(),dataA=path.join(work,'a'),dataB=path.join(work,'b');
- let backendA=await startBackend(portA,dataA);await startBackend(portB,dataB);
+ // A reads the made-up AI records; neither syncs them anywhere.
+ let backendA=await startBackend(portA,dataA,{TNOTES_AI_RECORDS:grammarRecords(),TNOTES_NO_AI_SYNC:'1'});await startBackend(portB,dataB);
  const browser=await chromium.launch({headless:true,channel:'chrome'});
  try{
   const errors=[];
@@ -73,7 +95,17 @@ function browserPreferences(){
 
   // Shortcuts and messages.
   await a.keyboard.press('Control+n');await a.locator('#title').waitFor({state:'visible'});
+  // 内容 grows with its text, so all of it shows (no box scrolling inside the panel), and shrinks back with it.
+  const bodyBox=()=>a.locator('#body').evaluate(e=>({height:e.clientHeight,content:e.scrollHeight}));
+  const emptyBox=await bodyBox();
+  await a.locator('#body').fill(Array.from({length:16},(_,i)=>'第 '+(i+1)+' 行：需要一个几乎光头，添加1阴1阳被吃').join('\n'));
+  const longBox=await bodyBox();
+  assert(longBox.content<=longBox.height+1&&longBox.height>emptyBox.height*1.5,'A long 内容 does not show in full: '+JSON.stringify([emptyBox,longBox]));
   await a.locator('#title').fill('Alpha note');await a.locator('#body').fill('first body');await a.locator('#tag').fill('工作');
+  assert((await bodyBox()).height===emptyBox.height,'内容 did not shrink back with its text');
+  // The scrolling panel leaves room for the focus ring (2px outline 2px away) of a box at its edge.
+  const ringRoom=await a.locator('#title').evaluate(e=>{const r=e.getBoundingClientRect(),p=e.closest('.editor-body').getBoundingClientRect();return {left:r.left-p.left,right:p.right-r.right};});
+  assert(ringRoom.left>=4&&ringRoom.right>=4,'The focus ring of the title box is cut off: '+JSON.stringify(ringRoom));
   await a.keyboard.press('Control+s');await toast(a,'已保存');await row(a,'Alpha note').waitFor();
   await a.waitForFunction(()=>!document.getElementById('notice').classList.contains('show'),null,{timeout:8000});
   await addRecord(a,'Mail',async()=>{await a.locator('#kind').selectOption('password');await a.locator('#account').fill('user@example.com');await a.locator('#password').fill(secret);await a.locator('#site').fill('https://mail.example.com');});
@@ -118,6 +150,37 @@ function browserPreferences(){
   await a.locator('#view').click();await a.keyboard.press('Escape');
   await a.locator('#quick-search').fill('');await row(a,'Alpha note').locator('.record-open').click();await a.locator('#read-content').waitFor({state:'visible'});
   await a.keyboard.press('Escape');assert(await a.locator('body').evaluate(e=>e.classList.contains('quick-list')),'Escape did not return to the list');
+
+  // 语法学习: the quick window lists each class under its day, marked Claude or Codex; one opens the library on it.
+  await a.locator('[data-quick-filter="grammar"]').click();await a.locator('#grammar-quick .g-entry').first().waitFor();
+  assert(await a.locator('#grammar-quick .g-day-head').count()===2&&await a.locator('#grammar-quick .g-entry').count()===3&&await a.locator('#recent-list').isHidden()&&await a.locator('#quick-new').isHidden(),'Grammar entries are not listed in the quick window');
+  const dayHeads=await a.locator('#grammar-quick .g-day-head').allInnerTexts();
+  assert(dayHeads[0].includes(weekdayName(lessonDays[0]))&&dayHeads[0].includes('2 篇')&&dayHeads[1].includes('1 篇'),'Unexpected day headings: '+JSON.stringify(dayHeads));
+  const entryRows=await a.locator('#grammar-quick .g-entry').allInnerTexts();
+  assert(/^Codex\s+EarthingSystemActivity\.kt\s+14:05 · 1 个语法\s+接地检测页$/.test(entryRows[0])&&/^Claude\s+DeviceCaroActivity\.kt\s+09:17 · 2 个语法\s+网络配置页$/.test(entryRows[1]),'Unexpected grammar rows: '+JSON.stringify(entryRows));
+  assert(await a.locator('#grammar-quick .g-entry .g-source.codex').count()===1&&await a.locator('#grammar-quick .g-entry .g-source.claude').count()===2,'Claude and Codex are not marked apart');
+  assert(await a.locator('#quick-count').innerText()==='2 天 · 3 篇','Grammar count is wrong');
+  await a.locator('#grammar-quick .g-entry').nth(2).click();await a.locator('#grammar-page').waitFor({state:'visible'});
+  assert(await a.locator('body').evaluate(e=>e.classList.contains('library'))&&await a.locator('#grammar-title').innerText()==='DeviceListFragment.kt'&&(await a.locator('#grammar-summary').innerText()).includes(weekdayName(lessonDays[1])),'The chosen class did not open in the library');
+  assert(await a.locator('#grammar-day .g-lesson').count()===1&&await a.locator('.editor').isHidden()&&await a.locator('#record-list').isHidden(),'The lesson page did not replace the record view');
+  await a.locator('#grammar-days .g-entry').nth(1).click();
+  await a.waitForFunction(()=>document.getElementById('grammar-title').textContent==='DeviceCaroActivity.kt');
+  assert(await a.locator('#grammar-day .g-lesson').count()===1&&/^Claude\s/.test(await a.locator('#grammar-summary').innerText()),'Another class of the same day was shown with it');
+  const lesson=a.locator('#grammar-day .g-lesson').first();
+  assert((await lesson.locator('.g-lesson-head span').allInnerTexts()).join(' ')==='09:17 Claude 网络配置页'&&(await lesson.locator('.g-meta').innerText())==='evchargo · DeviceCaroActivity.kt · 2 个语法','Lesson heading is wrong');
+  assert(JSON.stringify(await a.locator('#grammar-day .g-chip').allInnerTexts())===JSON.stringify(['安全调用 ?.','Elvis 操作符 ?:']),'Chips should list each syntax once');
+  assert(await lesson.locator('.md-pre').count()===2&&await lesson.locator('.md-pre').first().evaluate(e=>getComputedStyle(e).whiteSpace==='pre'),'Lesson code was not drawn whole');
+  if(shots)await a.screenshot({path:path.join(shots,'grammar-library.png')});
+  await a.locator('#grammar-day .g-chip').nth(1).click();
+  await a.waitForFunction(()=>[...document.querySelectorAll('#grammar-day .md-h')].some(h=>h.classList.contains('g-flash')&&h.textContent.startsWith('2. Elvis')));
+  await lesson.locator('.g-lesson-head').click();assert(await lesson.locator('.g-body').isHidden(),'A lesson does not fold');
+  await lesson.locator('.g-lesson-head').click();assert(await lesson.locator('.g-body').isVisible(),'A lesson does not unfold');
+  await a.locator('#search').fill('companion');assert(await a.locator('#grammar-days .g-entry').count()===1&&await a.locator('#grammar-title').innerText()==='DeviceListFragment.kt','Search did not narrow the list');
+  await a.locator('#search').fill('codex');
+  assert(await a.locator('#grammar-days .g-entry').count()===1&&await a.locator('#grammar-title').innerText()==='EarthingSystemActivity.kt'&&/^Codex\s/.test(await a.locator('#grammar-summary').innerText()),'Searching for Codex did not find its lesson');
+  await a.locator('#search').fill('');
+  await a.locator('[data-filter="all"]').click();assert(await a.locator('#grammar-page').isHidden()&&await a.locator('.editor').isVisible(),'Leaving 语法学习 did not bring the records back');
+  await a.locator('#view').click();await a.locator('#recent-list').waitFor({state:'visible'});
 
   // Backup to a fixed folder: ciphertext only, old files pruned, other files untouched.
   const defaultDir=path.join(dataA,'backups'),chosenDir=path.join(work,'chosen backups');
@@ -438,7 +501,7 @@ function browserPreferences(){
   await f.locator('#auth-submit').click();await f.locator('#workspace').waitFor({state:'visible',timeout:20000});
   await addRecord(f,'Plain note',async()=>{await f.locator('#body').fill('不是配置');});
   const order=await f.evaluate(()=>['[data-quick-filter]','[data-filter]','#kind option'].map(selector=>[...document.querySelectorAll(selector)].map(el=>el.dataset.quickFilter||el.dataset.filter||el.value).join(',')));
-  assert(JSON.stringify(order)===JSON.stringify(['all,note,prompt,password,config,todo,pinned','all,note,prompt,password,config,todo,pinned,trash','note,prompt,password,config,todo']),'配置 is not before 待办: '+JSON.stringify(order));
+  assert(JSON.stringify(order)===JSON.stringify(['all,note,prompt,password,config,todo,grammar,pinned','all,note,prompt,password,config,todo,grammar,pinned,trash','note,prompt,password,config,todo']),'配置 is not before 待办: '+JSON.stringify(order));
   assert(await f.evaluate(()=>document.getElementById('format-row').hidden&&document.getElementById('note-row').hidden),'A note shows the config fields');
   await f.locator('[data-quick-filter="config"]').click();
   assert(await f.locator('#quick-title').textContent()==='配置'&&await rows(f)===0,'The config list is not empty at first');

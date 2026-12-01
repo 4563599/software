@@ -96,8 +96,9 @@ class SyncStop extends Error {
 // request(method, path, body, token) -> {status, data}; it rejects only when the server cannot be reached.
 // unavailable() -> a reason not to sync now, or null. credentials() -> {key, auth, vault, name} or null.
 // codex(sessionsDir) -> archives written from Codex's own records (codex-records.cjs); pass null to skip.
+// grammar: the grammar lessons (grammar.cjs), published after the archives are synced; null to skip.
 function createAiSync({root = recordsRoot(), request, unavailable = () => null, credentials, archiver = null, now = () => new Date(),
-  codex = sessionsDir => exportCodex({sessionsDir})}) {
+  codex = sessionsDir => exportCodex({sessionsDir}), grammar = null}) {
   const sessionsDir = path.join(root, 'sessions');
   const statePath = path.join(root, 'sync-state.json'), statusPath = path.join(root, 'sync-status.json');
   let token = null, running = null, queued = false, retryTimer = null;
@@ -213,7 +214,9 @@ function createAiSync({root = recordsRoot(), request, unavailable = () => null, 
 
     // 3. Download what other computers changed: all parts of a version first, then the file is written.
     let downloaded = 0, busy = false;
-    const pending = [...remote.values()].filter(item => state.seen[item.id] !== item.rev);
+    // The grammar books are blobs too, but of their own kind (step 4).
+    const books = grammar ? grammar.ids((await need()).key) : new Set();
+    const pending = [...remote.values()].filter(item => state.seen[item.id] !== item.rev && !books.has(item.id));
     if (pending.length) {
       const {key, vault} = await need();
       const groups = new Map();
@@ -258,13 +261,30 @@ function createAiSync({root = recordsRoot(), request, unavailable = () => null, 
       await save();
     }
 
+    // 4. Grammar lessons, taken from the archives (those just downloaded included) and merged with the server's books.
+    // A full server stops the sync with its message; a busy one or a broken book only waits for the next sync.
+    let lessonsChanged = false, grammarProblem = null;
+    if (grammar && !busy) {
+      const {key, vault} = await need();
+      try {
+        const result = await grammar.sync({key, vault, remote, unseal, pack, unpack, putBlob: put,
+          fetchBlob: async id => { const res = await api('GET', '/v1/blobs?id=' + id); return res.status === 200 ? res.data : null; }});
+        lessonsChanged = result.uploaded > 0;
+      } catch (e) {
+        if (e instanceof SyncStop && e.state !== 'busy') throw e;
+        // Kept in the status file (field "grammar") so a failing step can be looked into.
+        grammarProblem = String(e?.message || e).slice(0, 200);
+      }
+    }
+
     let stored = listing.data.used, limit = listing.data.limit;
-    if (uploaded) {
+    if (uploaded || lessonsChanged) {
       const after = await api('GET', '/v1/blobs');
       if (after.status === 200) { stored = after.data.used; limit = after.data.limit; }
     }
     if (busy) { clearTimeout(retryTimer); retryTimer = setTimeout(sync, 65000); }
-    return writeStatus({state: 'ok', message: busy ? '已同步一部分，稍后自动继续' : '已同步到服务器', uploaded, downloaded, stored, limit});
+    return writeStatus({state: 'ok', message: busy ? '已同步一部分，稍后自动继续' : '已同步到服务器', uploaded, downloaded, stored, limit,
+      ...(grammarProblem ? {grammar: grammarProblem} : {})});
   }
 
   function failure(res) {
@@ -303,10 +323,12 @@ function createAiSync({root = recordsRoot(), request, unavailable = () => null, 
     } catch {}
     return newest;
   }
+  // Returns whether an archiving run is under way (the grammar page then asks again a little later).
   function archive() {
-    if (!archiver || archiving || !fs.existsSync(archiver)) return;
+    if (archiving) return true;
+    if (!archiver || !fs.existsSync(archiver)) return false;
     const newest = newestTranscript();
-    if (!newest || newest <= archivedAt) return;
+    if (!newest || newest <= archivedAt) return false;
     archiving = true;
     const executable = path.join(process.env.WINDIR || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
     // Not detached: Windows PowerShell started detached without a console exits without running the script.
@@ -315,6 +337,7 @@ function createAiSync({root = recordsRoot(), request, unavailable = () => null, 
     const done = ok => { clearTimeout(timer); archiving = false; if (ok) archivedAt = newest; };
     child.on('error', () => done(false));
     child.on('close', code => done(code === 0));
+    return true;
   }
 
   function start() {

@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const {spawn} = require('node:child_process');
 const {createAiSync, recordsRoot} = require('./ai-sync.cjs');
+const {createGrammar} = require('./grammar.cjs');
 
 const port = Number(process.env.TNOTES_PORT || 47321);
 const origin = `http://127.0.0.1:${port}`;
@@ -62,13 +63,18 @@ const config = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath
 const remote = config.url ? new URL(config.url) : null;
 if (remote && (remote.protocol !== 'https:' || remote.username || remote.password || remote.pathname !== '/')) throw Error('Only HTTPS origin is supported');
 const ca = remote ? fs.readFileSync(path.join(path.dirname(configPath),'server-ca.pem')) : null;
-const staticFiles = new Map([['/','index.html'],['/app.js','app.js'],['/crypto.js','crypto.js'],['/style.css','style.css'],['/lucide.js','lucide.js'],['/icon.svg','icon.svg']]);
+const staticFiles = new Map([['/','index.html'],['/app.js','app.js'],['/crypto.js','crypto.js'],['/rich.js','rich.js'],['/style.css','style.css'],['/lucide.js','lucide.js'],['/icon.svg','icon.svg'],['/grammar.js','grammar.js']]);
 let cached = fs.existsSync(cachePath) ? JSON.parse(fs.readFileSync(cachePath,'utf8')) : {version:0,data:null};
 // Daily encrypted backups. The file holds the same ciphertext as the cache, so it is safe in an ordinary folder.
 // The normal vault backs up to Documents, away from the data folder it protects. Any other data
 // directory (tests, a second vault) keeps its backups beside its own data so the two never mix.
 const settingsPath = path.join(dataDir, 'settings.json');
 const standardDataDir = path.join(process.env.LOCALAPPDATA || os.homedir(), 'TNotes');
+// AI conversation records and the grammar lessons taken from them (ai-sync.cjs, grammar.cjs) belong to the normal
+// vault only; a test or second data folder never touches the real records folder.
+const aiRecordsEnabled=!!process.env.TNOTES_AI_RECORDS||path.resolve(dataDir).toLowerCase()===path.resolve(standardDataDir).toLowerCase();
+const grammar=aiRecordsEnabled?createGrammar({root:recordsRoot()}):null;
+let aiSync=null;
 const defaultBackupDir = path.resolve(dataDir).toLowerCase() === path.resolve(standardDataDir).toLowerCase()
   ? path.join(os.homedir(),'Documents','TNotes-Backups') : path.join(dataDir,'backups');
 const backupKeep = 30;
@@ -218,6 +224,13 @@ const server=http.createServer(async(req,res)=>{
         fs.renameSync(temp,cachePath);cached=updated;return reply(res,200,{version:cached.version});
       }
     }
+    // 语法学习: every lesson, newest first. Conversations newer than the archives are copied first (in the background);
+    // "updating" tells the page to ask again shortly.
+    if(url.pathname==='/api/grammar'&&req.method==='GET') {
+      if(!grammar)return reply(res,200,{lessons:[],updating:false});
+      const updating=!!aiSync?.archive();
+      return reply(res,200,{lessons:grammar.lessons(),updating});
+    }
     if(url.pathname==='/api/open-url') {
       if(req.method!=='POST')return reply(res,405,{error:'Method not allowed'});
       const target=openableUrl((await body(req))?.url);
@@ -256,7 +269,6 @@ setTimeout(()=>tryBackup(false),5000);
 setInterval(()=>tryBackup(false),10*60*1000);
 
 // AI conversation records (see ai-sync.cjs) go to the same server, encrypted with the remembered vault key.
-// Only the normal vault syncs them; a test or second data folder never touches the real records folder.
 function remoteRequest(method,pathname,payload,token) {
   return new Promise((resolve,reject)=>{
     const raw=payload?JSON.stringify(payload):null,headers={'Content-Type':'application/json'};
@@ -273,10 +285,10 @@ function remoteRequest(method,pathname,payload,token) {
     if(raw)upstream.write(raw);upstream.end();
   });
 }
-const aiRecordsEnabled=!!process.env.TNOTES_AI_RECORDS||path.resolve(dataDir).toLowerCase()===path.resolve(standardDataDir).toLowerCase();
 // Started once this process owns the port, so a second backend started by mistake never syncs alongside.
 if(aiRecordsEnabled&&!process.env.TNOTES_NO_AI_SYNC)server.once('listening',()=>{
-  createAiSync({
+  aiSync=createAiSync({
+    grammar,
     root:recordsRoot(),
     request:remoteRequest,
     unavailable:()=>!remote?'未配置同步服务器，AI 记录只保存在本机':
@@ -289,6 +301,7 @@ if(aiRecordsEnabled&&!process.env.TNOTES_NO_AI_SYNC)server.once('listening',()=>
       return {key:Buffer.from(value.encryptionKey,'base64'),auth:value.auth,vault:value.vaultId,name:cached.data.profile.name};
     },
     archiver:path.join(__dirname,'..','..','dev-tools','ai-records.ps1'),
-  }).start();
+  });
+  aiSync.start();
 });
 server.on('error',e=>{console.error(e.code==='EADDRINUSE'?'TNotes port already in use':'TNotes startup failed');process.exitCode=1;});

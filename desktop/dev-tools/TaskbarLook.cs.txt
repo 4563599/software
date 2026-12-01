@@ -1,0 +1,301 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace Codex.DevTools
+{
+    /// <summary>
+    /// Windows groups taskbar buttons by program, so every tool window showed the powershell.exe icon.
+    /// An app ID of its own gives a window its own taskbar button, which then shows the window's icon.
+    /// </summary>
+    public static class TaskbarLook
+    {
+        [DllImport("shell32.dll")]
+        private static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string appId);
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetPropertyStoreForWindow(IntPtr window, ref Guid iid, out IPropertyStore store);
+
+        [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            void GetCount(out uint count);
+            void GetAt(uint index, out PropertyKey key);
+            void GetValue(ref PropertyKey key, out PropVariant value);
+            void SetValue(ref PropertyKey key, ref PropVariant value);
+            void Commit();
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct PropertyKey
+        {
+            public Guid FormatId;
+            public int PropertyId;
+        }
+
+        // Only VT_EMPTY and VT_LPWSTR are used; the size covers a 64-bit PROPVARIANT.
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        private struct PropVariant
+        {
+            [FieldOffset(0)] public ushort Type;
+            [FieldOffset(8)] public IntPtr Value;
+        }
+
+        private static readonly Guid PropertyStoreId = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+        private static readonly Guid AppIdFormat = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+
+        // Icon size, glyph size and extra stroke width. Segoe MDL2 is hinted at whole-pixel sizes and the extra width is
+        // drawn at whole-pixel offsets, so strokes stay sharp. 24, 30, 36 and 48 are the taskbar at 100 to 200 %.
+        private static readonly int[][] Frames =
+        {
+            new[] { 16, 12, 0 }, new[] { 20, 12, 1 }, new[] { 24, 16, 1 }, new[] { 30, 20, 1 }, new[] { 32, 20, 1 },
+            new[] { 36, 24, 1 }, new[] { 40, 26, 1 }, new[] { 48, 32, 1 }, new[] { 64, 42, 2 },
+        };
+
+        /// <summary>The default group of every window of this process. Call before the first window exists.</summary>
+        public static void SetProcessGroup(string appId)
+        {
+            SetCurrentProcessExplicitAppUserModelID(appId);
+        }
+
+        /// <summary>Gives the form its icon, sized exactly for each taskbar; it stays on the process group's button.</summary>
+        public static void Apply(Form form, Icon icon)
+        {
+            Apply(form, icon, null);
+        }
+
+        /// <summary>
+        /// Gives the form its icon, sized exactly for each taskbar, and a taskbar button of its own. Without an app ID
+        /// (null, or the empty string PowerShell turns $null into, which Windows refuses) it stays in the process group.
+        /// Set again if its handle is recreated.
+        /// </summary>
+        public static void Apply(Form form, Icon icon, string appId)
+        {
+            form.Icon = icon;
+            form.HandleCreated += delegate { Attach(form, icon, appId); };
+            if (form.IsHandleCreated) Attach(form, icon, appId);
+        }
+
+        private static void Attach(Form form, Icon icon, string appId)
+        {
+            if (!String.IsNullOrEmpty(appId)) SetAppId(form.Handle, appId);
+            new IconAnswer(form.Handle, icon);
+        }
+
+        /// <summary>
+        /// The taskbar asks for the icon with the DPI of its screen (96, 120, ...) and draws it at 24 px per 96 DPI
+        /// (16 for small buttons). WinForms only has the 32 px one to give, which the taskbar shrinks into a blur.
+        /// </summary>
+        private sealed class IconAnswer : NativeWindow
+        {
+            private readonly Icon icon;
+            private readonly Dictionary<int, Icon> sized = new Dictionary<int, Icon>();
+            // Keeps itself alive while it is the window's subclass (NativeWindow lets go on WM_NCDESTROY).
+            private GCHandle self;
+
+            public IconAnswer(IntPtr handle, Icon icon)
+            {
+                this.icon = icon;
+                AssignHandle(handle);
+                self = GCHandle.Alloc(this);
+            }
+
+            protected override void OnHandleChange()
+            {
+                if (Handle == IntPtr.Zero && self.IsAllocated) self.Free();
+                base.OnHandleChange();
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                const int WM_GETICON = 0x7F;
+                long kind = m.WParam.ToInt64(), dpi = m.LParam.ToInt64();
+                if (m.Msg == WM_GETICON && dpi >= 72 && dpi <= 960 && kind >= 0 && kind <= 2)
+                {
+                    int size = (int)(((kind == 1 ? 24 : 16) * dpi + 48) / 96);
+                    Icon frame;
+                    if (!sized.TryGetValue(size, out frame))
+                    {
+                        frame = new Icon(icon, size, size);
+                        sized[size] = frame;
+                    }
+                    m.Result = frame.Handle;
+                    return;
+                }
+                base.WndProc(ref m);
+            }
+        }
+
+        private static void SetAppId(IntPtr window, string appId)
+        {
+            Guid iid = PropertyStoreId;
+            IPropertyStore store;
+            if (SHGetPropertyStoreForWindow(window, ref iid, out store) != 0 || store == null) return;
+            var value = new PropVariant { Type = 31, Value = Marshal.StringToCoTaskMemUni(appId) }; // VT_LPWSTR
+            try
+            {
+                var key = new PropertyKey { FormatId = AppIdFormat, PropertyId = 5 };
+                store.SetValue(ref key, ref value);
+                store.Commit();
+            }
+            catch (Exception)
+            {
+                // A refused value arrives as whatever exception its HRESULT maps to (an empty one gives
+                // FileNotFoundException, 0x8007007B). Only the look is lost: the window stays in the shared group.
+            }
+            finally
+            {
+                if (value.Value != IntPtr.Zero) Marshal.FreeCoTaskMem(value.Value);
+                Marshal.ReleaseComObject(store);
+            }
+        }
+
+        /// <summary>
+        /// A rounded square shaded from light to dark with a white Segoe MDL2 glyph, drawn separately at each size.
+        /// Its own size is 24 px, so windows that only take it (no Apply) still get a sharp icon on a 100 % taskbar.
+        /// </summary>
+        public static Icon CreateIcon(string glyph, Color light, Color dark)
+        {
+            var images = new byte[Frames.Length][];
+            for (int i = 0; i < Frames.Length; i++) images[i] = DrawFrame(Frames[i][0], Frames[i][1], Frames[i][2], glyph, light, dark);
+            using (var stream = new MemoryStream())
+            {
+                var writer = new BinaryWriter(stream);
+                writer.Write((short)0);
+                writer.Write((short)1);
+                writer.Write((short)Frames.Length);
+                int offset = 6 + 16 * Frames.Length;
+                for (int i = 0; i < Frames.Length; i++)
+                {
+                    writer.Write((byte)Frames[i][0]);
+                    writer.Write((byte)Frames[i][0]);
+                    writer.Write((short)0);
+                    writer.Write((short)1);
+                    writer.Write((short)32);
+                    writer.Write(images[i].Length);
+                    writer.Write(offset);
+                    offset += images[i].Length;
+                }
+                foreach (byte[] image in images) writer.Write(image);
+                writer.Flush();
+                stream.Position = 0;
+                return new Icon(stream, 24, 24);
+            }
+        }
+
+        private static byte[] DrawFrame(int size, int glyphSize, int extra, string glyph, Color light, Color dark)
+        {
+            using (var bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            {
+                using (var graphics = Graphics.FromImage(bitmap))
+                using (var square = RoundedSquare(size))
+                using (var fill = new LinearGradientBrush(new Rectangle(0, 0, size, size), light, dark, 45f))
+                using (var mark = DrawMark(glyph, glyphSize, extra))
+                {
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    graphics.FillPath(fill, square);
+                    // Copied pixel for pixel to a whole-pixel position, centred on its ink rather than its font box.
+                    Rectangle ink = InkBounds(mark);
+                    graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    graphics.DrawImage(mark, new Rectangle((size - ink.Width) / 2, (size - ink.Height) / 2, ink.Width, ink.Height), ink, GraphicsUnit.Pixel);
+                }
+
+                // An icon frame: BITMAPINFOHEADER (height doubled for the mask), rows bottom-up, then an empty AND mask.
+                byte[] pixels = ReadPixels(bitmap);
+                int rowLength = size * 4, maskLength = (size + 31) / 32 * 4 * size;
+                using (var stream = new MemoryStream())
+                {
+                    var writer = new BinaryWriter(stream);
+                    writer.Write(40);
+                    writer.Write(size);
+                    writer.Write(size * 2);
+                    writer.Write((short)1);
+                    writer.Write((short)32);
+                    writer.Write(0);
+                    writer.Write(pixels.Length + maskLength);
+                    writer.Write(0);
+                    writer.Write(0);
+                    writer.Write(0);
+                    writer.Write(0);
+                    for (int row = size - 1; row >= 0; row--) writer.Write(pixels, row * rowLength, rowLength);
+                    writer.Write(new byte[maskLength]);
+                    writer.Flush();
+                    return stream.ToArray();
+                }
+            }
+        }
+
+        // The glyph in white on a roomy transparent canvas, drawn once more at each whole-pixel offset up to extra.
+        private static Bitmap DrawMark(string glyph, int glyphSize, int extra)
+        {
+            var mark = new Bitmap(glyphSize * 3, glyphSize * 3, PixelFormat.Format32bppArgb);
+            using (var graphics = Graphics.FromImage(mark))
+            using (var font = new Font("Segoe MDL2 Assets", glyphSize, GraphicsUnit.Pixel))
+            using (var format = (StringFormat)StringFormat.GenericTypographic.Clone())
+            {
+                graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                format.FormatFlags |= StringFormatFlags.NoClip | StringFormatFlags.NoWrap;
+                for (int dx = 0; dx <= extra; dx++)
+                {
+                    for (int dy = 0; dy <= extra; dy++) graphics.DrawString(glyph, font, Brushes.White, glyphSize + dx, glyphSize + dy, format);
+                }
+            }
+            return mark;
+        }
+
+        private static Rectangle InkBounds(Bitmap mark)
+        {
+            byte[] pixels = ReadPixels(mark);
+            int width = mark.Width, height = mark.Height;
+            int left = width, top = height, right = -1, bottom = -1;
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    if (pixels[(y * width + x) * 4 + 3] == 0) continue;
+                    left = Math.Min(left, x);
+                    right = Math.Max(right, x);
+                    top = Math.Min(top, y);
+                    bottom = Math.Max(bottom, y);
+                }
+            }
+            return right < 0 ? Rectangle.Empty : Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+        }
+
+        // BGRA bytes, rows top-down without padding.
+        private static byte[] ReadPixels(Bitmap bitmap)
+        {
+            int width = bitmap.Width, height = bitmap.Height;
+            var pixels = new byte[width * height * 4];
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int row = 0; row < height; row++) Marshal.Copy(data.Scan0 + row * data.Stride, pixels, row * width * 4, width * 4);
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+            return pixels;
+        }
+
+        private static GraphicsPath RoundedSquare(int size)
+        {
+            float edge = size - 1, diameter = size * 0.44f;
+            var path = new GraphicsPath();
+            path.AddArc(0, 0, diameter, diameter, 180, 90);
+            path.AddArc(edge - diameter, 0, diameter, diameter, 270, 90);
+            path.AddArc(edge - diameter, edge - diameter, diameter, diameter, 0, 90);
+            path.AddArc(0, edge - diameter, diameter, diameter, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+}

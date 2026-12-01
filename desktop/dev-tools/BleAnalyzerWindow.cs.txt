@@ -109,6 +109,9 @@ namespace Codex.Ble
         private Record selectedRecord;
         private long diagnosticId;
 
+        /// <summary>Set by the dev tools: the icon and taskbar button of each new window, before it shows.</summary>
+        public static Action<Form> Prepare;
+
         public static AnalyzerWindow Open(Form owner, string adbPath, string serial, string deviceName)
         {
             string key = serial ?? "";
@@ -121,6 +124,7 @@ namespace Codex.Ble
             }
             var window = new AnalyzerWindow(adbPath, key, deviceName);
             window.Icon = owner.Icon;
+            if (Prepare != null) Prepare(window);
             // Sized for and centred on the screen the tool window is on (Show ignores CenterParent).
             var area = Screen.FromControl(owner).WorkingArea;
             window.StartPosition = FormStartPosition.Manual;

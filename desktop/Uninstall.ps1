@@ -10,6 +10,8 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {$_
 $run='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $value=Get-ItemProperty -LiteralPath $run -Name 'CodexFloatingButton' -ErrorAction SilentlyContinue
 if($value -and $value.CodexFloatingButton -like ('*'+$PSScriptRoot+'*')){Remove-ItemProperty -LiteralPath $run -Name 'CodexFloatingButton'}
-$shortcut=Join-Path ([Environment]::GetFolderPath('Desktop')) 'Desktop Tools.lnk'
-if(Test-Path -LiteralPath $shortcut){$shell=New-Object -ComObject WScript.Shell;$link=$shell.CreateShortcut($shortcut);if($link.Arguments -like ('*'+$PSScriptRoot+'*')){Remove-Item -LiteralPath $shortcut}}
+foreach($name in @(((-join [char[]](0x684C,0x9762,0x5C0F,0x5DE5,0x5177))+'.lnk'),'Desktop Tools.lnk')){
+ $shortcut=Join-Path ([Environment]::GetFolderPath('Desktop')) $name
+ if(Test-Path -LiteralPath $shortcut){$shell=New-Object -ComObject WScript.Shell;$link=$shell.CreateShortcut($shortcut);if($link.Arguments -like ('*'+$PSScriptRoot+'*')){Remove-Item -LiteralPath $shortcut}}
+}
 Write-Output 'Removed only startup entries owned by this folder. Encrypted notes and connection settings were kept.'

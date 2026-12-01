@@ -398,6 +398,7 @@ namespace Codex.Ble
             {
                 if (current != null && !current.IsDisposed) current.Close();
                 current = new ProtocolViewer(document, body, strong, heading) { Icon = owner.Icon };
+                if (AnalyzerWindow.Prepare != null) AnalyzerWindow.Prepare(current);
                 var area = Screen.FromControl(owner).WorkingArea;
                 current.StartPosition = FormStartPosition.Manual;
                 current.Size = new Size(Math.Min(1180, area.Width - 40), Math.Min(940, area.Height - 30));

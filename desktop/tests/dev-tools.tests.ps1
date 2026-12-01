@@ -77,6 +77,25 @@ $processes=@(
 $gradle=@(Select-GradleProcesses -Processes $processes -ExcludeIds @(8))
 if(($gradle|ForEach-Object{[string]$_.ProcessId+'|'+$_.Kind+'|'+$_.Version}) -join ';' -ne '1|Daemon|8.7;2|Kotlin|1.9.24;3|Wrapper|;4|Worker|'){throw 'Gradle process selection regressed.'}
 
+# A daemon started by an Android Studio that runs as administrator shows no command line; the log file it made as it
+# started names it. What it started goes too (at any depth), but not adb or the console host, not a process older
+# than its parent (an ended parent's ID), and not Studio's other Java processes or one whose log is days older.
+$t0=Get-Date '2026-11-30 09:08:00'
+function P([int]$id,[int]$parent,[string]$name,[datetime]$created){[pscustomobject]@{ProcessId=$id;ParentProcessId=$parent;Name=$name;CommandLine=$null;CreationDate=$created}}
+$processes=@((P 10 1 'studio64.exe' $t0.AddMinutes(-20)),(P 11 10 'java.exe' $t0),(P 12 11 'java.exe' $t0.AddSeconds(30)),(P 13 11 'aapt2.exe' $t0.AddSeconds(40)),(P 14 13 'aapt2.exe' $t0.AddSeconds(41)),
+ (P 15 11 'adb.exe' $t0.AddSeconds(50)),(P 16 11 'conhost.exe' $t0),(P 17 10 'java.exe' $t0),(P 18 10 'java.exe' $t0),(P 19 11 'java.exe' $t0.AddMinutes(-30)))
+$logs=@([pscustomobject]@{ProcessId=11;Version='9.3.1';Created=$t0.AddSeconds(4)},[pscustomobject]@{ProcessId=18;Version='9.3.1';Created=$t0.AddDays(-3)})
+$gradle=@(Select-GradleProcesses -Processes $processes -ExcludeIds @($PID) -DaemonLogs $logs)
+if(($gradle|ForEach-Object{[string]$_.ProcessId+'|'+$_.Kind+'|'+$_.Version+'|'+$_.Name}) -join ';' -ne '11|Daemon|9.3.1|java.exe;12|Child||java.exe;13|Child||aapt2.exe;14|Child||aapt2.exe'){throw 'Gradle daemons without a readable command line are not picked right: '+(($gradle|ForEach-Object{$_.ProcessId}) -join ',')}
+if(@(Select-GradleProcesses -Processes $processes).Count -ne 0){throw 'Without daemon logs no unreadable process may be picked.'}
+$gradleHome=Join-Path ([IO.Path]::GetTempPath()) ('gradle-home-'+[guid]::NewGuid().ToString('N'))
+try{
+ New-Item -ItemType Directory -Path (Join-Path $gradleHome 'daemon\9.3.1') -Force|Out-Null
+ foreach($n in 'daemon-38996.out.log','daemon-1.log','registry.bin'){Set-Content -LiteralPath (Join-Path $gradleHome ('daemon\9.3.1\'+$n)) -Value 'x'}
+ $found=@(Get-GradleDaemonLogs -GradleHomes @($gradleHome,$gradleHome,(Join-Path $gradleHome 'missing')))
+ if($found.Count -ne 1 -or $found[0].ProcessId -ne 38996 -or $found[0].Version -ne '9.3.1' -or $found[0].Created -isnot [datetime]){throw 'Gradle daemon logs are not read right.'}
+}finally{Remove-Item -LiteralPath $gradleHome -Recurse -Force -ErrorAction SilentlyContinue}
+
 # Paths typed by the user.
 foreach($good in '/sdcard/Android/data/com.enplus.caro_sdk/files/BLEBluetoothLog','/sdcard/My Logs'){if(-not (Test-RemoteLogPath -Path $good)){throw "Phone path refused: $good"}}
 foreach($bad in '','/','sdcard/x',"/sdcard/x'; rm -rf /sdcard",'/sdcard/$(id)','/sdcard/a;b','/sdcard/a|b','/sdcard/a\b','/sdcard/*'){if(Test-RemoteLogPath -Path $bad){throw "Unsafe phone path accepted: $bad"}}
@@ -487,6 +506,9 @@ try{
 # The AI records sync (notes backend) between two computers through a fake server.
 & node --no-warnings (Join-Path $root 't-notes\tests\ai_sync_test.cjs')
 if($LASTEXITCODE -ne 0){throw 'AI records sync test failed.'}
+# Grammar lessons (grammar.cjs): taken from archives, published as books, merged, and read the phone's way.
+& node --no-warnings (Join-Path $root 't-notes\tests\grammar_test.cjs')
+if($LASTEXITCODE -ne 0){throw 'Grammar lessons test failed.'}
 # Codex conversations exported from databases shaped like Codex's own.
 & node --no-warnings (Join-Path $root 't-notes\tests\codex_records_test.cjs')
 if($LASTEXITCODE -ne 0){throw 'Codex records test failed.'}

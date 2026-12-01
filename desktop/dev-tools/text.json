@@ -155,6 +155,7 @@
   "GradleWorker": "Gradle 工作进程",
   "GradleOther": "Gradle 进程",
   "GradleKotlin": "Kotlin 编译守护进程",
+  "GradleChild": "Gradle 子进程",
   "Stopped": "已结束",
   "NotStopped": "未结束",
   "BadRemotePath": "蓝牙日志目录要以 / 开头，并且不能包含引号、反斜杠和 ; & | $ ` < > * ? 等字符。",

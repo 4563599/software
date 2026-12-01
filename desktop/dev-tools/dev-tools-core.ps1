@@ -509,13 +509,65 @@ function Find-SecureWindows {
     return $found.ToArray()
 }
 
+function Get-GradleUserHomes {
+    # Where Gradle keeps its caches and daemon logs: GRADLE_USER_HOME (read from the registry too, in case it changed
+    # after this tool started) and the default ~/.gradle.
+    $homes = @()
+    foreach ($scope in 'Process', 'User', 'Machine') {
+        $value = [Environment]::GetEnvironmentVariable('GRADLE_USER_HOME', $scope)
+        if ($value) { $homes += [Environment]::ExpandEnvironmentVariables($value) }
+    }
+    if ($env:USERPROFILE) { $homes += Join-Path $env:USERPROFILE '.gradle' }
+    return @($homes | Select-Object -Unique)
+}
+
+function Get-GradleDaemonLogs {
+    param(
+        [AllowEmptyCollection()]
+        [string[]]$GradleHomes = @()
+    )
+
+    # Every Gradle daemon writes daemon\<version>\daemon-<pid>.out.log in its Gradle user home as it starts. The file
+    # names a daemon whose command line cannot be read: one started by an Android Studio that runs as administrator.
+    $logs = @()
+    foreach ($gradleHome in @($GradleHomes | Where-Object { $_ } | Select-Object -Unique)) {
+        $daemonFolder = Join-Path $gradleHome 'daemon'
+        if (-not (Test-Path -LiteralPath $daemonFolder -PathType Container)) {
+            continue
+        }
+        foreach ($file in @(Get-ChildItem -LiteralPath $daemonFolder -Filter 'daemon-*.out.log' -Recurse -File -ErrorAction SilentlyContinue)) {
+            if ($file.Name -match '^daemon-(\d{1,9})\.out\.log$') {
+                $logs += [pscustomobject]@{
+                    ProcessId = [int]$Matches[1]
+                    Version = $(if ($file.Directory.Name -match '^\d+(?:\.\d+)+$') { $file.Directory.Name } else { '' })
+                    Created = $file.CreationTime
+                }
+            }
+        }
+    }
+    return $logs
+}
+
+function Get-ProcessField {
+    param($Process, [string]$Name)
+
+    # Process records from tests carry only some fields.
+    $property = $Process.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
 function Select-GradleProcesses {
     param(
         [AllowEmptyCollection()]
         [object[]]$Processes = @(),
 
         [AllowEmptyCollection()]
-        [int[]]$ExcludeIds = @()
+        [int[]]$ExcludeIds = @(),
+
+        # Daemon log files (Get-GradleDaemonLogs), for daemons whose command line cannot be read.
+        [AllowEmptyCollection()]
+        [object[]]$DaemonLogs = @()
     )
 
     # Only build processes: Gradle daemons, wrappers and workers, and the Kotlin compile daemon they start.
@@ -528,6 +580,8 @@ function Select-GradleProcesses {
 
         $name = ([string]$process.Name).ToLowerInvariant()
         $commandLine = [string]$process.CommandLine
+        $created = Get-ProcessField $process 'CreationDate'
+        $logVersion = ''
         $kind = $null
         if ($name -in @('java.exe', 'javaw.exe')) {
             if ($commandLine -match '(?i)KotlinCompileDaemon|org\.jetbrains\.kotlin\.daemon') {
@@ -545,6 +599,20 @@ function Select-GradleProcesses {
             elseif ($commandLine -match '(?i)org\.gradle\.|gradle-launcher') {
                 $kind = 'Gradle'
             }
+            elseif ([string]::IsNullOrWhiteSpace($commandLine)) {
+                # Unreadable: a daemon only if its log file was made as it started (seconds after the process), not
+                # an old log of a process that had the same ID.
+                foreach ($log in $DaemonLogs) {
+                    if ([int]$log.ProcessId -ne [int]$process.ProcessId) { continue }
+                    if ($null -ne $created -and $null -ne $log.Created) {
+                        $delay = ([datetime]$log.Created - [datetime]$created).TotalSeconds
+                        if ($delay -lt -5 -or $delay -gt 300) { continue }
+                    }
+                    $kind = 'Daemon'
+                    $logVersion = [string]$log.Version
+                    break
+                }
+            }
         }
         elseif ($name -in @('gradle.exe', 'gradlew.exe')) {
             $kind = 'Gradle'
@@ -554,7 +622,7 @@ function Select-GradleProcesses {
             continue
         }
 
-        $version = ''
+        $version = $logVersion
         if ($commandLine -match '(?i)GradleDaemon\s+(\d+(?:\.\d+)+)' -or
             $commandLine -match '(?i)gradle-launcher-(\d+(?:\.\d+)+)' -or
             $commandLine -match '(?i)kotlin-(?:compiler|daemon)[\w-]*?-(\d+(?:\.\d+)+)' -or
@@ -566,8 +634,45 @@ function Select-GradleProcesses {
             ProcessId = [int]$process.ProcessId
             Kind = $kind
             Version = $version
+            Name = [string]$process.Name
+            Created = $created
         }
     }
+
+    # What those processes started, at any depth: aapt2, and the Kotlin daemon or workers of a daemon whose command
+    # line cannot be read; they keep files in the build folders locked. Not adb (its server is shared with Android
+    # Studio and this tool) and not the console host (it ends with its process).
+    $parents = @{}
+    foreach ($item in $selected) { $parents[$item.ProcessId] = $item.Created }
+    do {
+        $added = $false
+        foreach ($process in $Processes) {
+            if ($null -eq $process) { continue }
+            $id = [int]$process.ProcessId
+            $parentId = Get-ProcessField $process 'ParentProcessId'
+            if ($parents.ContainsKey($id) -or $ExcludeIds -contains $id -or $null -eq $parentId -or -not $parents.ContainsKey([int]$parentId)) {
+                continue
+            }
+            if (([string]$process.Name).ToLowerInvariant() -in @('adb.exe', 'conhost.exe', 'studio64.exe', 'studio.exe')) {
+                continue
+            }
+            # A child is never older than its parent; an older one only has the ID of a parent that has ended.
+            $created = Get-ProcessField $process 'CreationDate'
+            $parentCreated = $parents[[int]$parentId]
+            if ($null -ne $created -and $null -ne $parentCreated -and [datetime]$created -lt [datetime]$parentCreated) {
+                continue
+            }
+            $selected += [pscustomobject]@{
+                ProcessId = $id
+                Kind = 'Child'
+                Version = ''
+                Name = [string]$process.Name
+                Created = $created
+            }
+            $parents[$id] = $created
+            $added = $true
+        }
+    } while ($added)
 
     return $selected
 }

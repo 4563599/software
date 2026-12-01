@@ -19,6 +19,10 @@ try {
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Net.Http
     [System.Windows.Forms.Application]::EnableVisualStyles()
+    # A taskbar group of its own instead of powershell.exe's, so the buttons show this tool's icons.
+    # It must be set before the first window exists.
+    Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'TaskbarLook.cs.txt'))) -ReferencedAssemblies @('System.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll')
+    [Codex.DevTools.TaskbarLook]::SetProcessGroup('Codex.DevTools')
 
     . (Join-Path $PSScriptRoot 'dev-tools-core.ps1')
     $windowScript = Join-Path (Split-Path -Parent $PSScriptRoot) 't-notes\window.ps1'
@@ -99,6 +103,7 @@ try {
         Wrench = [string][char]0xE90F
         Account = [string][char]0xE8F8
         Chat = [string][char]0xE90A
+        Bluetooth = [string][char]0xE702
     }
     $doubleBuffered = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic, Instance')
     $newline = [Environment]::NewLine
@@ -116,31 +121,12 @@ try {
         return $path
     }
 
-    function New-ToolsIcon {
-        # The same blue square and wrench as the toolbar button, so the taskbar entry is easy to recognise.
-        $bitmap = New-Object System.Drawing.Bitmap(32, 32, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-        $path = New-RoundedPath -X 0 -Y 0 -Width 31 -Height 31 -Radius 7
-        $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush([System.Drawing.Rectangle]::new(0, 0, 32, 32), [System.Drawing.Color]::FromArgb(59, 130, 246), $theme.AccentDark, [single]45)
-        $font = New-Object System.Drawing.Font('Segoe MDL2 Assets', 17, [System.Drawing.GraphicsUnit]::Pixel)
-        $format = New-Object System.Drawing.StringFormat
-        try {
-            $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-            $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-            $format.Alignment = [System.Drawing.StringAlignment]::Center
-            $format.LineAlignment = [System.Drawing.StringAlignment]::Center
-            $graphics.FillPath($brush, $path)
-            $graphics.DrawString($glyphs.Wrench, $font, [System.Drawing.Brushes]::White, [System.Drawing.RectangleF]::new(0, 1, 32, 32), $format)
-            return [System.Drawing.Icon]::FromHandle($bitmap.GetHicon())
-        }
-        finally {
-            $format.Dispose()
-            $font.Dispose()
-            $brush.Dispose()
-            $path.Dispose()
-            $graphics.Dispose()
-            $bitmap.Dispose()
-        }
+    # Taskbar icons, one colour per kind of window: the blue wrench of the toolbar button for the tool window and
+    # its dialogs, violet Bluetooth for the log analyzer, orange chat for the AI records.
+    $icons = [pscustomobject]@{
+        Tools = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Wrench, [System.Drawing.Color]::FromArgb(59, 130, 246), $theme.AccentDark)
+        Ble = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Bluetooth, [System.Drawing.Color]::FromArgb(167, 139, 250), [System.Drawing.Color]::FromArgb(109, 40, 217))
+        AiRecords = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Chat, [System.Drawing.Color]::FromArgb(251, 146, 60), [System.Drawing.Color]::FromArgb(234, 88, 12))
     }
 
     function New-Caption {
@@ -422,7 +408,7 @@ try {
     $form.MinimumSize = New-Object System.Drawing.Size(560, 894)
     $form.MaximizeBox = $false
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-    $form.Icon = New-ToolsIcon
+    [Codex.DevTools.TaskbarLook]::Apply($form, $icons.Tools)
 
     $phoneCaption = New-Caption -Text $T.Phone
     $phoneBox = New-Object System.Windows.Forms.ComboBox
@@ -1207,8 +1193,11 @@ try {
     }
 
     function Invoke-GradleStop {
-        $processes = @(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe' OR Name='gradle.exe' OR Name='gradlew.exe'" -Property ProcessId, Name, CommandLine -ErrorAction SilentlyContinue)
-        $targets = @(Select-GradleProcesses -Processes $processes -ExcludeIds @($PID))
+        # All processes, for what the build processes started. A daemon started by an Android Studio that runs as
+        # administrator shows no command line here; its log file in the Gradle user home names it.
+        $processes = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine, CreationDate -ErrorAction SilentlyContinue)
+        $daemonLogs = @(Get-GradleDaemonLogs -GradleHomes @(Get-GradleUserHomes))
+        $targets = @(Select-GradleProcesses -Processes $processes -ExcludeIds @($PID) -DaemonLogs $daemonLogs)
         if ($targets.Count -eq 0) {
             Write-Result -Title $T.StopGradle -Lines @($T.GradleNone) -Success $true -Summary $T.GradleNone
             return
@@ -1224,7 +1213,7 @@ try {
             $remaining = @($targets | Where-Object { $null -ne (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue) })
         } while ($remaining.Count -gt 0 -and $watch.Elapsed.TotalSeconds -lt 4)
 
-        $kindNames = @{ Daemon = $T.GradleDaemon; Wrapper = $T.GradleWrapper; Worker = $T.GradleWorker; Gradle = $T.GradleOther; Kotlin = $T.GradleKotlin }
+        $kindNames = @{ Daemon = $T.GradleDaemon; Wrapper = $T.GradleWrapper; Worker = $T.GradleWorker; Gradle = $T.GradleOther; Kotlin = $T.GradleKotlin; Child = $T.GradleChild }
         $remainingIds = @($remaining | ForEach-Object { $_.ProcessId })
         $stopped = $targets.Count - $remaining.Count
         $lines = New-Object System.Collections.Generic.List[object]
@@ -1239,6 +1228,7 @@ try {
         foreach ($target in $targets) {
             $name = $kindNames[$target.Kind]
             if ($target.Version) { $name += ' ' + $target.Version }
+            if ($target.Kind -eq 'Child') { $name += ' ' + $target.Name }
             $kept = $remainingIds -contains $target.ProcessId
             $outcome = if ($kept) { $T.NotStopped } else { $T.Stopped }
             $lines.Add((New-ResultLine -Label ('PID ' + $target.ProcessId) -Value ($name + '   ' + $outcome) -Style $(if ($kept) { 'Error' } else { 'Plain' })))
@@ -2001,6 +1991,8 @@ try {
     function Open-AiRecords {
         # Every Claude conversation of every project, grouped and searchable (read from Claude's own transcripts).
         . (Join-Path $PSScriptRoot 'ai-records.ps1')
+        Initialize-AiRecords
+        [Codex.AiRecords.AiRecordsWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.AiRecords, 'Codex.DevTools.AiRecords') }
         Show-AiRecords -Owner $form
     }
 
@@ -2026,6 +2018,9 @@ try {
         }
 
         . (Join-Path $PSScriptRoot 'ble-analyzer.ps1')
+        Initialize-BleAnalyzer
+        # Also used by its protocol document window, which then sits on the same taskbar button.
+        [Codex.Ble.AnalyzerWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.Ble, 'Codex.DevTools.Ble') }
         Show-BleAnalyzer -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source
     }
 

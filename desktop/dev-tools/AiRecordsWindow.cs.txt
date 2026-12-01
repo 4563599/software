@@ -208,12 +208,20 @@ namespace Codex.AiRecords
         private string[] terms = new string[0];
         private bool loading;
         private DateTime loadedAt = DateTime.MinValue;
+        // The first round of each day carries a band with the date and weekday above it.
+        private const int RoundHeight = 84, DayHeight = 30;
+        private static readonly string[] Weekdays = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
+        private bool[] dayStarts = new bool[0];
+
+        /// <summary>Set by the dev tools: the icon and taskbar button of the window, before it shows.</summary>
+        public static Action<Form> Prepare;
 
         public static void Open(Form owner)
         {
             if (current == null || current.IsDisposed)
             {
                 current = new AiRecordsWindow { Icon = owner.Icon };
+                if (Prepare != null) Prepare(current);
                 var area = Screen.FromControl(owner).WorkingArea;
                 current.StartPosition = FormStartPosition.Manual;
                 current.Size = new Size(Math.Min(1380, area.Width - 40), Math.Min(900, area.Height - 30));
@@ -276,8 +284,11 @@ namespace Codex.AiRecords
             rounds.Dock = DockStyle.Fill;
             rounds.BorderStyle = BorderStyle.None;
             rounds.IntegralHeight = false;
-            rounds.DrawMode = DrawMode.OwnerDrawFixed;
-            rounds.ItemHeight = 84;
+            rounds.DrawMode = DrawMode.OwnerDrawVariable;
+            rounds.MeasureItem += delegate(object sender, MeasureItemEventArgs args)
+            {
+                args.ItemHeight = RoundHeight + (args.Index >= 0 && args.Index < dayStarts.Length && dayStarts[args.Index] ? DayHeight : 0);
+            };
             rounds.DrawItem += DrawRound;
             rounds.SelectedIndexChanged += delegate { ShowRecord(rounds.SelectedItem as ChatRecord); };
             view.Dock = DockStyle.Fill;
@@ -430,6 +441,11 @@ namespace Codex.AiRecords
         {
             var previous = rounds.SelectedItem as ChatRecord;
             var shownRounds = all.Where(Matches).ToArray();
+            // Rounds come newest first; a new day starts where the answer's date changes. Set before the items are
+            // added: each item's height is measured as it goes in.
+            dayStarts = new bool[shownRounds.Length];
+            for (int i = 0; i < shownRounds.Length; i++)
+                dayStarts[i] = i == 0 || shownRounds[i].AnswerTime.Date != shownRounds[i - 1].AnswerTime.Date;
             rounds.BeginUpdate();
             rounds.Items.Clear();
             rounds.Items.AddRange(shownRounds);
@@ -459,6 +475,12 @@ namespace Codex.AiRecords
         private static string When(DateTime time)
         {
             return time.ToString("M月d日 HH:mm", CultureInfo.InvariantCulture);
+        }
+
+        // "11月30日  星期日"; the year too for days in another year.
+        private static string DayName(DateTime time)
+        {
+            return time.ToString(time.Year == DateTime.Now.Year ? "M月d日" : "yyyy年M月d日", CultureInfo.InvariantCulture) + "  " + Weekdays[(int)time.DayOfWeek];
         }
 
         private static string FirstLine(string text)
@@ -533,6 +555,15 @@ namespace Codex.AiRecords
             var record = (ChatRecord)rounds.Items[args.Index];
             bool active = (args.State & DrawItemState.Selected) != 0;
             var bounds = args.Bounds;
+            if (args.Index < dayStarts.Length && dayStarts[args.Index])
+            {
+                // The day band is never drawn as selected; the round goes below it.
+                var band = new Rectangle(bounds.X, bounds.Y, bounds.Width, DayHeight);
+                using (var fill = new SolidBrush(Page)) args.Graphics.FillRectangle(fill, band);
+                TextRenderer.DrawText(args.Graphics, DayName(record.AnswerTime), strong, new Rectangle(band.X + 12, band.Y, band.Width - 20, band.Height), Ink,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                bounds = new Rectangle(bounds.X, bounds.Y + DayHeight, bounds.Width, bounds.Height - DayHeight);
+            }
             using (var fill = new SolidBrush(active ? Selected : Paper)) args.Graphics.FillRectangle(fill, bounds);
             using (var line = new Pen(Border)) args.Graphics.DrawLine(line, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
             if (active) using (var bar = new SolidBrush(Accent)) args.Graphics.FillRectangle(bar, bounds.Left, bounds.Top, 4, bounds.Height - 1);
@@ -541,7 +572,8 @@ namespace Codex.AiRecords
             TextRenderer.DrawText(args.Graphics, FirstLine(record.Question), strong, new Rectangle(left, bounds.Y + 7, width, 22), active ? Accent : Ink, flags);
             TextRenderer.DrawText(args.Graphics, Snippet(record), small, new Rectangle(left, bounds.Y + 32, width, 20), Muted, flags);
             const TextFormatFlags metaFlags = flags | TextFormatFlags.NoPadding;
-            string when = When(record.AnswerTime) + "   ·   ";
+            // The date is in the day band above; the round shows the time only.
+            string when = record.AnswerTime.ToString("HH:mm", CultureInfo.InvariantCulture) + "   ·   ";
             int whenWidth = TextWidth(args.Graphics, when, small);
             TextRenderer.DrawText(args.Graphics, when, small, new Rectangle(left, bounds.Y + 55, width, 20), Muted, metaFlags);
             // The source in its group's colour, so Claude and Codex rounds tell apart in the full list.

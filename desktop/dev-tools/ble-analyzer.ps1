@@ -11,7 +11,7 @@ function Initialize-BleAnalyzer {
         $bodies.Add($parts[1])
     }
     $definition = (($usingLines | Select-Object -Unique) -join "`n") + "`n" + ($bodies -join "`n")
-    Add-Type -TypeDefinition $definition -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll')
+    Add-Type -TypeDefinition $definition -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xml.dll', 'System.IO.Compression.dll')
 }
 
 function Show-BleAnalyzer {

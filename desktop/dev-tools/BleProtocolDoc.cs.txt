@@ -25,6 +25,9 @@ namespace Codex.Ble
         // A tall row that runs onto the next page: its part there (page, top, bottom); ContinuePage -1 when none.
         public int ContinuePage = -1;
         public double ContinueTop, ContinueBottom;
+        // In a Word original: the table (block index) and its row, and the row's 备注 cell (the protocol's own words).
+        public int TableBlock = -1, TableRow = -1;
+        public string Remark = "";
     }
 
     public sealed class ProtocolSection
@@ -60,6 +63,7 @@ namespace Codex.Ble
 
         public static ProtocolDocument Load(string path)
         {
+            if (path.EndsWith(".docx", StringComparison.OrdinalIgnoreCase)) return LoadDocx(path);
             string text = File.ReadAllText(path, Encoding.UTF8);
             int body = text.IndexOf("<body>", StringComparison.OrdinalIgnoreCase);
             if (body < 0 || !PageStart.IsMatch(text)) throw new InvalidDataException("这个 HTML 不是从协议 PDF 转出来的分页格式。");
@@ -246,6 +250,7 @@ namespace Codex.Ble
             List<ProtocolRow> cached;
             if (section == null) return new List<ProtocolRow>();
             if (rowCache.TryGetValue(section, out cached)) return cached;
+            if (blocks != null) return rowCache[section] = DocxFieldRows(section);
             var rows = new List<ProtocolRow>();
             rowCache[section] = rows;
             ProtocolSection next = section.Index + 1 < Sections.Count ? Sections[section.Index + 1] : null;
@@ -316,6 +321,7 @@ namespace Codex.Ble
         public ProtocolSection FindPage(int page)
         {
             // The section showing at the top of a page (pages counted from 1, as in the PDF).
+            if (blocks != null) return null;
             ProtocolSection found = null;
             foreach (var section in Sections)
                 if (section.Page <= page - 1) found = section;
@@ -326,6 +332,7 @@ namespace Codex.Ble
         {
             // Every row of the section's table gets a red frame, hidden except the highlighted one; the viewer shows
             // another one without reloading.
+            if (blocks != null) return DocxSectionHtml(section, highlight);
             var tableRows = FieldRows(section);
             ProtocolSection next = section.Index + 1 < Sections.Count ? Sections[section.Index + 1] : null;
             int lastPage = LastPage(section);
@@ -370,10 +377,271 @@ namespace Codex.Ble
 
         public string PageRange(ProtocolSection section)
         {
+            if (blocks != null) return "Word 原文（没有页码）";
             int last = LastPage(section);
             ProtocolSection next = section.Index + 1 < Sections.Count ? Sections[section.Index + 1] : null;
             if (next != null && next.Page == last && next.Top - 0.8 - (contentTop[last] - 0.02) < 0.6 && last > section.Page) last--;
             return last > section.Page ? "第 " + (section.Page + 1) + "–" + (last + 1) + " 页" : "第 " + (section.Page + 1) + " 页";
+        }
+
+        // ---------------- The protocol as its Word original (.docx) ----------------
+        // Headings come from the heading styles, tables are real tables, so a field table is read cell by cell.
+
+        private const string WordNs = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        private static readonly Regex VersionText = new Regex("^V(\\d+)\\.(\\d+)$", RegexOptions.Compiled);
+        private List<DocxBlock> blocks;
+        private readonly Dictionary<ProtocolSection, int> sectionBlock = new Dictionary<ProtocolSection, int>();
+        // The Word original has no pages; the PDF HTML has.
+        public bool HasPages { get { return blocks == null; } }
+        public string Title { get; private set; }
+        public string Version { get; private set; }
+
+        private sealed class DocxCell
+        {
+            public string Text = "";
+            public int Column, Span = 1, RowSpan = 1;
+            public bool Merged;
+        }
+
+        private sealed class DocxBlock
+        {
+            public string Text = "";
+            public int Level;                 // 1-3 heading, 0 body text, -1 title
+            public List<List<DocxCell>> Rows;  // set for a table
+        }
+
+        private static ProtocolDocument LoadDocx(string path)
+        {
+            byte[] start = new byte[12];
+            // Shared reading: Word keeps the file open (and locked for writing) while the user reads it.
+            using (var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) probe.Read(start, 0, start.Length);
+            // The encryption software's header, split so a scan for encrypted files does not find this source.
+            if (Encoding.ASCII.GetString(start).StartsWith("%TSD" + "-Header", StringComparison.Ordinal))
+                throw new InvalidDataException("这个 Word 文件被加密软件加密，读不出内容。");
+            var styles = new Dictionary<string, int>(StringComparer.Ordinal);
+            var body = new System.Xml.XmlDocument();
+            using (var archive = new System.IO.Compression.ZipArchive(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), System.IO.Compression.ZipArchiveMode.Read))
+            {
+                var main = archive.GetEntry("word/document.xml");
+                if (main == null) throw new InvalidDataException("这个文件不是 Word 文档。");
+                var styleEntry = archive.GetEntry("word/styles.xml");
+                if (styleEntry != null)
+                {
+                    var styleXml = new System.Xml.XmlDocument();
+                    using (var stream = styleEntry.Open()) styleXml.Load(stream);
+                    var names = Namespaces(styleXml);
+                    foreach (System.Xml.XmlElement style in styleXml.SelectNodes("//w:style[@w:type='paragraph']", names))
+                    {
+                        string id = style.GetAttribute("styleId", WordNs);
+                        var name = style.SelectSingleNode("w:name/@w:val", names);
+                        var outline = style.SelectSingleNode("w:pPr/w:outlineLvl/@w:val", names);
+                        Match heading = Regex.Match(name == null ? "" : name.Value, "^(?:heading|标题)\\s*(\\d)$", RegexOptions.IgnoreCase);
+                        if (heading.Success) styles[id] = Int32.Parse(heading.Groups[1].Value, CultureInfo.InvariantCulture);
+                        else if (name != null && name.Value.Equals("Title", StringComparison.OrdinalIgnoreCase)) styles[id] = -1;
+                        else if (outline != null) styles[id] = Int32.Parse(outline.Value, CultureInfo.InvariantCulture) + 1;
+                    }
+                }
+                using (var stream = main.Open()) body.Load(stream);
+            }
+            var ns = Namespaces(body);
+            var document = new ProtocolDocument { Path = path, blocks = new List<DocxBlock>(), Title = "", Version = "" };
+            var root = body.SelectSingleNode("/w:document/w:body", ns);
+            if (root == null) throw new InvalidDataException("Word 文档里没有正文。");
+            foreach (System.Xml.XmlNode node in root.ChildNodes)
+            {
+                if (node.LocalName == "p") document.blocks.Add(Paragraph(node, ns, styles));
+                else if (node.LocalName == "tbl") document.blocks.Add(Table(node, ns));
+                // w:sdt is the table of contents: left out, like the links in the PDF HTML.
+            }
+            int best = -1;
+            for (int i = 0; i < document.blocks.Count; i++)
+            {
+                DocxBlock block = document.blocks[i];
+                if (block.Rows != null)
+                {
+                    foreach (var cell in block.Rows.SelectMany(row => row))
+                    {
+                        Match version = VersionText.Match(cell.Text.Trim());
+                        if (!version.Success) continue;
+                        int value = Int32.Parse(version.Groups[1].Value, CultureInfo.InvariantCulture) * 1000 + Int32.Parse(version.Groups[2].Value, CultureInfo.InvariantCulture);
+                        if (value > best) { best = value; document.Version = cell.Text.Trim(); }
+                    }
+                    continue;
+                }
+                if (block.Level == -1 && document.Title.Length == 0) document.Title = block.Text.Trim();
+                if (block.Level < 1 || block.Level > 2 || block.Text.Trim().Length == 0) continue;
+                string title = Regex.Replace(block.Text, "\\s+", " ").Trim();
+                Match number = Numbered.Match(title);
+                var section = new ProtocolSection { Index = document.Sections.Count, Level = block.Level, Title = title, Number = number.Success ? number.Groups[1].Value : "" };
+                Match code = CommandCode.Match(title);
+                if (code.Success) section.Command = Convert.ToInt32(code.Groups[1].Value, 16);
+                document.Sections.Add(section);
+                document.sectionBlock[section] = i;
+            }
+            if (document.Sections.Count == 0) throw new InvalidDataException("Word 文档里没有找到标题（标题 1 / 标题 2 样式）。");
+            return document;
+        }
+
+        private static System.Xml.XmlNamespaceManager Namespaces(System.Xml.XmlDocument xml)
+        {
+            var names = new System.Xml.XmlNamespaceManager(xml.NameTable);
+            names.AddNamespace("w", WordNs);
+            return names;
+        }
+
+        private static string Text(System.Xml.XmlNode node)
+        {
+            // Visible text in reading order: runs, tabs and line breaks; pictures leave a marker.
+            var text = new StringBuilder();
+            foreach (System.Xml.XmlNode item in node.SelectNodes(".//*[local-name()='t' or local-name()='tab' or local-name()='br' or local-name()='drawing' or local-name()='pict']"))
+            {
+                if (item.NamespaceURI != WordNs && item.LocalName != "drawing" && item.LocalName != "pict") continue;
+                if (item.LocalName == "t") text.Append(item.InnerText);
+                else if (item.LocalName == "tab") text.Append(' ');
+                else if (item.LocalName == "br") text.Append('\n');
+                else text.Append("［图片，见 Word 原文］");
+            }
+            return text.ToString();
+        }
+
+        private static DocxBlock Paragraph(System.Xml.XmlNode node, System.Xml.XmlNamespaceManager ns, Dictionary<string, int> styles)
+        {
+            var block = new DocxBlock { Text = Text(node) };
+            var style = node.SelectSingleNode("w:pPr/w:pStyle/@w:val", ns);
+            var outline = node.SelectSingleNode("w:pPr/w:outlineLvl/@w:val", ns);
+            int level;
+            if (outline != null) block.Level = Int32.Parse(outline.Value, CultureInfo.InvariantCulture) + 1;
+            else if (style != null && styles.TryGetValue(style.Value, out level)) block.Level = level;
+            return block;
+        }
+
+        private static DocxBlock Table(System.Xml.XmlNode node, System.Xml.XmlNamespaceManager ns)
+        {
+            var block = new DocxBlock { Rows = new List<List<DocxCell>>() };
+            foreach (System.Xml.XmlNode tr in node.SelectNodes("w:tr", ns))
+            {
+                var row = new List<DocxCell>();
+                int column = 0;
+                foreach (System.Xml.XmlNode tc in tr.SelectNodes("w:tc", ns))
+                {
+                    var span = tc.SelectSingleNode("w:tcPr/w:gridSpan/@w:val", ns);
+                    var merge = tc.SelectSingleNode("w:tcPr/w:vMerge", ns) as System.Xml.XmlElement;
+                    var paragraphs = tc.SelectNodes(".//w:p", ns).Cast<System.Xml.XmlNode>().Select(Text);
+                    var cell = new DocxCell { Column = column, Span = span == null ? 1 : Math.Max(1, Int32.Parse(span.Value, CultureInfo.InvariantCulture)), Text = String.Join("\n", paragraphs).Trim() };
+                    // A vertically merged cell continues the one above it in the same column.
+                    if (merge != null && merge.GetAttribute("val", WordNs) != "restart")
+                    {
+                        DocxCell above = null;
+                        for (int r = block.Rows.Count - 1; r >= 0 && above == null; r--)
+                            above = block.Rows[r].FirstOrDefault(item => item.Column == column && !item.Merged);
+                        if (above != null) { above.RowSpan++; cell.Merged = true; }
+                    }
+                    row.Add(cell);
+                    column += cell.Span;
+                }
+                block.Rows.Add(row);
+            }
+            return block;
+        }
+
+        private int SectionEnd(ProtocolSection section)
+        {
+            ProtocolSection next = section.Index + 1 < Sections.Count ? Sections[section.Index + 1] : null;
+            return next == null ? blocks.Count : sectionBlock[next];
+        }
+
+        private static DocxCell CellAt(List<DocxCell> row, int column)
+        {
+            return row.FirstOrDefault(cell => column >= cell.Column && column < cell.Column + cell.Span);
+        }
+
+        private List<ProtocolRow> DocxFieldRows(ProtocolSection section)
+        {
+            // The section's first table headed 序号 | 长度(Byte) | 定义: each row's 序号 and length, laid end to end from
+            // payload byte 7, as for the PDF HTML.
+            var rows = new List<ProtocolRow>();
+            int first;
+            if (!sectionBlock.TryGetValue(section, out first)) return rows;
+            for (int b = first + 1; b < SectionEnd(section); b++)
+            {
+                List<List<DocxCell>> table = blocks[b].Rows;
+                if (table == null || table.Count < 2) continue;
+                DocxCell number = table[0].FirstOrDefault(cell => cell.Text == "序号");
+                DocxCell length = table[0].FirstOrDefault(cell => cell.Text.StartsWith("长度", StringComparison.Ordinal));
+                DocxCell name = table[0].FirstOrDefault(cell => cell.Text.EndsWith("定义", StringComparison.Ordinal));
+                DocxCell remark = table[0].FirstOrDefault(cell => cell.Text == "备注");
+                if (number == null || length == null) continue;
+                int start = 7;
+                for (int r = 1; r < table.Count; r++)
+                {
+                    DocxCell numberCell = CellAt(table[r], number.Column), lengthCell = CellAt(table[r], length.Column);
+                    if (numberCell == null || numberCell.Merged || lengthCell == null || !Regex.IsMatch(numberCell.Text, "^\\d+\\*?$")) continue;
+                    DocxCell nameCell = name == null ? null : CellAt(table[r], name.Column);
+                    Match bytes = Regex.Match(lengthCell.Text, "^\\d+");
+                    var row = new ProtocolRow { Number = numberCell.Text.TrimEnd('*'), Name = nameCell == null ? "" : Regex.Replace(nameCell.Text, "\\s+", " "), Start = start,
+                        Length = bytes.Success ? Int32.Parse(bytes.Value, CultureInfo.InvariantCulture) : -1, Index = rows.Count, Page = -1, TableBlock = b, TableRow = r };
+                    // A merged remark belongs to the row it starts on, and reads for the rows it spans too.
+                    DocxCell remarkCell = remark == null ? null : CellAt(table[r], remark.Column);
+                    if (remarkCell != null && remarkCell.Merged)
+                        for (int up = r - 1; up >= 1 && (remarkCell == null || remarkCell.Merged); up--) remarkCell = CellAt(table[up], remark.Column);
+                    row.Remark = remarkCell == null || remarkCell.Merged ? "" : remarkCell.Text;
+                    rows.Add(row);
+                    if (row.Length < 0) break;
+                    start += row.Length;
+                }
+                break;
+            }
+            return rows;
+        }
+
+        private string DocxSectionHtml(ProtocolSection section, int highlight)
+        {
+            var rows = FieldRows(section);
+            var html = new StringBuilder();
+            html.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\" /><style>")
+                .Append("html,body{background:#f4f6fa;margin:0;padding:14px 0 24px 0;font-family:'Microsoft YaHei UI','Noto Sans SC',sans-serif;font-size:14px;color:#1f2937;}")
+                .Append(".sheet{max-width:1000px;margin:0 auto;padding:18px 28px 28px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);}")
+                .Append("h1{font-size:20px;margin:6px 0 12px;}h2{font-size:17px;margin:6px 0 10px;}h3{font-size:15px;margin:6px 0 8px;}")
+                .Append("p{margin:4px 0;line-height:1.65;white-space:pre-wrap;}")
+                .Append("table{border-collapse:collapse;width:100%;margin:8px 0 14px;}td{border:1px solid #9ca3af;padding:4px 7px;vertical-align:top;line-height:1.55;white-space:pre-wrap;}")
+                .Append("tr.head td{background:#eef2ff;font-weight:bold;}")
+                .Append("tr.framed td{background:#fff1f2;border-top:3px solid #e11d48;border-bottom:3px solid #e11d48;}tr.framed td.first{border-left:3px solid #e11d48;}tr.framed td.last{border-right:3px solid #e11d48;}")
+                .Append("</style></head><body><div class=\"sheet\">");
+            int first = sectionBlock[section];
+            for (int b = first; b < SectionEnd(section); b++)
+            {
+                DocxBlock block = blocks[b];
+                if (block.Rows == null)
+                {
+                    string text = WebUtility.HtmlEncode(block.Text);
+                    if (block.Text.Trim().Length == 0) continue;
+                    string tag = block.Level >= 1 && block.Level <= 3 ? "h" + block.Level : "p";
+                    html.Append('<').Append(tag).Append('>').Append(text).Append("</").Append(tag).Append('>');
+                    continue;
+                }
+                html.Append("<table>");
+                for (int r = 0; r < block.Rows.Count; r++)
+                {
+                    ProtocolRow field = rows.FirstOrDefault(item => item.TableBlock == b && item.TableRow == r);
+                    bool head = r == 0 && block.Rows[0].Any(cell => cell.Text == "序号" || cell.Text == "定义" || cell.Text == "参数地址");
+                    html.Append("<tr");
+                    if (field != null) html.Append(" data-row=\"").Append(field.Index).Append("\" id=\"row-").Append(field.Index).Append("\" class=\"").Append(field.Index == highlight ? "framed" : "").Append('"');
+                    else if (head) html.Append(" class=\"head\"");
+                    html.Append('>');
+                    var cells = block.Rows[r].Where(cell => !cell.Merged).ToList();
+                    for (int c = 0; c < cells.Count; c++)
+                    {
+                        DocxCell cell = cells[c];
+                        html.Append("<td").Append(c == 0 ? " class=\"first\"" : c == cells.Count - 1 ? " class=\"last\"" : "");
+                        if (cell.Span > 1) html.Append(" colspan=\"").Append(cell.Span).Append('"');
+                        if (cell.RowSpan > 1) html.Append(" rowspan=\"").Append(cell.RowSpan).Append('"');
+                        html.Append('>').Append(WebUtility.HtmlEncode(cell.Text)).Append("</td>");
+                    }
+                    html.Append("</tr>");
+                }
+                html.Append("</table>");
+            }
+            return html.Append("</div></body></html>").ToString();
         }
     }
 
@@ -523,7 +791,9 @@ namespace Codex.Ble
         {
             // Hide every frame, show the chosen row's and scroll it to just under the top of the view.
             if (browser.Document == null) return;
+            // A Word original frames the table row itself (tr[data-row]); the PDF HTML has a frame box per row (.hit).
             string script = "(function(i){var all=document.querySelectorAll('.hit');for(var k=0;k<all.length;k++)all[k].style.display=(all[k].getAttribute('data-row')==String(i))?'block':'none';"
+                + "var trs=document.querySelectorAll('tr[data-row]');for(var t=0;t<trs.length;t++)trs[t].className=(trs[t].getAttribute('data-row')==String(i))?'framed':'';"
                 + "var e=document.getElementById('row-'+i);if(!e)return 0;var r=e.getBoundingClientRect();"
                 + "var y=r.top+(window.pageYOffset||document.documentElement.scrollTop)-110;window.scrollTo(0,y<0?0:y);return 1;})("
                 + (framed == null ? -1 : framed.Index) + ")";

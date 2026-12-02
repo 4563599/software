@@ -442,6 +442,43 @@ try{
  if(([regex]::Matches($appendixHtml,'class="slice"')).Count -ne 1 -or $appendixHtml -notmatch 'top:-49\.2em'){throw 'A section must not show other headings.'}
 }finally{Remove-Item -LiteralPath $protocolHtml -Force -ErrorAction SilentlyContinue}
 
+# Protocol as its Word original (evchargo): sections from the heading styles, the version from the revision table,
+# field rows read cell by cell (merged cells included), the framed row marked on the table row itself.
+Add-Type -AssemblyName System.IO.Compression
+$protocolDocx=Join-Path ([IO.Path]::GetTempPath()) ('ble-protocol-test-'+[guid]::NewGuid().ToString('N')+'.docx')
+$appendix=[string][char]0x9644+[char]0x5F55
+$wp={param($style,$text) '<w:p><w:pPr><w:pStyle w:val="'+$style+'"/></w:pPr><w:r><w:t>'+$text+'</w:t></w:r></w:p>'}
+$wc={param($text,$merge) '<w:tc><w:tcPr>'+$merge+'</w:tcPr><w:p><w:r><w:t>'+$text+'</w:t></w:r></w:p></w:tc>'}
+$documentXml='<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+
+ (& $wp 'T' 'EN+ protocol')+'<w:tbl><w:tr>'+(& $wc 'V1.9' '')+'</w:tr><w:tr>'+(& $wc 'V1.14' '')+'</w:tr></w:tbl>'+
+ (& $wp 'H2' '1.2 frame')+(& $wp '1' 'body text')+(& $wp 'H2' '2.1 cmd_A6 remote')+
+ '<w:tbl><w:tr>'+(& $wc $seqTitle '')+(& $wc ($lenTitle+'(Byte)') '')+(& $wc $defTitle '')+(& $wc ([string][char]0x5907+[char]0x6CE8) '')+'</w:tr>'+
+ '<w:tr>'+(& $wc '1' '')+(& $wc '32' '')+(& $wc 'card' '')+(& $wc 'shared' '<w:vMerge w:val="restart"/>')+'</w:tr>'+
+ '<w:tr>'+(& $wc '2' '')+(& $wc '1' '')+(& $wc 'gun' '')+(& $wc '' '<w:vMerge/>')+'</w:tr>'+
+ '<w:tr>'+(& $wc '3' '')+(& $wc '4' '')+(& $wc 'mode' '')+(& $wc 'x' '')+'</w:tr></w:tbl>'+
+ (& $wp 'H2' ($appendix+'5.1: ops'))+'</w:body></w:document>'
+$stylesXml='<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'+
+ '<w:style w:type="paragraph" w:styleId="1"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="H2"><w:name w:val="heading 2"/></w:style>'+
+ '<w:style w:type="paragraph" w:styleId="T"><w:name w:val="Title"/></w:style></w:styles>'
+try{
+ $stream=[IO.File]::Create($protocolDocx)
+ $archive=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Create)
+ foreach($part in @(@('word/document.xml',$documentXml),@('word/styles.xml',$stylesXml))){
+  $writer=New-Object IO.StreamWriter($archive.CreateEntry($part[0]).Open(),(New-Object Text.UTF8Encoding($false)))
+  $writer.Write($part[1]);$writer.Dispose()
+ }
+ $archive.Dispose();$stream.Dispose()
+ $docx=[Codex.Ble.ProtocolDocument]::Load($protocolDocx)
+ if($docx.HasPages -or $docx.Title -ne 'EN+ protocol' -or $docx.Version -ne 'V1.14'){throw 'Word protocol title or version not read.'}
+ if(($docx.Sections|ForEach-Object{$_.Number}) -join ',' -ne '1.2,2.1,5.1' -or $docx.FindCommand(0xA6).Number -ne '2.1'){throw 'Word protocol headings were not found.'}
+ $docxRows=@($docx.FieldRows($docx.FindCommand(0xA6)))
+ if(($docxRows|ForEach-Object{$_.Number+':'+$_.Start+'+'+$_.Length+':'+$_.Name}) -join ',' -ne '1:7+32:card,2:39+1:gun,3:40+4:mode'){throw 'Word protocol table rows were not read.'}
+ # The remark column is the protocol's own words for a row; a merged remark reads for every row it spans.
+ if(($docxRows|ForEach-Object{$_.Remark}) -join ',' -ne 'shared,shared,x'){throw 'Word protocol row remarks were not read.'}
+ $docxHtml=$docx.SectionHtml($docx.FindCommand(0xA6),1)
+ if($docxHtml -notmatch 'data-row="1" id="row-1" class="framed"' -or $docxHtml -notmatch 'data-row="0" id="row-0" class=""' -or $docxHtml -notmatch 'rowspan="2"' -or $docxHtml -match '5\.1: ops'){throw 'A Word protocol section must frame its row and keep merged cells.'}
+}finally{Remove-Item -LiteralPath $protocolDocx -Force -ErrorAction SilentlyContinue}
+
 # AI records: one round per typed question, the last text of the round as the answer, the texts before it as the
 # process; tool calls, sub-agents and injected skill text are left out; Markdown answers become one-style HTML.
 . (Join-Path $root 'dev-tools\ai-records.ps1')

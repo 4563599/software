@@ -247,7 +247,7 @@ function resetEditor(){
  selected=null;$('kind').value=isRecordKind(category)?category:'note';for(const id of fields)$(id).value='';
  if($('kind').value==='todo')$('tag').value=todoTag;
  pinned=false;$('pin').setAttribute('aria-pressed','false');$('edited').textContent='新建记录';
- dirty=false;updateKind();setEditing(true);renderList();$('title').focus();
+ dirty=false;updateKind();setEditing(true);renderList();fitReadingWindow();$('title').focus();
 }
 function loadEditor(id,edit=false,open=true){
  const r=plain.get(id);if(!r)return;selected=id;
@@ -325,31 +325,45 @@ function setBig(value){
  const editor=document.querySelector('.editor');if(value?.width)editor.style.setProperty('--read-max',value.width+'px');else editor.style.removeProperty('--read-max');
 }
 setBig(big);
-function openBig(w,h,width){
+// Going from one large size to another (a record being read, then edited) keeps the same right and bottom edges, or
+// those of where the window was moved to in between. `form` marks a size chosen for editing.
+function openBig(w,h,width,form=false){
  const area=window.screen,left=area.availLeft||0,top=area.availTop||0,right=left+area.availWidth,bottom=top+area.availHeight;
- const home=big?.home||frameNow(),clamp=(value,low,high)=>Math.max(low,Math.min(value,high));
- const placed={x:clamp(home.x+home.w-w,left,right-w),y:clamp(home.y+home.h-h,top,bottom-h),w,h};
- setBig({home,placed,width});
+ const now=frameNow(),moved=!!big&&!sameFrame(now,big.placed),clamp=(value,low,high)=>Math.max(low,Math.min(value,high));
+ const home=!big?now:moved?quickFrame(now):big.home,from=!big||moved?now:big.from||home;
+ const placed={x:clamp(from.x+from.w-w,left,right-w),y:clamp(from.y+from.h-h,top,bottom-h),w,h};
+ setBig({home,from,placed,width,form});
  window.resizeTo(w,h);window.moveTo(placed.x,placed.y);
 }
+// Where the quick window goes back to from a large window that is at `now`.
+function quickFrame(now){
+ const {home,placed}=big;if(sameFrame(now,placed))return home;
+ const area=window.screen,left=area.availLeft||0,top=area.availTop||0,right=left+area.availWidth,bottom=top+area.availHeight;
+ const clamp=(value,low,high)=>Math.max(low,Math.min(value,high));let centerX=now.x+now.w/2;
+ if(now.x<=left+1)centerX=left+home.w/2;else if(now.x+now.w>=right-1)centerX=right-home.w/2;
+ return {x:clamp(Math.round(centerX-home.w/2),left,right-home.w),y:clamp(now.y+now.h-home.h,top,bottom-home.h),w:home.w,h:home.h};
+}
 function closeBig(){
- if(!big)return;const {home,placed}=big;setBig(null);
- try{
-  const area=window.screen,left=area.availLeft||0,top=area.availTop||0,right=left+area.availWidth,bottom=top+area.availHeight;
-  const now=frameNow(),clamp=(value,low,high)=>Math.max(low,Math.min(value,high));let frame=home;
-  if(!sameFrame(now,placed)){
-   let centerX=now.x+now.w/2;
-   if(now.x<=left+1)centerX=left+home.w/2;else if(now.x+now.w>=right-1)centerX=right-home.w/2;
-   frame={x:clamp(Math.round(centerX-home.w/2),left,right-home.w),y:clamp(now.y+now.h-home.h,top,bottom-home.h),w:home.w,h:home.h};
-  }
-  window.resizeTo(frame.w,frame.h);window.moveTo(frame.x,frame.y);
- }catch{}
+ if(!big)return;
+ try{const frame=quickFrame(frameNow());setBig(null);window.resizeTo(frame.w,frame.h);window.moveTo(frame.x,frame.y);}catch{setBig(null);}
 }
 function fitReadingWindow(){
- if(library||editing||$('workspace').hidden)return;
+ if(library||$('workspace').hidden)return;
+ if(editing){growForEditing();return;}
  const open=!document.body.classList.contains('quick-list');
- if(open&&!$('read-content').hidden){if(!big)widenForRecord();}
+ if(open&&!$('read-content').hidden){if(!big||big.form)widenForRecord();}
  else closeBig();
+}
+// Editing: the window is as tall as the whole form where the screen allows, and never smaller than the quick window. It
+// only grows; cancelling fits it to the record again (fitReadingWindow).
+function growForEditing(){
+ try{
+  const area=window.screen,margin=24,now=frameNow(),home=big?.home||now,scroller=$('edit-fields').closest('.editor-body');
+  const bars=innerHeight-scroller.clientHeight+Math.max(0,now.h-innerHeight);
+  scroller.style.flex='none';scroller.style.height='0';const tall=scroller.scrollHeight;scroller.style.flex='';scroller.style.height='';
+  const w=Math.max(now.w,home.w),h=Math.max(now.h,home.h,Math.min(area.availHeight-2*margin,bars+tall+16));
+  if(w>now.w||h>now.h)openBig(w,h,w>now.w?undefined:big?.width,true);
+ }catch{}
 }
 // How wide a record wants to be with no line wrapped: its longest line of title, text, heading, code or account
 // details, or its widest table.
@@ -362,15 +376,16 @@ function naturalWidth(content){
 }
 // How wide the widest table wants to be: each column as wide as its longest line, up to 380 px (see tableBlock).
 function tableWidth(content){return Math.max(0,...[...content.querySelectorAll('.md-table')].map(table=>Number(table.dataset.width)||0));}
-// A record opened from the quick list: as wide as its longest line (so a line stays one line wherever the screen
-// allows), at least 560 px, and as tall as the record, within the screen.
+// A record opened from the quick list: never smaller than the quick window, so a short one shows in the same upright
+// window; wider for its longest line (so a line stays one line wherever the screen allows) and taller for a long
+// record, within the screen.
 function widenForRecord(){
  try{
-  const area=window.screen,margin=24,now=frameNow();
+  const area=window.screen,margin=24,now=frameNow(),home=big?.home||now;
   const frameW=Math.max(0,now.w-innerWidth),frameH=Math.max(0,now.h-innerHeight);
   const content=$('read-content'),scroller=content.closest('.editor-body'),side=innerWidth-content.getBoundingClientRect().width;
   const room=area.availWidth-2*margin-frameW-side;
-  const width=Math.round(Math.max(Math.min(560,room),Math.min(naturalWidth(content)+4,room)));
+  const wanted=Math.min(naturalWidth(content)+4,room),width=Math.round(Math.max(home.w-frameW-side,wanted));
   // How tall the record is at that width, measured in place before anything is drawn: the panel's bars and margins
   // stay as they are, the scrolling part is as tall as its content.
   const bars=innerHeight-scroller.clientHeight;
@@ -379,7 +394,7 @@ function widenForRecord(){
   content.style.width='';scroller.style.flex='';scroller.style.height='';
   // A record taller than the screen scrolls; the window is then a scroll bar wider, so no line has to wrap for it.
   const most=area.availHeight-2*margin,want=bars+tall+frameH+16,bar=want>most&&scroller.offsetWidth===scroller.clientWidth?17:0;
-  openBig(Math.round(width+side+bar+frameW),Math.round(Math.max(Math.min(360,most),Math.min(most,want))),width);
+  openBig(Math.max(home.w,Math.round(wanted+side+bar+frameW)),Math.round(Math.max(home.h,Math.min(most,want))),width);
  }catch{}
 }
 function libraryWindow(open){

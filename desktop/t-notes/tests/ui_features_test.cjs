@@ -646,14 +646,14 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   await g.locator('#cancel-edit').click();
   await g.context().close();
   // Every record opened from the quick list shows in a larger window grown from the toolbar side (right and bottom edges
-  // kept), as wide as its longest line (no line wraps) and as tall as the record; back in the list the window goes back
+  // kept) if it needs one: as wide as its longest line (no line wraps) and as tall as the record; back in the list the window goes back
   // above the T button. The library opened from such a window, and a reload while it is large, go back there as well.
   const home={x:1450,y:156,w:470,h:810},t=await simulate(home,portG);
   const anchored=frame=>frame.x+frame.w===home.x+home.w&&frame.y+frame.h===home.y+home.h;
   const openTable=async()=>{await t.locator('[data-quick-filter="todo"]').click();await row(t,'TODO 总结').locator('.record-open').click();await t.locator('#read-content').waitFor({state:'visible'});};
   await openTable();
   const big=await frameOf(t);
-  assert(big.w>=560&&big.w<=1872&&big.h>=360&&big.h<=992&&anchored(big),'The table did not open in a large window grown from the toolbar side: '+JSON.stringify(big));
+  assert(big.w>=home.w&&big.w<=1872&&big.h>=home.h&&big.h<=992&&anchored(big),'The table did not open in a large window grown from the toolbar side: '+JSON.stringify(big));
   await t.locator('#back-to-list').click();sameFrame(await frameOf(t),home,'The window did not go back after the table');
   // A note with lines longer than the quick window: the window is widened until each line fits on one line (checked
   // with the page drawn at the window's new size), and the list shows each line of its preview on one line.
@@ -677,6 +677,36 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   const large=await frameOf(t);await t.reload();await signIn(t);await t.locator('#read-content').waitFor({state:'visible',timeout:20000});
   sameFrame(await frameOf(t),large,'A reload changed the large window');
   await t.locator('#back-to-list').click();sameFrame(await frameOf(t),home,'After a reload the window did not go back');
+  // A short record keeps the upright quick window, when read, edited, cancelled and saved, and the whole form shows.
+  const real=async()=>{const frame=await frameOf(t);await t.setViewportSize({width:frame.w,height:frame.h});return frame;};
+  const formShows=()=>t.evaluate(()=>{const box=document.querySelector('.editor-body');return box.scrollHeight-box.clientHeight<=1&&document.getElementById('save').getBoundingClientRect().bottom<=document.querySelector('.editor-actions').getBoundingClientRect().top;});
+  await t.locator('[data-quick-filter="todo"]').click();await t.locator('#todo-title-quick').fill('极品K');await t.keyboard.press('Enter');
+  const openShort=async()=>{await row(t,'极品K').locator('.record-open').click();await t.locator('#read-content').waitFor({state:'visible'});return real();};
+  const short=await openShort();
+  sameFrame(short,home,'A short to-do did not keep the upright quick window');
+  await t.locator('#edit').click();await t.locator('#title').waitFor({state:'visible'});
+  const edit=await real();
+  assert(anchored(edit)&&edit.w===short.w&&edit.h>=home.h&&await formShows(),'The edit form is cut off: '+JSON.stringify(edit));
+  await t.locator('#cancel-edit').click();sameFrame(await real(),short,'Cancelling did not fit the window to the record again');
+  await t.locator('#edit').click();await real();await t.locator('#title').fill('极品K2');await t.locator('#save').click();await row(t,'极品K2').waitFor({state:'visible'});
+  sameFrame(await real(),home,'Saving did not bring the quick window back');
+  // A new record started while the small window is open.
+  await row(t,'极品K2').locator('.record-open').click();await real();await t.keyboard.press('Control+n');await t.locator('#title').waitFor({state:'visible'});
+  const fresh=await real();assert(anchored(fresh)&&fresh.h>=home.h&&await formShows(),'A new record opened in a window too small: '+JSON.stringify(fresh));
+  await t.locator('#cancel-edit').click();sameFrame(await real(),home,'Cancelling a new record did not bring the quick window back');
+  // A record whose form is taller than the record itself: the window grows upwards for the form, and back.
+  await t.locator('[data-quick-filter="note"]').click();
+  await addRecord(t,'Middle',async()=>{await t.locator('#body').fill(Array.from({length:16},(_,index)=>'第 '+(index+1)+' 行').join('\n'));});
+  const openMiddle=async()=>{await row(t,'Middle').locator('.record-open').click();await t.locator('#read-content').waitFor({state:'visible'});return real();};
+  const middle=await openMiddle();await t.locator('#edit').click();await t.locator('#title').waitFor({state:'visible'});
+  const taller=await real();assert(anchored(middle)&&anchored(taller)&&taller.h>middle.h&&taller.w===middle.w&&await formShows(),'The window did not grow for a longer form: '+JSON.stringify([middle,taller]));
+  await t.locator('#cancel-edit').click();sameFrame(await real(),middle,'Cancelling did not fit the window to the record again');
+  // Moved by hand while reading: editing grows from there, and cancelling stays there.
+  await t.evaluate(h=>{window.qaFrame.x=700;window.qaFrame.y=1040-h;},middle.h);
+  const put=await frameOf(t);await t.locator('#edit').click();const there=await real();
+  assert(there.h>put.h&&there.x+there.w===put.x+put.w&&there.y+there.h===put.y+put.h,'Editing moved a window placed by hand: '+JSON.stringify(there));
+  await t.locator('#cancel-edit').click();sameFrame(await real(),put,'Cancelling moved a window placed by hand');
+  await t.locator('#back-to-list').click();sameFrame(await real(),{x:Math.round(put.x+put.w/2-home.w/2),y:put.y+put.h-home.h,w:home.w,h:home.h},'The quick window did not stay under a window placed by hand');
   await t.context().close();
 
   // Staying logged in: a remembered login opens the vault again without the password, also when the backend fails
@@ -724,7 +754,7 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   await d.context().close();
 
   assert(errors.length===0,errors.join('\n'));
-  console.log(JSON.stringify({error_log:'passed',table_window:'passed',rich_paste:'passed',config_records:'passed',todo_list:'passed',stay_logged_in_and_place:'passed',bottom_action_bar:'passed',web_links:'passed',browser_password_saving_off:'passed',fixed_layout:'passed',messages:'passed',shortcuts:'passed',search_tag_site:'passed',trash_restore:'passed',prompt_variables:'passed',backup_folder_retention:'passed',automatic_backup:'passed',layout_toggle_placement:'passed',import_merge:'passed',restore_empty_computer:'passed'}));
+  console.log(JSON.stringify({error_log:'passed',table_window:'passed',edit_window:'passed',rich_paste:'passed',config_records:'passed',todo_list:'passed',stay_logged_in_and_place:'passed',bottom_action_bar:'passed',web_links:'passed',browser_password_saving_off:'passed',fixed_layout:'passed',messages:'passed',shortcuts:'passed',search_tag_site:'passed',trash_restore:'passed',prompt_variables:'passed',backup_folder_retention:'passed',automatic_backup:'passed',layout_toggle_placement:'passed',import_merge:'passed',restore_empty_computer:'passed'}));
  }finally{
   await browser.close();
  }

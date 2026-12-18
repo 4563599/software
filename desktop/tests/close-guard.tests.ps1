@@ -3,11 +3,12 @@ $ErrorActionPreference = 'Stop'
 # and stops cleanly. A small top-most test window stands in for the notes window for well under a second.
 $root = Split-Path -Parent $PSScriptRoot
 Add-Type -AssemblyName System.Windows.Forms
+. (Join-Path $PSScriptRoot 'test-types.ps1')
 if ($null -eq ('Codex.Toolbar.CloseGuard' -as [Type])) {
-    Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $root 't-notes\CloseGuard.cs.txt'))) -Language CSharp
+    Import-CSharp -Name 'Codex.CloseGuard' -Path (Join-Path $root 't-notes\CloseGuard.cs.txt') -Reference @('System.dll')
 }
 if ($null -eq ('CloseGuardTestApi' -as [Type])) {
-    Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;using System.Text;public static class CloseGuardTestApi{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetClassName(IntPtr h,StringBuilder s,int n);}'
+    Add-TestType -Name 'CloseGuardTestApi' -Definition 'using System;using System.Runtime.InteropServices;using System.Text;public static class CloseGuardTestApi{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetClassName(IntPtr h,StringBuilder s,int n);}'
 }
 $guard = 'Codex.Toolbar.CloseGuard' -as [Type]
 $form = New-Object System.Windows.Forms.Form

@@ -1,7 +1,8 @@
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'codex-floating-button-core.ps1')
-Add-Type -TypeDefinition @'
+. (Join-Path $PSScriptRoot 'test-types.ps1')
+Add-TestType -Name 'ToolbarRevealTestApi' -Definition @'
 public static class ToolbarRevealTestApi {
     public static int Owner = 44, ShowCommand;
     public static int[] Rectangle = new int[] {1643,743,1831,811};

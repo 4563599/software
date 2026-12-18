@@ -2,6 +2,7 @@ Set-StrictMode -Version Latest
 
 # Functions behind the tool button: they parse adb output, pick Gradle processes and keep the settings.
 # Dot-source this file; it defines functions only and starts nothing.
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'csharp-loader.ps1')
 
 function Get-DevToolsDefaultSettings {
     $exportPath = 'E:\BLELogs'
@@ -17,15 +18,25 @@ function Get-DevToolsDefaultSettings {
         SaveFolder = ''
         # The app whose downloaded AP logs (cache/charger_logs) the log viewer exports.
         ApLogPackage = 'energy.octopus.installer'
+        # The project the Bluetooth tools work for: 'octopus' (RemoteLogPath / ApLogPackage above) or 'evchargo'
+        # (its own two values below). The BLE analyzer shares this choice.
+        BleProject = 'octopus'
+        EvchargoRemoteLogPath = '/sdcard/Android/data/cn.enplus.chargein/files/BLEBluetoothLog'
+        EvchargoApLogPackage = 'cn.enplus.chargein'
         # APK installs: the options chosen last ("r", "t", "d" for adb install, "c" for clearing the app's data by
         # uninstalling it first, in any mix) and the folder last picked from.
         InstallFlags = 'r'
         ApkFolder = ''
-        # Installer account tool: the server ("dev" or "pre") and the account it signs in with. The password is
-        # kept encrypted for the current Windows user (DPAPI), never as plain text.
+        # Account tool: the app chosen last ('installer' or 'evchargo'), and for each app the server ("dev" or "pre";
+        # evchargo's live server is never remembered) and the account it signs in with. The passwords are kept
+        # encrypted for the current Windows user (DPAPI), never as plain text.
+        AccountApp = 'installer'
         InstallerEnv = 'dev'
         InstallerEmail = ''
         InstallerPassword = ''
+        EvchargoEnv = 'dev'
+        EvchargoEmail = ''
+        EvchargoPassword = ''
     }
 }
 
@@ -231,15 +242,21 @@ function Read-DevToolsSettings {
     $settings = Get-DevToolsDefaultSettings
     try {
         $saved = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        foreach ($name in 'RemoteLogPath', 'ExportPath', 'Serial', 'SaveFolder', 'ApLogPackage', 'InstallFlags', 'ApkFolder', 'InstallerEnv', 'InstallerEmail', 'InstallerPassword') {
+        foreach ($name in 'RemoteLogPath', 'ExportPath', 'Serial', 'SaveFolder', 'ApLogPackage', 'InstallFlags', 'ApkFolder', 'AccountApp', 'InstallerEnv', 'InstallerEmail', 'InstallerPassword', 'EvchargoEnv', 'EvchargoEmail', 'EvchargoPassword', 'BleProject', 'EvchargoRemoteLogPath', 'EvchargoApLogPackage') {
             $property = $saved.PSObject.Properties[$name]
             if ($name -eq 'InstallFlags' -and $null -ne $property -and $property.Value -is [string] -and $property.Value -notmatch '^[rtdc]*$') {
                 continue
             }
-            if ($name -eq 'InstallerEnv' -and $null -ne $property -and $property.Value -notin @('dev', 'pre')) {
+            if ($name -eq 'BleProject' -and $null -ne $property -and $property.Value -notin @('octopus', 'evchargo')) {
                 continue
             }
-            if ($null -ne $property -and $property.Value -is [string] -and ($name -in @('Serial', 'SaveFolder', 'InstallFlags', 'ApkFolder', 'InstallerEmail', 'InstallerPassword') -or $property.Value.Trim())) {
+            if ($name -in @('InstallerEnv', 'EvchargoEnv') -and $null -ne $property -and $property.Value -notin @('dev', 'pre')) {
+                continue
+            }
+            if ($name -eq 'AccountApp' -and $null -ne $property -and $property.Value -notin @('installer', 'evchargo')) {
+                continue
+            }
+            if ($null -ne $property -and $property.Value -is [string] -and ($name -in @('Serial', 'SaveFolder', 'InstallFlags', 'ApkFolder', 'InstallerEmail', 'InstallerPassword', 'EvchargoEmail', 'EvchargoPassword') -or $property.Value.Trim())) {
                 $settings.$name = $property.Value.Trim()
             }
         }
@@ -272,8 +289,66 @@ function Save-DevToolsSettings {
         InstallerEnv = $(if ($null -ne $Settings.PSObject.Properties['InstallerEnv'] -and $Settings.InstallerEnv -in @('dev', 'pre')) { [string]$Settings.InstallerEnv } else { 'dev' })
         InstallerEmail = $(if ($null -ne $Settings.PSObject.Properties['InstallerEmail']) { [string]$Settings.InstallerEmail } else { '' })
         InstallerPassword = $(if ($null -ne $Settings.PSObject.Properties['InstallerPassword']) { [string]$Settings.InstallerPassword } else { '' })
+        AccountApp = $(if ($null -ne $Settings.PSObject.Properties['AccountApp'] -and $Settings.AccountApp -eq 'evchargo') { 'evchargo' } else { 'installer' })
+        EvchargoEnv = $(if ($null -ne $Settings.PSObject.Properties['EvchargoEnv'] -and $Settings.EvchargoEnv -in @('dev', 'pre')) { [string]$Settings.EvchargoEnv } else { 'dev' })
+        EvchargoEmail = $(if ($null -ne $Settings.PSObject.Properties['EvchargoEmail']) { [string]$Settings.EvchargoEmail } else { '' })
+        EvchargoPassword = $(if ($null -ne $Settings.PSObject.Properties['EvchargoPassword']) { [string]$Settings.EvchargoPassword } else { '' })
+        BleProject = (Get-DevProjectKey -Settings $Settings)
+        EvchargoRemoteLogPath = (Get-DevProjectValue -Settings $Settings -Name 'RemoteLogPath' -Project 'evchargo')
+        EvchargoApLogPackage = (Get-DevProjectValue -Settings $Settings -Name 'ApLogPackage' -Project 'evchargo')
     } | ConvertTo-Json
     [IO.File]::WriteAllText($Path, $json, (New-Object Text.UTF8Encoding($false)))
+}
+
+function Get-DevProjectKey {
+    param([Parameter(Mandatory = $true)] $Settings)
+
+    $property = $Settings.PSObject.Properties['BleProject']
+    if ($null -ne $property -and $property.Value -eq 'evchargo') { return 'evchargo' }
+    return 'octopus'
+}
+
+function Get-DevProjectValue {
+    # The Bluetooth log folder ('RemoteLogPath') or app package ('ApLogPackage') of a project, by default the
+    # current one. Octopus keeps the original setting names; evchargo has its own, defaulting to its app.
+    param(
+        [Parameter(Mandatory = $true)] $Settings,
+        [Parameter(Mandatory = $true)][ValidateSet('RemoteLogPath', 'ApLogPackage')][string]$Name,
+        [string]$Project = ''
+    )
+
+    if (-not $Project) { $Project = Get-DevProjectKey -Settings $Settings }
+    $field = if ($Project -eq 'evchargo') { 'Evchargo' + $Name } else { $Name }
+    $property = $Settings.PSObject.Properties[$field]
+    if ($null -ne $property -and [string]$property.Value) { return [string]$property.Value }
+    return [string](Get-DevProjectDefault -Name $Name -Project $Project)
+}
+
+function Get-DevProjectDefault {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('RemoteLogPath', 'ApLogPackage')][string]$Name,
+        [string]$Project = 'octopus'
+    )
+
+    $defaults = Get-DevToolsDefaultSettings
+    if ($Project -eq 'evchargo') { return $defaults.('Evchargo' + $Name) }
+    return $defaults.$Name
+}
+
+function Set-DevProjectValue {
+    param(
+        [Parameter(Mandatory = $true)] $Settings,
+        [Parameter(Mandatory = $true)][ValidateSet('RemoteLogPath', 'ApLogPackage')][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Value
+    )
+
+    $field = if ((Get-DevProjectKey -Settings $Settings) -eq 'evchargo') { 'Evchargo' + $Name } else { $Name }
+    if ($null -eq $Settings.PSObject.Properties[$field]) {
+        $Settings | Add-Member -NotePropertyName $field -NotePropertyValue $Value
+    }
+    else {
+        $Settings.$field = $Value
+    }
 }
 
 function Find-AdbPath {
@@ -541,6 +616,7 @@ function Get-GradleDaemonLogs {
                     ProcessId = [int]$Matches[1]
                     Version = $(if ($file.Directory.Name -match '^\d+(?:\.\d+)+$') { $file.Directory.Name } else { '' })
                     Created = $file.CreationTime
+                    GradleHome = $gradleHome
                 }
             }
         }
@@ -582,6 +658,7 @@ function Select-GradleProcesses {
         $commandLine = [string]$process.CommandLine
         $created = Get-ProcessField $process 'CreationDate'
         $logVersion = ''
+        $logHome = ''
         $kind = $null
         if ($name -in @('java.exe', 'javaw.exe')) {
             if ($commandLine -match '(?i)KotlinCompileDaemon|org\.jetbrains\.kotlin\.daemon') {
@@ -610,6 +687,7 @@ function Select-GradleProcesses {
                     }
                     $kind = 'Daemon'
                     $logVersion = [string]$log.Version
+                    $logHome = [string](Get-ProcessField $log 'GradleHome')
                     break
                 }
             }
@@ -636,6 +714,7 @@ function Select-GradleProcesses {
             Version = $version
             Name = [string]$process.Name
             Created = $created
+            GradleHome = $logHome
         }
     }
 
@@ -668,6 +747,7 @@ function Select-GradleProcesses {
                 Version = ''
                 Name = [string]$process.Name
                 Created = $created
+                GradleHome = ''
             }
             $parents[$id] = $created
             $added = $true
@@ -675,6 +755,31 @@ function Select-GradleProcesses {
     } while ($added)
 
     return $selected
+}
+
+function Find-GradleLauncher {
+    param(
+        [AllowEmptyString()][string]$GradleHome = '',
+        [AllowEmptyString()][string]$Version = ''
+    )
+
+    # gradle.bat of exactly this version, as the Gradle wrapper unpacked it; empty when it is not there.
+    if (-not $GradleHome -or $Version -notmatch '^\d+(?:\.\d+)+$') { return '' }
+    $pattern = Join-Path $GradleHome ('wrapper\dists\gradle-' + $Version + '-*\*\gradle-' + $Version + '\bin\gradle.bat')
+    $file = @(Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue) | Select-Object -First 1
+    if ($null -eq $file) { return '' }
+    return $file.FullName
+}
+
+function Find-JavaHome {
+    # A Java for gradle.bat: JAVA_HOME, else the one Android Studio brings. Empty leaves it to the java on the PATH.
+    $candidates = @($env:JAVA_HOME)
+    $studio = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Android Studio' -ErrorAction SilentlyContinue
+    if ($null -ne $studio -and $null -ne $studio.PSObject.Properties['Path']) { $candidates += Join-Path ([string]$studio.Path) 'jbr' }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath (Join-Path $candidate 'bin\java.exe') -PathType Leaf)) { return $candidate }
+    }
+    return ''
 }
 
 function Test-RemoteLogPath {
@@ -1158,172 +1263,7 @@ function Initialize-InstallerEcc {
     # The app's encryption: an ephemeral ECDH P-256 key, HKDF-SHA256, then AES-256-GCM.
     # Output: base64(ephemeral public point 65 + IV 12 + ciphertext + tag 16). .NET Framework has no AesGcm,
     # so GCM is built from AES-ECB blocks.
-    Add-Type -TypeDefinition @"
-using System;
-using System.Security.Cryptography;
-using System.Text;
-
-public static class InstallerEcc
-{
-    public static string Encrypt(string data, byte[] serverPoint)
-    {
-        byte[] plain = Encoding.UTF8.GetBytes(data);
-        using (ECDiffieHellmanCng eph = new ECDiffieHellmanCng(256))
-        {
-            // CNG's HMAC KDF computes HMAC(zero salt, shared secret), which is exactly HKDF-Extract.
-            eph.KeyDerivationFunction = ECDiffieHellmanKeyDerivationFunction.Hmac;
-            eph.HashAlgorithm = CngAlgorithm.Sha256;
-            eph.HmacKey = new byte[32];
-
-            byte[] blob = eph.PublicKey.ToByteArray();
-            byte[] ephPoint = new byte[65];
-            ephPoint[0] = 4;
-            Buffer.BlockCopy(blob, 8, ephPoint, 1, 64);
-
-            byte[] serverBlob = new byte[72];
-            BitConverter.GetBytes(0x314B4345).CopyTo(serverBlob, 0);
-            BitConverter.GetBytes(32).CopyTo(serverBlob, 4);
-            Buffer.BlockCopy(serverPoint, 1, serverBlob, 8, 64);
-
-            byte[] prk;
-            using (ECDiffieHellmanPublicKey serverKey = ECDiffieHellmanCngPublicKey.FromByteArray(serverBlob, CngKeyBlobFormat.EccPublicBlob))
-            {
-                prk = eph.DeriveKeyMaterial(serverKey);
-            }
-
-            // HKDF-Expand for one block: info is the ephemeral point.
-            byte[] key;
-            using (HMACSHA256 hmac = new HMACSHA256(prk))
-            {
-                byte[] info = new byte[66];
-                Buffer.BlockCopy(ephPoint, 0, info, 0, 65);
-                info[65] = 1;
-                key = hmac.ComputeHash(info);
-            }
-
-            byte[] iv = new byte[12];
-            using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(iv);
-            }
-            byte[] sealedData = GcmEncrypt(key, iv, plain, ephPoint);
-
-            byte[] output = new byte[65 + 12 + sealedData.Length];
-            Buffer.BlockCopy(ephPoint, 0, output, 0, 65);
-            Buffer.BlockCopy(iv, 0, output, 65, 12);
-            Buffer.BlockCopy(sealedData, 0, output, 77, sealedData.Length);
-            return Convert.ToBase64String(output);
-        }
-    }
-
-    // Returns ciphertext followed by the 16-byte tag.
-    public static byte[] GcmEncrypt(byte[] key, byte[] iv, byte[] plain, byte[] aad)
-    {
-        using (AesManaged aes = new AesManaged())
-        {
-            aes.Mode = CipherMode.ECB;
-            aes.Padding = PaddingMode.None;
-            aes.Key = key;
-            using (ICryptoTransform enc = aes.CreateEncryptor())
-            {
-                byte[] h = Block(enc, new byte[16]);
-                byte[] j0 = new byte[16];
-                Buffer.BlockCopy(iv, 0, j0, 0, 12);
-                j0[15] = 1;
-
-                byte[] counter = (byte[])j0.Clone();
-                byte[] cipher = new byte[plain.Length];
-                for (int i = 0; i < plain.Length; i += 16)
-                {
-                    Inc32(counter);
-                    byte[] stream = Block(enc, counter);
-                    for (int j = 0; j < 16 && i + j < plain.Length; j++)
-                    {
-                        cipher[i + j] = (byte)(plain[i + j] ^ stream[j]);
-                    }
-                }
-
-                byte[] s = new byte[16];
-                Absorb(s, h, aad);
-                Absorb(s, h, cipher);
-                byte[] lengths = new byte[16];
-                WriteBits(lengths, 0, aad.Length);
-                WriteBits(lengths, 8, cipher.Length);
-                Absorb(s, h, lengths);
-
-                byte[] tagMask = Block(enc, j0);
-                byte[] result = new byte[cipher.Length + 16];
-                Buffer.BlockCopy(cipher, 0, result, 0, cipher.Length);
-                for (int j = 0; j < 16; j++)
-                {
-                    result[cipher.Length + j] = (byte)(s[j] ^ tagMask[j]);
-                }
-                return result;
-            }
-        }
-    }
-
-    static byte[] Block(ICryptoTransform enc, byte[] input)
-    {
-        byte[] output = new byte[16];
-        enc.TransformBlock(input, 0, 16, output, 0);
-        return output;
-    }
-
-    static void Inc32(byte[] counter)
-    {
-        for (int i = 15; i >= 12; i--)
-        {
-            if (++counter[i] != 0) break;
-        }
-    }
-
-    static void WriteBits(byte[] buffer, int offset, int byteLength)
-    {
-        ulong bits = (ulong)byteLength * 8;
-        for (int i = 7; i >= 0; i--)
-        {
-            buffer[offset + i] = (byte)bits;
-            bits >>= 8;
-        }
-    }
-
-    // GHASH: 16-byte blocks, the last one padded with zeros; each block is XORed in, then multiplied by H.
-    static void Absorb(byte[] s, byte[] h, byte[] data)
-    {
-        for (int i = 0; i < data.Length; i += 16)
-        {
-            for (int j = 0; j < 16 && i + j < data.Length; j++)
-            {
-                s[j] ^= data[i + j];
-            }
-            byte[] product = Multiply(s, h);
-            Buffer.BlockCopy(product, 0, s, 0, 16);
-        }
-    }
-
-    static byte[] Multiply(byte[] x, byte[] y)
-    {
-        byte[] z = new byte[16];
-        byte[] v = (byte[])y.Clone();
-        for (int i = 0; i < 128; i++)
-        {
-            if ((x[i >> 3] & (0x80 >> (i & 7))) != 0)
-            {
-                for (int j = 0; j < 16; j++) z[j] ^= v[j];
-            }
-            bool lsb = (v[15] & 1) != 0;
-            for (int j = 15; j > 0; j--)
-            {
-                v[j] = (byte)((v[j] >> 1) | (v[j - 1] << 7));
-            }
-            v[0] = (byte)(v[0] >> 1);
-            if (lsb) v[0] ^= 0xE1;
-        }
-        return z;
-    }
-}
-"@
+    Import-CSharp -Name 'Codex.InstallerEcc' -Path (Join-Path $PSScriptRoot 'InstallerEcc.cs.txt') -Reference @('System.dll', 'System.Core.dll')
 }
 
 function ConvertTo-InstallerCipherText {
@@ -1349,7 +1289,7 @@ function ConvertFrom-InstallerResponse {
     )
 
     # The server answers {"code":2000,"message":"...","data":{...}}; 2000 means success.
-    $result = [pscustomobject]@{ Ok = $false; Status = $StatusCode; Code = ''; Message = ''; Token = ''; UserId = ''; Raw = $Text.Trim() }
+    $result = [pscustomobject]@{ Ok = $false; Status = $StatusCode; Code = ''; Message = ''; Token = ''; UserId = ''; OrderId = ''; Data = $null; Raw = $Text.Trim() }
     $json = $null
     try { $json = $Text | ConvertFrom-Json } catch { }
     if ($json -isnot [pscustomobject]) {
@@ -1365,10 +1305,14 @@ function ConvertFrom-InstallerResponse {
     }
     $data = $json.PSObject.Properties['data']
     if ($null -ne $data -and $data.Value -is [pscustomobject]) {
+        $result.Data = $data.Value
         $token = $data.Value.PSObject.Properties['token']
         if ($null -ne $token -and $null -ne $token.Value) { $result.Token = [string]$token.Value }
         $userId = $data.Value.PSObject.Properties['userId']
         if ($null -ne $userId -and $null -ne $userId.Value) { $result.UserId = [string]$userId.Value }
+        # evchargo refuses to deregister while an order is open, and names it.
+        $orderId = $data.Value.PSObject.Properties['unClosedOrderId']
+        if ($null -ne $orderId -and $null -ne $orderId.Value) { $result.OrderId = [string]$orderId.Value }
     }
     $result.Ok = ($StatusCode -ge 200 -and $StatusCode -lt 300 -and $result.Code -eq '2000')
     return $result
@@ -1377,24 +1321,194 @@ function ConvertFrom-InstallerResponse {
 function ConvertFrom-InstallerLogcat {
     param(
         [AllowEmptyString()]
-        [string]$Text = ''
+        [string]$Text = '',
+
+        [ValidateSet('installer', 'evchargo')]
+        [string]$App = 'installer'
     )
 
-    # The app logs each HTTP response through HttpLog; every line of one response carries the same
-    # "HttpLog-Response-<id>". The newest response with a token wins; its userId and email come from the same id.
+    # Both apps log each HTTP response through HttpLog; every line of one response carries the same
+    # "HttpLog-Response-<id>", its address among them. The newest response of this app with a token wins; its userId,
+    # email and address come from the same id. The address tells the two apps apart on a phone that has both, so one
+    # app's token is never taken for the other's.
     $lines = @(($Text -split "`r?`n") -match 'HttpLog-Response-')
-    $hit = @($lines -match '"token":\s*"[^"]+"') | Select-Object -Last 1
-    if (-not $hit -or $hit -notmatch 'HttpLog-Response-([0-9a-fA-F]+).*"token":\s*"([^"]+)"') {
-        return $null
+    $hits = @($lines -match '"token":\s*"[^"]+"')
+    for ($index = $hits.Count - 1; $index -ge 0; $index--) {
+        if ($hits[$index] -notmatch 'HttpLog-Response-([0-9a-fA-F]+).*"token":\s*"([^"]+)"') { continue }
+        $id = $Matches[1]
+        $found = [pscustomobject]@{ Token = $Matches[2]; UserId = ''; Email = ''; Url = ''; Env = '' }
+        $same = @($lines -match ('HttpLog-Response-' + $id + '(?![0-9a-fA-F])'))
+        $line = @($same -match 'URL:\s*https?://') | Select-Object -Last 1
+        if ($line -and $line -match 'URL:\s*(https?://\S+)') { $found.Url = $Matches[1] }
+        if ($App -eq 'evchargo') {
+            if ($found.Url -notmatch '/app/v1/') { continue }
+        }
+        elseif ($found.Url -and $found.Url -notmatch '/app/installer/') { continue }
+        $hosts = Get-AccountApiHosts -App $App
+        foreach ($name in $hosts.Keys) {
+            if ($found.Url.StartsWith($hosts[$name], [StringComparison]::OrdinalIgnoreCase)) { $found.Env = $name }
+        }
+        $line = @($same -match '"userId":\s*\d+') | Select-Object -Last 1
+        if ($line -and $line -match '"userId":\s*(\d+)') { $found.UserId = $Matches[1] }
+        $line = @($same -match '"email":\s*"[^"]+"') | Select-Object -Last 1
+        if ($line -and $line -match '"email":\s*"([^"]+)"') { $found.Email = $Matches[1] }
+        return $found
     }
-    $id = $Matches[1]
-    $found = [pscustomobject]@{ Token = $Matches[2]; UserId = ''; Email = '' }
-    $same = @($lines -match ('HttpLog-Response-' + $id + '(?![0-9a-fA-F])'))
-    $line = @($same -match '"userId":\s*\d+') | Select-Object -Last 1
-    if ($line -and $line -match '"userId":\s*(\d+)') { $found.UserId = $Matches[1] }
-    $line = @($same -match '"email":\s*"[^"]+"') | Select-Object -Last 1
-    if ($line -and $line -match '"email":\s*"([^"]+)"') { $found.Email = $Matches[1] }
-    return $found
+    return $null
+}
+
+# ---------------- Evchargo account ----------------
+
+function Get-EvchargoApiHosts {
+    # The evchargo app's servers; release is the live one with real customers' accounts.
+    return [ordered]@{
+        dev = 'https://oversea.dev.en-plus.cn/EuChargeApp/'
+        pre = 'https://oversea.pre.en-plus.cn/EuChargeApp/'
+        release = 'https://api.evchargo.com:7030/Charge/'
+    }
+}
+
+function Get-EvchargoApiHeaders {
+    # The headers the evchargo app sends with every request.
+    return [ordered]@{
+        fromApp = 'Evchargo'
+        'Accept-Language' = 'en'
+        timeZoneStr = 'Asia/Shanghai'
+        clientType = 'ANDROID'
+        clientVersion = '2.10.0'
+    }
+}
+
+function ConvertTo-EvchargoCipherText {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Text,
+
+        # Modulus and exponent of another key, for tests; the app's own key (API_PUB_KEY) by default.
+        $Key = $null
+    )
+
+    # RSA with PKCS #1 v1.5 padding and Base64, as the app's EncryptUtil.encryptRSA2Base64.
+    $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+    $rsa.PersistKeyInCsp = $false
+    try {
+        if ($null -eq $Key) { $Key = Get-EvchargoServerKey }
+        $rsa.ImportParameters($Key)
+        return [Convert]::ToBase64String($rsa.Encrypt([Text.Encoding]::UTF8.GetBytes($Text), $false))
+    }
+    finally {
+        $rsa.Dispose()
+    }
+}
+
+function Get-EvchargoServerKey {
+    $publicKey = @(
+        'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5Xs6FJritu/VwLDEYYhx'
+        'ZcKRLhqJ6IF9uUatgvvi/Rt+TxiA8LjOReyq4rAxcZ7iRRw8tJDAB6kXEMYERllN'
+        'etO1TbDakvQAyj7iOT3YPkwDof8ZZO9kiWdnWkrDvxCQz+uECh8kqg7bO6b861rI'
+        'Oe2WWD0qJ6q9oRXWWTdIg67oLh9k2W6JBmenXTPPsKkoyWvZlVptGFiBdKpmE7qt'
+        '7yP02Jgs4T5i8loXp/2dBs4ppPNbK8MBVC0qQz+TDHe0CsSj6A7XjuRG6yNrEWwk'
+        'tBM2heFcajDDDLngpIUGfKcrFL49F9KKBE6aibVga8Sp9t/YCPogMkOPxAjoDv8f'
+        'pQIDAQAB'
+    ) -join ''
+    # A 2048-bit key always has this layout: 33 bytes of headers, the modulus, 02 03 and the exponent.
+    $bytes = [Convert]::FromBase64String($publicKey)
+    $key = New-Object System.Security.Cryptography.RSAParameters
+    $key.Modulus = [byte[]]$bytes[33..288]
+    $key.Exponent = [byte[]]$bytes[291..293]
+    return $key
+}
+
+function Get-JsonValue {
+    param($Object, [string]$Name)
+
+    # A field of a parsed JSON object, or $null when it is missing.
+    if ($Object -isnot [pscustomobject]) { return $null }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
+function ConvertFrom-EvchargoChargerList {
+    param($Data)
+
+    # The account's chargers from app/v1/home/cp/list, one entry each; a charger with two connectors is listed twice.
+    $chargers = [ordered]@{}
+    foreach ($item in @(Get-JsonValue -Object $Data -Name 'list')) {
+        $id = [string](Get-JsonValue -Object $item -Name 'cpId')
+        if (-not $id) { continue }
+        $connector = Get-JsonValue -Object $item -Name 'connectorNum'
+        if ($null -eq $connector) { $connector = 1 }
+        if (-not $chargers.Contains($id)) { $chargers[$id] = New-Object System.Collections.Generic.List[int] }
+        if (-not $chargers[$id].Contains([int]$connector)) { $chargers[$id].Add([int]$connector) }
+    }
+    foreach ($id in $chargers.Keys) { [pscustomobject]@{ Id = $id; Connectors = $chargers[$id].ToArray() } }
+}
+
+function ConvertFrom-EvchargoLbcList {
+    param($Data)
+
+    # The account's LBCs (load balancing controllers) from app/v1/home/lbc/list. One on its way to another account
+    # (Transferring) cannot be unbound until that is cancelled in the app.
+    $seen = @{}
+    foreach ($item in @(Get-JsonValue -Object $Data -Name 'list')) {
+        $id = [string](Get-JsonValue -Object $item -Name 'meterId')
+        if (-not $id -or $seen.ContainsKey($id)) { continue }
+        $seen[$id] = $true
+        [pscustomobject]@{ Id = $id; Transferring = (Get-JsonValue -Object $item -Name 'inTransferring') -eq $true }
+    }
+}
+
+function Get-EvchargoUnbindRule {
+    param(
+        # The detail of each connector of one charger (app/v1/home/cp/{cpId}/detail).
+        [object[]]$Details
+    )
+
+    # How the app's unbind page (UnbindChargerPolicy) treats this charger: 'charging' is refused while the charger is
+    # online; a second-generation charger with its network set up needs a look at its firmware first ('firmware'),
+    # since without remote unbinding the app clears the charger over Bluetooth; anything else is unbound by the
+    # server alone ('server').
+    foreach ($detail in $Details) {
+        $status = [string](Get-JsonValue -Object $detail -Name 'runStatus')
+        $order = Get-JsonValue -Object (Get-JsonValue -Object $detail -Name 'chargingData') -Name 'orderId'
+        $active = ($null -ne $order -and [string]$order -ne '0') -or (Get-JsonValue -Object $detail -Name 'cpInCharging') -eq $true -or $status -in @('Charging', 'SuspendedEV')
+        $online = $status -ne 'Lost' -and [string](Get-JsonValue -Object $detail -Name 'operationModeStr') -ne 'BLUETOOTH'
+        if ($active -and $online) { return 'charging' }
+    }
+    foreach ($detail in $Details) {
+        $generation = Get-JsonValue -Object $detail -Name 'genVer'
+        if ($generation -ne 3 -and (Get-JsonValue -Object $detail -Name 'netConfigSuccess') -eq $true -and (Get-JsonValue -Object $detail -Name 'supportBlueTooth') -eq $true) { return 'firmware' }
+    }
+    return 'server'
+}
+
+# ---------------- Either app, by its key ----------------
+
+function Get-AccountApiHosts {
+    param([string]$App = 'installer')
+
+    if ($App -eq 'evchargo') { return Get-EvchargoApiHosts }
+    return Get-InstallerApiHosts
+}
+
+function Get-AccountApiHeaders {
+    param([string]$App = 'installer')
+
+    if ($App -eq 'evchargo') { return Get-EvchargoApiHeaders }
+    return Get-InstallerApiHeaders
+}
+
+function ConvertTo-AccountCipherText {
+    param(
+        [string]$App = 'installer',
+
+        [Parameter(Mandatory = $true)]
+        [string]$Text
+    )
+
+    if ($App -eq 'evchargo') { return ConvertTo-EvchargoCipherText -Text $Text }
+    return ConvertTo-InstallerCipherText -Text $Text
 }
 
 function Format-TokenPreview {

@@ -1,0 +1,461 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+namespace Codex.Ble
+{
+    // A place in source code: the class and method, and the file and line to jump to.
+    public sealed class CodeSite
+    {
+        public string Class = "", Function = "", File = "", Path = "", Receiver = "";
+        public int Line;
+        public bool IsPage;
+        public string Symbol { get { return Class + "." + Function; } }
+        public string Display { get { return File + ":" + Line; } }
+    }
+
+    // One step of a call or callback chain as the analyzer prints it.
+    public sealed class ChainLine
+    {
+        public string Step = "", Kind = "", Symbol = "", Location = "";
+        public bool Section, Muted;
+    }
+
+    // evchargo's own source and the Caro SDK's sources (from the Gradle cache), read when the analyzer opens so file
+    // names and line numbers stay right after the code changes. Calls are followed up through wrapper functions to the
+    // Activity / Fragment / ViewModel method that starts them.
+    public sealed class SourceIndex
+    {
+        public static string EvchargoRoot = @"E:\code\encode\evchargo";
+        private static readonly object Gate = new object();
+        private static SourceIndex current;
+        private static Task building;
+
+        private static readonly Regex FunctionLine = new Regex(@"^(?<indent> {0,4})(?:(?:private|internal|public|protected|override|open|suspend|inline|operator|infix|tailrec|abstract|final)\s+)*fun\s+(?:<[^>]+>\s+)?(?:(?<receiver>[\w.<>*,? ]+?)\.)?(?<name>\w+)\s*\(", RegexOptions.Compiled);
+        private static readonly Regex PageClass = new Regex("(Activity|Fragment|ViewModel|Dialog|Service|Receiver|Adapter|View|Popup|Pop|Application)$", RegexOptions.Compiled);
+        private static readonly Regex ActionCall = new Regex(@"(?<![\w])(action[A-Z]\w*)\s*(?:<[^>]*>)?\s*[\({]", RegexOptions.Compiled);
+        private static readonly Regex OverrideLine = new Regex(@"override\s+fun\s+(on\w+)\s*\(", RegexOptions.Compiled);
+
+        public readonly Dictionary<string, CodeSite> Sdk = new Dictionary<string, CodeSite>(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<string>> ActionCallbacks = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        public readonly Dictionary<string, CodeSite> Invokes = new Dictionary<string, CodeSite>(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<CodeSite>> AppCalls = new Dictionary<string, List<CodeSite>>(StringComparer.Ordinal);
+        public readonly Dictionary<string, List<CodeSite>> AppOverrides = new Dictionary<string, List<CodeSite>>(StringComparer.Ordinal);
+        private readonly List<AppFile> files = new List<AppFile>();
+        private readonly Dictionary<string, List<CodeSite>> callerCache = new Dictionary<string, List<CodeSite>>(StringComparer.Ordinal);
+        public string Summary = "";
+        public bool HasApp, HasSdk;
+        public DateTime Built;
+
+        private sealed class AppFile
+        {
+            public string Path, Class, Relative;
+            public string[] Lines;
+            public CodeSite[] Owner;   // the function each line belongs to
+            public readonly HashSet<string> Defined = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        /// <summary>The last index built, or null while the first one is still being read.</summary>
+        public static SourceIndex Current { get { lock (Gate) return current; } }
+
+        /// <summary>Reads the sources again in the background (at most once a minute); calls done on a worker thread.</summary>
+        public static void Refresh(Action done)
+        {
+            lock (Gate)
+            {
+                if (building != null && !building.IsCompleted) return;
+                if (current != null && (DateTime.Now - current.Built).TotalSeconds < 60) { if (done != null) done(); return; }
+                building = Task.Run(() =>
+                {
+                    SourceIndex index;
+                    try { index = Build(EvchargoRoot); }
+                    catch (Exception error) { index = new SourceIndex { Summary = "读取源码失败：" + error.Message, Built = DateTime.Now }; }
+                    lock (Gate) current = index;
+                    if (done != null) done();
+                });
+            }
+        }
+
+        public static SourceIndex Build(string root)
+        {
+            var index = new SourceIndex { Built = DateTime.Now };
+            var notes = new List<string>();
+            if (!Directory.Exists(root))
+            {
+                index.Summary = "没找到 evchargo 源码（" + root + "），只显示类名.方法名。";
+                return index;
+            }
+            string jar = FindSdkSources(root);
+            if (jar != null)
+            {
+                index.ReadSdk(jar);
+                index.HasSdk = index.Sdk.Count > 0;
+                notes.Add("SDK 源码 " + System.IO.Path.GetFileName(jar));
+            }
+            else notes.Add("Gradle 缓存里没找到 Caro SDK 的源码包，SDK 方法不带行号");
+            int count = 0;
+            foreach (string src in Directory.GetDirectories(root).Select(folder => System.IO.Path.Combine(folder, "src")).Where(Directory.Exists))
+                foreach (string file in Directory.EnumerateFiles(src, "*.kt", SearchOption.AllDirectories))
+                {
+                    index.ReadApp(root, file);
+                    count++;
+                }
+            index.HasApp = count > 0;
+            notes.Insert(0, "evchargo 源码 " + count + " 个 .kt 文件");
+            index.Summary = "已扫描 " + String.Join("、", notes) + "（" + index.Built.ToString("HH:mm:ss") + "）。";
+            return index;
+        }
+
+        private static string FindSdkSources(string root)
+        {
+            // The version evchargo builds with (config.gradle: def caroVersion = '1.2.5'); debug builds use -SNAPSHOT.
+            string config = System.IO.Path.Combine(root, "config.gradle");
+            string version = File.Exists(config) ? Regex.Match(File.ReadAllText(config), @"caroVersion\s*=\s*'([^']+)'").Groups[1].Value : "";
+            var homes = new List<string>();
+            string gradle = Environment.GetEnvironmentVariable("GRADLE_USER_HOME");
+            if (!String.IsNullOrEmpty(gradle)) homes.Add(gradle);
+            homes.Add(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gradle"));
+            foreach (string home in homes)
+            {
+                string module = System.IO.Path.Combine(home, "caches", "modules-2", "files-2.1", "com.enplus.mesh", "caro");
+                if (!Directory.Exists(module)) continue;
+                var folders = version.Length > 0 ? new[] { version + "-SNAPSHOT", version } : new DirectoryInfo(module).GetDirectories().OrderByDescending(item => item.LastWriteTime).Select(item => item.Name).ToArray();
+                foreach (string folder in folders)
+                {
+                    string path = System.IO.Path.Combine(module, folder);
+                    if (!Directory.Exists(path)) continue;
+                    var jar = new DirectoryInfo(path).GetFiles("*-sources.jar", SearchOption.AllDirectories).OrderByDescending(item => item.LastWriteTime).FirstOrDefault();
+                    if (jar != null) return jar.FullName;
+                }
+            }
+            return null;
+        }
+
+        private void ReadSdk(string jar)
+        {
+            using (var archive = new ZipArchive(File.OpenRead(jar), ZipArchiveMode.Read))
+                foreach (var entry in archive.Entries.Where(item => item.FullName.EndsWith(".kt", StringComparison.Ordinal)))
+                {
+                    string text;
+                    using (var reader = new StreamReader(entry.Open(), Encoding.UTF8)) text = reader.ReadToEnd();
+                    // A source the encryption software encrypted inside the jar: skipped.
+                    if (text.StartsWith("%TSD", StringComparison.Ordinal)) continue;
+                    string name = System.IO.Path.GetFileNameWithoutExtension(entry.Name);
+                    string[] lines = text.Split('\n');
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        string line = lines[i];
+                        Match function = Regex.Match(line, @"^\s*(?:(?:private|internal|public|protected|override|open|suspend|inline|operator)\s+)*fun\s+(?:<[^>]+>\s+)?(?:[\w.<>*,? ]+?\.)?(\w+)\s*\(");
+                        if (function.Success)
+                        {
+                            string key = name + "." + function.Groups[1].Value;
+                            if (!Sdk.ContainsKey(key)) Sdk[key] = new CodeSite { Class = name, Function = function.Groups[1].Value, File = entry.Name, Line = i + 1 };
+                            // An action's result callbacks are its "on...:" parameters (CallBackBuilder fields).
+                            if (name == "CaroDeviceAction" && function.Groups[1].Value.StartsWith("action", StringComparison.Ordinal))
+                            {
+                                var signature = new StringBuilder(line);
+                                for (int j = i + 1; j < lines.Length && j < i + 12 && !Regex.IsMatch(signature.ToString(), @"\)\s*:\s*CaroDeviceAction|\)\s*\{"); j++) signature.Append(lines[j]);
+                                var callbacks = Regex.Matches(signature.ToString(), @"\b(on\w+)\s*:").Cast<Match>().Select(m => m.Groups[1].Value).Distinct().ToList();
+                                if (!ActionCallbacks.ContainsKey(function.Groups[1].Value)) ActionCallbacks[function.Groups[1].Value] = callbacks;
+                            }
+                        }
+                        if (name == "CallBackBuilder")
+                        {
+                            Match field = Regex.Match(line, @"^\s*var\s+(on\w+)");
+                            if (field.Success && !Sdk.ContainsKey("CallBackBuilder." + field.Groups[1].Value))
+                                Sdk["CallBackBuilder." + field.Groups[1].Value] = new CodeSite { Class = name, Function = field.Groups[1].Value, File = entry.Name, Line = i + 1 };
+                        }
+                        if (name == "BleAction")
+                        {
+                            // Where a reply is handed back: builder.onX?.invoke(...) or resultCallBack?.onX(...).
+                            foreach (Match invoke in Regex.Matches(line, @"(?:builder\.(on\w+)\?\.invoke\(|resultCallBack\?\.(on\w+)\()"))
+                            {
+                                string callback = invoke.Groups[1].Success ? invoke.Groups[1].Value : invoke.Groups[2].Value;
+                                if (!Invokes.ContainsKey(callback) && !line.TrimStart().StartsWith("//", StringComparison.Ordinal))
+                                    Invokes[callback] = new CodeSite { Class = name, Function = callback, File = entry.Name, Line = i + 1 };
+                            }
+                        }
+                    }
+                }
+        }
+
+        private void ReadApp(string root, string path)
+        {
+            string[] lines;
+            try { lines = File.ReadAllLines(path, Encoding.UTF8); }
+            catch (IOException) { return; }
+            if (lines.Length > 0 && lines[0].StartsWith("%TSD", StringComparison.Ordinal)) return;
+            string name = System.IO.Path.GetFileNameWithoutExtension(path);
+            var file = new AppFile { Path = path, Class = name, Relative = path.Substring(root.Length).TrimStart('\\'), Lines = lines, Owner = new CodeSite[lines.Length] };
+            files.Add(file);
+            bool page = PageClass.IsMatch(name);
+            CodeSite owner = null;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (line.StartsWith("import ", StringComparison.Ordinal) || line.StartsWith("package ", StringComparison.Ordinal)) continue;
+                Match function = FunctionLine.Match(line);
+                if (function.Success)
+                {
+                    owner = new CodeSite { Class = name, Function = function.Groups["name"].Value, File = name + ".kt", Path = path, Line = i + 1, Receiver = function.Groups["receiver"].Value, IsPage = page };
+                    file.Defined.Add(owner.Function);
+                }
+                file.Owner[i] = owner;
+                if (owner == null) continue;
+                foreach (Match call in ActionCall.Matches(line))
+                {
+                    string action = call.Groups[1].Value;
+                    if (function.Success && function.Groups["name"].Value == action) continue;   // its definition
+                    List<CodeSite> sites;
+                    if (!AppCalls.TryGetValue(action, out sites)) AppCalls[action] = sites = new List<CodeSite>();
+                    sites.Add(Site(owner, i));
+                }
+                Match overridden = OverrideLine.Match(line);
+                if (overridden.Success)
+                {
+                    List<CodeSite> sites;
+                    if (!AppOverrides.TryGetValue(overridden.Groups[1].Value, out sites)) AppOverrides[overridden.Groups[1].Value] = sites = new List<CodeSite>();
+                    sites.Add(Site(owner, i));
+                }
+            }
+        }
+
+        private static CodeSite Site(CodeSite owner, int line)
+        {
+            return new CodeSite { Class = owner.Class, Function = owner.Function, File = owner.File, Path = owner.Path, Line = line + 1, Receiver = owner.Receiver, IsPage = owner.IsPage };
+        }
+
+        private static string Kind(string text)
+        {
+            if (text.Contains("Fragment")) return "Fragment";
+            if (text.Contains("Activity")) return "Activity";
+            return "";
+        }
+
+        private List<CodeSite> Callers(CodeSite site)
+        {
+            // Every call of the site's function elsewhere (same name, not its definition). A file that defines a
+            // function of that name itself calls its own; an extension on an Activity type is only taken for callers
+            // in Activities (or other helpers), one on a Fragment type for Fragments.
+            string key = site.Function + "|" + site.Receiver + "|" + site.Path;
+            List<CodeSite> found;
+            lock (callerCache) if (callerCache.TryGetValue(key, out found)) return found;
+            found = new List<CodeSite>();
+            var call = new Regex(@"(?<![\w])" + Regex.Escape(site.Function) + @"\s*(?:<[^>]*>)?\s*[\({]");
+            string kind = Kind(site.Receiver);
+            foreach (AppFile file in files)
+            {
+                if (file.Path != site.Path && file.Defined.Contains(site.Function)) continue;
+                for (int i = 0; i < file.Lines.Length && found.Count < 40; i++)
+                {
+                    CodeSite owner = file.Owner[i];
+                    if (owner == null || FunctionLine.IsMatch(file.Lines[i])) continue;
+                    // "WifiDialog.getWifiInfo {": a function of another class or object, not this one.
+                    string text = file.Lines[i];
+                    if (!call.Matches(text).Cast<Match>().Any(m => !Regex.IsMatch(text.Substring(0, m.Index), @"\b[A-Z]\w*\s*\.\s*$"))) continue;
+                    if (owner.Function == site.Function && owner.Path == site.Path) continue;      // inside itself
+                    if (owner.Function == site.Function && !owner.IsPage) continue;              // another wrapper of the same name
+                    if (kind.Length > 0 && owner.IsPage && Kind(owner.Class) != kind) continue;
+                    found.Add(Site(owner, i));
+                }
+            }
+            lock (callerCache) callerCache[key] = found;
+            return found;
+        }
+
+        private List<List<CodeSite>> TraceUp(CodeSite site, int depth, HashSet<string> seen)
+        {
+            // Paths from a page method (or the topmost caller found) down to this site; empty when every caller was
+            // already followed from another path.
+            var paths = new List<List<CodeSite>>();
+            List<CodeSite> callers = site.IsPage || depth >= 4 ? new List<CodeSite>() : Callers(site);
+            if (callers.Count == 0) { paths.Add(new List<CodeSite> { site }); return paths; }
+            foreach (CodeSite caller in callers)
+            {
+                if (!seen.Add(caller.Path + ":" + caller.Line)) continue;
+                foreach (var path in TraceUp(caller, depth + 1, seen))
+                {
+                    path.Add(site);
+                    paths.Add(path);
+                    if (paths.Count >= 40) return paths;
+                }
+            }
+            return paths;
+        }
+
+        /// <summary>Each way evchargo reaches the SDK action: from the page method that starts it, through any
+        /// wrapper functions, to the line that calls the SDK.</summary>
+        public List<List<CodeSite>> EntryPaths(string action)
+        {
+            List<CodeSite> sites;
+            if (!AppCalls.TryGetValue(action, out sites)) return new List<List<CodeSite>>();
+            // A wrapper named like the action (e.g. ActivityBleExt.actionGetLightIntensity) is what pages call; its
+            // page callers are found by following it, so they are not listed again on their own.
+            var wrappers = sites.Where(site => site.Function == action && !site.IsPage).ToList();
+            var roots = sites.Where(site => !(site.IsPage && site.Function != action && wrappers.Any(wrapper => Kind(wrapper.Receiver).Length == 0 || Kind(wrapper.Receiver) == Kind(site.Class)))).ToList();
+            var seen = new HashSet<string>();
+            var paths = new List<List<CodeSite>>();
+            // Wrappers first, so a helper they lead through is not also listed as a separate top.
+            foreach (CodeSite root in roots.OrderBy(site => site.Function == action ? 0 : 1))
+            {
+                if (!seen.Add(root.Path + ":" + root.Line)) continue;
+                foreach (var path in TraceUp(root, 0, seen))
+                    if (!paths.Any(other => other.Count == path.Count && other.Zip(path, (a, b) => a.Path == b.Path && a.Line == b.Line).All(same => same))) paths.Add(path);
+            }
+            return paths.OrderBy(path => path[0].IsPage ? 0 : 1).ThenBy(path => path[0].Class).ThenBy(path => path[0].Line).ToList();
+        }
+    }
+
+    public static class CallChain
+    {
+        private const int MaxEntries = 12;
+
+        private static ChainLine Line(string step, string kind, string symbol, string location)
+        {
+            return new ChainLine { Step = step, Kind = kind, Symbol = symbol, Location = location ?? "" };
+        }
+
+        private static string Where(SourceIndex index, string key)
+        {
+            CodeSite site;
+            return index != null && index.Sdk.TryGetValue(key, out site) ? site.Display : "";
+        }
+
+        /// <summary>evchargo: the send chain (page entry → wrappers → SDK → frame builder) and the callback chain
+        /// (SDK parses the reply → CallBackBuilder / ResultCallBack → the page's lambda or override).</summary>
+        public static List<ChainLine> Evchargo(EvchargoCall call, SourceIndex index, out List<string> keywords)
+        {
+            var lines = new List<ChainLine>();
+            keywords = new List<string>();
+            if (call == null) return lines;
+            var tokens = Regex.Matches(call.Api, @"\b(CaroDeviceAction|BleAction|CommandSetProduce)\.(\w+)").Cast<Match>()
+                .Select(m => m.Groups[1].Value + "." + m.Groups[2].Value).Distinct().ToList();
+            var actions = tokens.Where(token => token.StartsWith("CaroDeviceAction.", StringComparison.Ordinal)).Select(token => token.Substring(17)).ToList();
+            bool scanned = index != null && index.HasApp;
+
+            var pathsOf = new Dictionary<string, List<List<CodeSite>>>();
+            foreach (string action in actions) pathsOf[action] = scanned ? index.EntryPaths(action) : new List<List<CodeSite>>();
+            lines.Add(new ChainLine { Section = true, Symbol = "发送（APP → 桩）" });
+            int step = 1;
+            if (actions.Count == 0) lines.Add(Line(Circle(step), "入口", call.Callers, ""));
+            foreach (string action in actions)
+            {
+                keywords.Add(action);
+                var paths = pathsOf[action];
+                if (paths.Count == 0) { lines.Add(Line(Circle(step), "入口", scanned ? "源码里没找到调用 " + action + " 的地方" : call.Callers, "")); continue; }
+                foreach (var path in paths.Take(MaxEntries))
+                {
+                    lines.Add(Line(Circle(step), path[0].IsPage ? "入口" : "最上层", path[0].Symbol, path[0].Display));
+                    foreach (CodeSite site in path.Skip(1))
+                        lines.Add(Line("", "↳ 经过", site.Symbol + (site.Function == action ? "（封装）" : ""), site.Display));
+                }
+                if (paths.Count > MaxEntries) lines.Add(new ChainLine { Symbol = "…… 还有 " + (paths.Count - MaxEntries) + " 条调用路径", Muted = true });
+            }
+            foreach (string token in tokens)
+            {
+                step++;
+                keywords.Add(token.Substring(token.IndexOf('.') + 1));
+                lines.Add(Line(Circle(step), token.StartsWith("CommandSetProduce", StringComparison.Ordinal) ? "组帧" : "SDK", token, Where(index, token)));
+            }
+
+            lines.Add(new ChainLine { Section = true, Symbol = "回调（桩 → APP）" });
+            var callbacks = new List<string>();
+            foreach (string name in (call.Callbacks ?? "").Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)) if (!callbacks.Contains(name)) callbacks.Add(name);
+            List<string> declared;
+            foreach (string action in actions)
+                if (index != null && index.ActionCallbacks.TryGetValue(action, out declared))
+                    foreach (string name in declared) if (!callbacks.Contains(name)) callbacks.Add(name);
+            if (callbacks.Count == 0)
+            {
+                if (actions.Count == 0) lines.Add(Line("①", "SDK", "SDK 内部处理应答，不回调页面", ""));
+                else
+                {
+                    lines.Add(Line("①", "回调", "CaroDeviceAction.onComplete / onError（这条指令只有通用回调）", Where(index, "CaroDeviceAction.onComplete")));
+                    AddPageCallbacks(lines, pathsOf, 2);
+                }
+                keywords = keywords.Distinct().ToList();
+                return lines;
+            }
+            step = 1;
+            foreach (string callback in callbacks)
+            {
+                keywords.Add(callback);
+                CodeSite invoke = null;
+                if (index != null) index.Invokes.TryGetValue(callback, out invoke);
+                lines.Add(Line(Circle(step), "解析", "BleAction 解析应答后调用 " + callback, invoke == null ? "" : invoke.Display));
+                string builder = Where(index, "CallBackBuilder." + callback);
+                if (builder.Length > 0) lines.Add(Line(Circle(step + 1), "回调", "CallBackBuilder." + callback, builder));
+                string result = Where(index, "ResultCallBack." + callback);
+                if (result.Length > 0) lines.Add(Line(builder.Length > 0 ? "" : Circle(step + 1), builder.Length > 0 ? "备用" : "回调", "ResultCallBack." + callback + (builder.Length > 0 ? "（没传 lambda 时）" : ""), result));
+                List<CodeSite> overrides;
+                if (index != null && index.AppOverrides.TryGetValue(callback, out overrides))
+                    foreach (CodeSite site in overrides.Take(MaxEntries)) lines.Add(Line(Circle(step + 2), "页面", site.Symbol + "（override）", site.Display));
+                if (builder.Length > 0) AddPageCallbacks(lines, pathsOf, step + 2);
+                step += 3;
+            }
+            keywords = keywords.Distinct().ToList();
+            return lines;
+        }
+
+        private static void AddPageCallbacks(List<ChainLine> lines, Dictionary<string, List<List<CodeSite>>> pathsOf, int step)
+        {
+            // The lambda handed to the SDK sits on the line that calls it; through wrappers, the result then goes
+            // back up to each page's own callback at its entry line.
+            int shown = 0;
+            foreach (var entry in pathsOf)
+                foreach (var group in entry.Value.GroupBy(path => path[path.Count - 1].Path + ":" + path[path.Count - 1].Line))
+                {
+                    CodeSite sdkCall = group.First()[group.First().Count - 1];
+                    lines.Add(Line(Circle(step), "页面", sdkCall.Symbol + " 里传给 " + entry.Key + " 的 lambda", sdkCall.Display));
+                    var back = new HashSet<string>();
+                    foreach (var path in group)
+                        for (int i = path.Count - 2; i >= 0; i--)
+                        {
+                            if (!back.Add(path[i].Path + ":" + path[i].Line)) continue;
+                            if (shown++ >= MaxEntries * 2) { lines.Add(new ChainLine { Symbol = "…… 还有更多回到的页面，见上面的发送链", Muted = true }); return; }
+                            lines.Add(Line("", "↳ 回到", path[i].Symbol + (path[i].IsPage ? "（页面）" : ""), path[i].Display));
+                        }
+                }
+        }
+
+        /// <summary>Octopus: the caller its SDK logs (with file and line), the SDK method, and the reply decoder.</summary>
+        public static List<ChainLine> Octopus(string caller, Frame frame, out List<string> keywords)
+        {
+            var lines = new List<ChainLine>();
+            keywords = new List<string>();
+            lines.Add(new ChainLine { Section = true, Symbol = "发送（APP → 桩）" });
+            Match where = Regex.Match(caller ?? "", @"(?<cls>[\w$]+)\.(?<method>[\w$<>]+)\((?<file>[^():]+:\d+)\)");
+            if (where.Success)
+            {
+                lines.Add(Line("①", "入口", where.Groups["cls"].Value + "." + where.Groups["method"].Value, where.Groups["file"].Value));
+                keywords.Add(where.Groups["method"].Value);
+            }
+            else lines.Add(Line("①", "入口", String.IsNullOrWhiteSpace(caller) ? "日志里没有调用位置（caller=）" : caller, ""));
+            if (frame != null && frame.Api.Length > 0)
+            {
+                lines.Add(Line("②", "SDK", frame.Api, ""));
+                keywords.Add(frame.Api.Substring(frame.Api.LastIndexOf('.') + 1));
+            }
+            lines.Add(new ChainLine { Section = true, Symbol = "回调（桩 → APP）" });
+            if (frame != null && frame.Decoder.Length > 0)
+            {
+                lines.Add(Line("①", "解包", frame.Decoder, ""));
+                keywords.Add(frame.Decoder.Substring(frame.Decoder.LastIndexOf('.') + 1));
+            }
+            else lines.Add(Line("①", "解包", "这条报文没有对应的 SDK 解包方法", ""));
+            if (where.Success) lines.Add(Line("②", "页面", "结果回到 " + where.Groups["cls"].Value + "." + where.Groups["method"].Value + " 的调用处", where.Groups["file"].Value));
+            return lines;
+        }
+
+        private static string Circle(int step)
+        {
+            const string circles = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
+            return step >= 1 && step <= circles.Length ? circles[step - 1].ToString() : step.ToString();
+        }
+    }
+}

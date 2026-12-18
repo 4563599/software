@@ -21,8 +21,15 @@ try {
     [System.Windows.Forms.Application]::EnableVisualStyles()
     # A taskbar group of its own instead of powershell.exe's, so the buttons show this tool's icons.
     # It must be set before the first window exists.
-    Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'TaskbarLook.cs.txt'))) -ReferencedAssemblies @('System.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll')
-    [Codex.DevTools.TaskbarLook]::SetProcessGroup('Codex.DevTools')
+    # Should its C# part not load, the tool still opens, with plain icons.
+    $taskbarLook = $null
+    try {
+        . (Join-Path (Split-Path -Parent $PSScriptRoot) 'csharp-loader.ps1')
+        Import-CSharp -Name 'Codex.TaskbarLook' -Path (Join-Path $PSScriptRoot 'TaskbarLook.cs.txt') -Reference @('System.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll')
+        $taskbarLook = 'Codex.DevTools.TaskbarLook' -as [Type]
+        $taskbarLook::SetProcessGroup('Codex.DevTools')
+    }
+    catch { }
 
     . (Join-Path $PSScriptRoot 'dev-tools-core.ps1')
     $windowScript = Join-Path (Split-Path -Parent $PSScriptRoot) 't-notes\window.ps1'
@@ -38,10 +45,13 @@ try {
         Busy = $false
         Closing = $false
         Populating = $false
+        ProjectChanging = $false
         AdbPath = (Find-AdbPath)
         Devices = @()
         Viewer = $null
         Preview = $null
+        # Summary of the last result written, e.g. why a screenshot asked for from the preview failed.
+        LastSummary = ''
         Tasks = $null
         Install = $null
         Account = $null
@@ -104,6 +114,8 @@ try {
         Account = [string][char]0xE8F8
         Chat = [string][char]0xE90A
         Bluetooth = [string][char]0xE702
+        Globe = [string][char]0xE774
+        Timeline = [string][char]0xE81C
     }
     $doubleBuffered = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic, Instance')
     $newline = [Environment]::NewLine
@@ -122,11 +134,20 @@ try {
     }
 
     # Taskbar icons, one colour per kind of window: the blue wrench of the toolbar button for the tool window and
-    # its dialogs, violet Bluetooth for the log analyzer, orange chat for the AI records.
-    $icons = [pscustomobject]@{
-        Tools = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Wrench, [System.Drawing.Color]::FromArgb(59, 130, 246), $theme.AccentDark)
-        Ble = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Bluetooth, [System.Drawing.Color]::FromArgb(167, 139, 250), [System.Drawing.Color]::FromArgb(109, 40, 217))
-        AiRecords = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Chat, [System.Drawing.Color]::FromArgb(251, 146, 60), [System.Drawing.Color]::FromArgb(234, 88, 12))
+    # its dialogs, violet Bluetooth for the log analyzer, green globe for the network log, cyan clock for the combined
+    # log, orange chat for the AI records.
+    if ($null -ne $taskbarLook) {
+        $icons = [pscustomobject]@{
+            Tools = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Wrench, [System.Drawing.Color]::FromArgb(59, 130, 246), $theme.AccentDark)
+            Ble = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Bluetooth, [System.Drawing.Color]::FromArgb(167, 139, 250), [System.Drawing.Color]::FromArgb(109, 40, 217))
+            Net = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Globe, [System.Drawing.Color]::FromArgb(52, 211, 153), [System.Drawing.Color]::FromArgb(4, 120, 87))
+            Combined = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Timeline, [System.Drawing.Color]::FromArgb(34, 211, 238), [System.Drawing.Color]::FromArgb(14, 116, 144))
+            AiRecords = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Chat, [System.Drawing.Color]::FromArgb(251, 146, 60), [System.Drawing.Color]::FromArgb(234, 88, 12))
+        }
+    }
+    else {
+        $plainIcon = [System.Drawing.SystemIcons]::Application
+        $icons = [pscustomobject]@{ Tools = $plainIcon; Ble = $plainIcon; Net = $plainIcon; Combined = $plainIcon; AiRecords = $plainIcon }
     }
 
     function New-Caption {
@@ -404,11 +425,13 @@ try {
     $form.Font = $fonts.Body
     $form.BackColor = $theme.Page
     $form.ForeColor = $theme.Text
-    $form.ClientSize = New-Object System.Drawing.Size(640, 934)
-    $form.MinimumSize = New-Object System.Drawing.Size(560, 894)
+    # One row of tiles more than before (the combined log): 56 of its 72 pixels come from the window, 16 from the
+    # result box, which still fits on a 1080-pixel screen.
+    $form.ClientSize = New-Object System.Drawing.Size(640, 990)
+    $form.MinimumSize = New-Object System.Drawing.Size(560, 950)
     $form.MaximizeBox = $false
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-    [Codex.DevTools.TaskbarLook]::Apply($form, $icons.Tools)
+    if ($null -ne $taskbarLook) { $taskbarLook::Apply($form, $icons.Tools) } else { $form.Icon = $icons.Tools }
 
     $phoneCaption = New-Caption -Text $T.Phone
     $phoneBox = New-Object System.Windows.Forms.ComboBox
@@ -438,7 +461,9 @@ try {
     })
     $refreshButton = New-SmallButton -Text $T.Refresh
 
-    # Pairs: the app on screen, installing and building, screenshots, Bluetooth logs; then the installer account.
+    # Pairs: the app on screen, installing and building, screenshots, Bluetooth logs, the two log analyzers and under
+    # them, on a row of its own, the combined log of both; then the installer account and the AI records.
+    $combinedTile = New-ActionTile -Glyph $glyphs.Timeline -Title $T.CombinedLog -Hint $T.CombinedLogHint -Action { Invoke-DevAction -Title $T.CombinedLog -Body { Open-CombinedLog } }
     $tiles = @(
         (New-ActionTile -Glyph $glyphs.Phone -Title $T.Activity -Hint $T.ActivityHint -Action { Invoke-DevAction -Title $T.Activity -Body { Invoke-ActivityCheck } }),
         (New-ActionTile -Glyph $glyphs.Layers -Title $T.TaskStacks -Hint $T.TaskStacksHint -Action { Invoke-DevAction -Title $T.TaskStacks -Body { Open-TaskWindow } }),
@@ -449,22 +474,36 @@ try {
         (New-ActionTile -Glyph $glyphs.Download -Title $T.ExportBle -Hint $T.ExportBleHint -Action { Invoke-DevAction -Title $T.ExportBle -Body { Invoke-BleExport } }),
         (New-ActionTile -Glyph $glyphs.List -Title $T.ShowBle -Hint $T.ShowBleHint -Action { Invoke-DevAction -Title $T.ShowBle -Body { Open-LogViewer } }),
         (New-ActionTile -Glyph $glyphs.Search -Title $T.AnalyzeBle -Hint $T.AnalyzeBleHint -Action { Invoke-DevAction -Title $T.AnalyzeBle -Body { Open-BleAnalyzer } }),
+        (New-ActionTile -Glyph $glyphs.Globe -Title $T.NetLog -Hint $T.NetLogHint -Action { Invoke-DevAction -Title $T.NetLog -Body { Open-NetLog } }),
+        $combinedTile,
         (New-ActionTile -Glyph $glyphs.Account -Title $T.AccountTitle -Hint $T.AccountHint -Action { Open-AccountWindow }),
         (New-ActionTile -Glyph $glyphs.Chat -Title $T.AiRecords -Hint $T.AiRecordsHint -Action { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } })
     )
 
     $pathCaption = New-Caption -Text $T.PathGroup
+    # The project the Bluetooth tools work for (Octopus or evchargo): each keeps its own log folder and app package,
+    # and the BLE analyzer follows the same choice.
+    $projectLabel = New-Caption -Text $T.Project
+    $projectLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+    $projectBox = New-Object System.Windows.Forms.ComboBox
+    $projectBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $projectBox.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $projectBox.BackColor = $theme.Card
+    $projectBox.Font = $fonts.Body
+    $projectKeys = @('octopus', 'evchargo')
+    [void]$projectBox.Items.AddRange([object[]]@($T.ProjectOctopus, $T.ProjectEvchargo))
+    $projectBox.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($projectKeys, (Get-DevProjectKey -Settings $settings)))
     $remoteLabel = New-Object System.Windows.Forms.Label
     $remoteLabel.Text = $T.RemotePath
     $remoteLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
     $remoteField = New-InputField
-    $remoteField.Box.Text = $settings.RemoteLogPath
+    $remoteField.Box.Text = Get-DevProjectValue -Settings $settings -Name 'RemoteLogPath'
     $defaultButton = New-SmallButton -Text $T.Default
     $packageLabel = New-Object System.Windows.Forms.Label
     $packageLabel.Text = $T.ApPackage
     $packageLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
     $packageField = New-InputField
-    $packageField.Box.Text = $settings.ApLogPackage
+    $packageField.Box.Text = Get-DevProjectValue -Settings $settings -Name 'ApLogPackage'
     $packageDefaultButton = New-SmallButton -Text $T.Default
     $exportLabel = New-Object System.Windows.Forms.Label
     $exportLabel.Text = $T.ExportPath
@@ -490,11 +529,11 @@ try {
 
     $form.Controls.AddRange([System.Windows.Forms.Control[]]@(
         $phoneCaption, $phoneBox, $refreshButton,
-        $pathCaption, $remoteLabel, $remoteField.Frame, $defaultButton, $packageLabel, $packageField.Frame, $packageDefaultButton, $exportLabel, $exportField.Frame, $browseButton,
+        $pathCaption, $projectLabel, $projectBox, $remoteLabel, $remoteField.Frame, $defaultButton, $packageLabel, $packageField.Frame, $packageDefaultButton, $exportLabel, $exportField.Frame, $browseButton,
         $statusLabel, $clearButton, $stopButton, $output.Frame
     ))
     $form.Controls.AddRange([System.Windows.Forms.Control[]]$tiles)
-    $busyControls = @($tiles) + @($phoneBox, $refreshButton, $defaultButton, $packageDefaultButton, $browseButton)
+    $busyControls = @($tiles) + @($phoneBox, $refreshButton, $projectBox, $defaultButton, $packageDefaultButton, $browseButton)
 
     function Update-MainLayout {
         $width = $form.ClientSize.Width
@@ -507,24 +546,42 @@ try {
         $phoneBox.SetBounds($pad, 38, $inner - $buttonWidth - 10, 30)
         $refreshButton.SetBounds($width - $pad - $buttonWidth, 37, $buttonWidth, 32)
 
-        # Two tiles per row; a last tile without a partner spans the whole row.
+        # Two tiles per row; the combined log spans a row of its own under the two analyzers it combines, and so does a
+        # last tile without a partner.
         $tileWidth = [int](($inner - 12) / 2)
+        $row = 0
+        $column = 0
         for ($index = 0; $index -lt $tiles.Count; $index++) {
-            $top = 86 + [Math]::Floor($index / 2) * 72
-            if ($index -eq $tiles.Count - 1 -and $index % 2 -eq 0) {
+            $wide = [object]::ReferenceEquals($tiles[$index], $combinedTile) -or ($index -eq $tiles.Count - 1 -and $column -eq 0)
+            if ($wide -and $column -ne 0) {
+                $row++
+                $column = 0
+            }
+            $top = 86 + $row * 72
+            if ($wide) {
                 $tiles[$index].SetBounds($pad, $top, $inner, 64)
+                $row++
             }
             else {
-                $left = if ($index % 2 -eq 0) { $pad } else { $width - $pad - $tileWidth }
+                $left = if ($column -eq 0) { $pad } else { $width - $pad - $tileWidth }
                 $tiles[$index].SetBounds($left, $top, $tileWidth, 64)
+                $column++
+                if ($column -eq 2) {
+                    $row++
+                    $column = 0
+                }
             }
         }
-        $y = 86 + [Math]::Ceiling($tiles.Count / 2) * 72 + 8
+        if ($column -ne 0) { $row++ }
+        $y = 86 + $row * 72 + 8
 
         $labelWidth = 86
         $fieldLeft = $pad + $labelWidth
         $fieldWidth = $inner - $labelWidth - $buttonWidth - 10
-        $pathCaption.SetBounds($pad, $y, $inner, 20)
+        $projectWidth = 130
+        $pathCaption.SetBounds($pad, $y, $inner - $projectWidth - 60, 20)
+        $projectLabel.SetBounds($width - $pad - $projectWidth - 54, $y, 48, 20)
+        $projectBox.SetBounds($width - $pad - $projectWidth, $y - 4, $projectWidth, 24)
         $remoteLabel.SetBounds($pad, $y + 26, $labelWidth, 32)
         $remoteField.Frame.SetBounds($fieldLeft, $y + 26, $fieldWidth, 32)
         $defaultButton.SetBounds($width - $pad - $buttonWidth, $y + 26, $buttonWidth, 32)
@@ -636,6 +693,7 @@ try {
         $box.ScrollToCaret()
         if ($NoStatus) { return }
         $summaryText = if ($Summary) { $Summary.Replace("`r", ' ').Replace("`n", ' ') } else { $word }
+        $state.LastSummary = $summaryText
         Set-Status -Text ([string][char]0x25CF + '  ' + $word + '  ' + $summaryText) -Kind $(if ($Word) { 'Muted' } elseif ($Success) { 'Success' } else { 'Failure' })
     }
 
@@ -772,11 +830,56 @@ try {
             if (-not $Quiet) { Write-Result -Title $Title -Lines @($T.BadPackage) -Success $false -Summary $T.BadPackage }
             return $false
         }
-        $settings.RemoteLogPath = $remote
+        Set-DevProjectValue -Settings $settings -Name 'RemoteLogPath' -Value $remote
         $settings.ExportPath = $export
-        $settings.ApLogPackage = $package
+        Set-DevProjectValue -Settings $settings -Name 'ApLogPackage' -Value $package
         try { Save-DevToolsSettings -Path $settingsPath -Settings $settings } catch { }
+        Sync-BleProjectPackages
         return $true
+    }
+
+    function Sync-BleProjectPackages {
+        # The analyzer's evchargo capture reads only this app's log; it is told the package set here.
+        if ('Codex.Ble.BleProject' -as [type]) {
+            [Codex.Ble.BleProject]::Evchargo.Package = Get-DevProjectValue -Settings $settings -Name 'ApLogPackage' -Project 'evchargo'
+            [Codex.Ble.BleProject]::Octopus.Package = Get-DevProjectValue -Settings $settings -Name 'ApLogPackage' -Project 'octopus'
+        }
+        # The network log window reads only the project's app too.
+        if ('Codex.NetLog.NetLogWindow' -as [type]) {
+            [Codex.NetLog.NetLogWindow]::SetPackages((Get-DevProjectValue -Settings $settings -Name 'ApLogPackage' -Project 'octopus'), (Get-DevProjectValue -Settings $settings -Name 'ApLogPackage' -Project 'evchargo'))
+        }
+    }
+
+    function Set-DevProject {
+        # Switches the project: the fields show its log folder and package. Picked in the analyzer, the tool window
+        # follows; picked here, open analyzer windows follow.
+        param([string]$Key, [switch]$FromAnalyzer)
+
+        if ($Key -notin $projectKeys) { return }
+        if ((Get-DevProjectKey -Settings $settings) -ne $Key) {
+            [void](Save-PathInputs -Title $T.PathGroup -Quiet)
+            $settings.BleProject = $Key
+            $remoteField.Box.Text = Get-DevProjectValue -Settings $settings -Name 'RemoteLogPath'
+            $packageField.Box.Text = Get-DevProjectValue -Settings $settings -Name 'ApLogPackage'
+            try { Save-DevToolsSettings -Path $settingsPath -Settings $settings } catch { }
+        }
+        $index = [Array]::IndexOf($projectKeys, $Key)
+        if ($projectBox.SelectedIndex -ne $index) {
+            $state.ProjectChanging = $true
+            try { $projectBox.SelectedIndex = $index } finally { $state.ProjectChanging = $false }
+        }
+        Set-Status -Text ($T.ProjectSwitched -f $projectBox.Items[$index])
+        if (-not $FromAnalyzer -and ('Codex.Ble.AnalyzerWindow' -as [type])) {
+            [Codex.Ble.AnalyzerWindow]::ApplyProject($Key)
+        }
+        # Open network log and combined log windows follow from wherever the pick came (the window that made it
+        # already has it).
+        if ('Codex.NetLog.NetLogWindow' -as [type]) {
+            [Codex.NetLog.NetLogWindow]::ApplyProject($Key)
+        }
+        if ('Codex.Combined.CombinedLogWindow' -as [type]) {
+            [Codex.Combined.CombinedLogWindow]::ApplyProject($Key)
+        }
     }
 
     function Invoke-ActivityCheck {
@@ -1041,11 +1144,12 @@ try {
         $previewForm.Font = $fonts.Body
         $previewForm.BackColor = $theme.Page
         $previewForm.ForeColor = $theme.Text
-        $previewForm.MinimumSize = New-Object System.Drawing.Size(420, 360)
+        $previewForm.MinimumSize = New-Object System.Drawing.Size(450, 360)
         $previewForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
         $previewForm.Icon = $form.Icon
 
         $copyButton = New-PrimaryButton -Text $T.CopyImage
+        $refreshButton = New-SmallButton -Text $T.RefreshScreen
         $openButton = New-SmallButton -Text $T.OpenImage
         $folderButton = New-SmallButton -Text $T.OpenFolder
         $info = New-Object System.Windows.Forms.Label
@@ -1071,10 +1175,11 @@ try {
         $previewStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
         $previewStatus.AutoEllipsis = $true
 
-        $previewForm.Controls.AddRange([System.Windows.Forms.Control[]]@($copyButton, $openButton, $folderButton, $info, $frame, $previewStatus))
+        $previewForm.Controls.AddRange([System.Windows.Forms.Control[]]@($copyButton, $refreshButton, $openButton, $folderButton, $info, $frame, $previewStatus))
         $preview = [pscustomobject]@{
             Form = $previewForm
             Copy = $copyButton
+            RefreshButton = $refreshButton
             Open = $openButton
             Folder = $folderButton
             Info = $info
@@ -1098,6 +1203,34 @@ try {
             else {
                 $preview.Status.ForeColor = $theme.Accent
                 $preview.Status.Text = $T.ScreenshotCopied
+            }
+        })
+        # A new screenshot of what the phone shows now, the same as the tool's screenshot button (saved to the
+        # desktop and copied), shown here in place of the old one.
+        $refreshButton.Add_Click({
+            $preview = $state.Preview
+            if ($null -eq $preview -or $state.Busy) { return }
+            # The picture object, not the path: two screenshots in the same second share a file name.
+            $before = $preview.Image
+            $preview.RefreshButton.Enabled = $false
+            $preview.Form.UseWaitCursor = $true
+            $preview.Status.ForeColor = $theme.Muted
+            $preview.Status.Text = $T.RefreshingScreen
+            $preview.Status.Refresh()
+            try {
+                Invoke-DevAction -Title $T.Screenshot -Body { Invoke-PhoneScreenshot }
+            }
+            finally {
+                $preview = $state.Preview
+                if ($null -ne $preview -and -not $preview.Form.IsDisposed) {
+                    $preview.RefreshButton.Enabled = $true
+                    $preview.Form.UseWaitCursor = $false
+                    if ([object]::ReferenceEquals($preview.Image, $before)) {
+                        # No new picture: say why here, not only in the tool window.
+                        $preview.Status.ForeColor = $theme.Error
+                        $preview.Status.Text = $T.RefreshFailed -f $state.LastSummary
+                    }
+                }
             }
         })
         $openButton.Add_Click({
@@ -1129,9 +1262,10 @@ try {
         $width = $preview.Form.ClientSize.Width
         $height = $preview.Form.ClientSize.Height
         $pad = 14
-        $preview.Copy.SetBounds($pad, 12, 118, 32)
-        $preview.Open.SetBounds($pad + 126, 12, 86, 32)
-        $preview.Folder.SetBounds($pad + 218, 12, 104, 32)
+        $preview.Copy.SetBounds($pad, 12, 104, 32)
+        $preview.RefreshButton.SetBounds($pad + 110, 12, 92, 32)
+        $preview.Open.SetBounds($pad + 208, 12, 86, 32)
+        $preview.Folder.SetBounds($pad + 300, 12, 104, 32)
         $preview.Frame.SetBounds($pad, 54, $width - 2 * $pad, [Math]::Max(60, $height - 54 - 38))
         # Bottom line: what just happened on the left, picture size and file size on the right.
         $infoWidth = 170
@@ -1192,6 +1326,69 @@ try {
         $preview.Form.Activate()
     }
 
+    function Wait-GradleEnd {
+        param([object[]]$Targets = @(), [double]$Seconds)
+
+        # The processes still there after at most this long. An ID taken over by a newer process does not count.
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $left = @($Targets | Where-Object { Test-GradleTarget -Target $_ })
+            if ($left.Count -eq 0 -or $watch.Elapsed.TotalSeconds -ge $Seconds) { return $left }
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 100
+        }
+    }
+
+    function Test-GradleTarget {
+        param($Target)
+
+        if ($null -eq (Get-Process -Id $Target.ProcessId -ErrorAction SilentlyContinue)) { return $false }
+        if ($null -eq $Target.Created) { return $true }
+        $now = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $Target.ProcessId) -Property ProcessId, CreationDate -ErrorAction SilentlyContinue
+        return ($null -ne $now -and $now.CreationDate -eq $Target.Created)
+    }
+
+    function Stop-GradleByItself {
+        param([object[]]$Daemons = @())
+
+        # "gradle --stop" of the daemon's own version: the daemon ends itself, whoever started it.
+        foreach ($group in @($Daemons | Where-Object { $_.GradleHome -and $_.Version } | Group-Object { $_.GradleHome + '|' + $_.Version })) {
+            $daemon = $group.Group[0]
+            $launcher = Find-GradleLauncher -GradleHome $daemon.GradleHome -Version $daemon.Version
+            if (-not $launcher) { continue }
+            Set-Status -Text ($T.GradleAsking -f $daemon.Version)
+            $javaBefore = $env:JAVA_HOME
+            try {
+                $java = Find-JavaHome
+                $env:JAVA_HOME = if ($java) { $java } else { $null }
+                $result = Invoke-Adb -FileName $launcher -Arguments @('-g', $daemon.GradleHome, '--stop') -TimeoutSeconds 40
+                if (-not $result.TimedOut -and $result.ExitCode -eq 0) { [void](Wait-GradleEnd -Targets $group.Group -Seconds 10) }
+            }
+            catch { }
+            finally { $env:JAVA_HOME = $javaBefore }
+        }
+    }
+
+    function Stop-GradleAsAdministrator {
+        param([object[]]$Targets = @())
+
+        # Windows asks for permission; false when it was not given.
+        Set-Status -Text $T.GradleAdmin
+        $arguments = @('/F') + @($Targets | ForEach-Object { '/PID'; [string]$_.ProcessId })
+        try {
+            $killer = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\taskkill.exe') -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -PassThru
+        }
+        catch { return $false }
+        try {
+            while (-not $killer.HasExited) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 50
+            }
+        }
+        finally { $killer.Dispose() }
+        return $true
+    }
+
     function Invoke-GradleStop {
         # All processes, for what the build processes started. A daemon started by an Android Studio that runs as
         # administrator shows no command line here; its log file in the Gradle user home names it.
@@ -1203,15 +1400,23 @@ try {
             return
         }
 
+        # Processes of an Android Studio that runs as administrator refuse to be ended from here (Refused).
+        $refused = @()
         foreach ($target in $targets) {
-            try { Stop-Process -Id $target.ProcessId -Force -ErrorAction Stop } catch { }
+            try { Stop-Process -Id $target.ProcessId -Force -ErrorAction Stop }
+            catch { if ($null -ne (Get-Process -Id $target.ProcessId -ErrorAction SilentlyContinue)) { $refused += $target } }
         }
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
-        do {
-            [System.Windows.Forms.Application]::DoEvents()
-            Start-Sleep -Milliseconds 100
-            $remaining = @($targets | Where-Object { $null -ne (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue) })
-        } while ($remaining.Count -gt 0 -and $watch.Elapsed.TotalSeconds -lt 4)
+        $refusedIds = @($refused | ForEach-Object { $_.ProcessId })
+        [void](Wait-GradleEnd -Targets @($targets | Where-Object { $refusedIds -notcontains $_.ProcessId }) -Seconds 4)
+        # Their daemons are asked by Gradle itself to end, which needs no administrator; whatever is left after that
+        # is ended with administrator rights, which Windows asks about.
+        if ($refused.Count -gt 0) { Stop-GradleByItself -Daemons @($refused | Where-Object { $_.Kind -eq 'Daemon' }) }
+        $remaining = @(Wait-GradleEnd -Targets $targets -Seconds 0)
+        $declined = $false
+        if ($remaining.Count -gt 0) {
+            $declined = -not (Stop-GradleAsAdministrator -Targets $remaining)
+            $remaining = @(Wait-GradleEnd -Targets $targets -Seconds $(if ($declined) { 0 } else { 4 }))
+        }
 
         $kindNames = @{ Daemon = $T.GradleDaemon; Wrapper = $T.GradleWrapper; Worker = $T.GradleWorker; Gradle = $T.GradleOther; Kotlin = $T.GradleKotlin; Child = $T.GradleChild }
         $remainingIds = @($remaining | ForEach-Object { $_.ProcessId })
@@ -1222,7 +1427,7 @@ try {
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Strong))
         }
         else {
-            $summary = ($T.GradleRemain -f $remaining.Count).TrimEnd(([char]0xFF1A), ':')
+            $summary = if ($declined) { $T.GradleDeclined -f $remaining.Count } else { ($T.GradleRemain -f $remaining.Count).TrimEnd(([char]0xFF1A), ':') }
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Error))
         }
         foreach ($target in $targets) {
@@ -1241,7 +1446,7 @@ try {
         if ($null -eq $device -or -not (Save-PathInputs -Title $T.ExportBle)) {
             return
         }
-        $remote = $settings.RemoteLogPath
+        $remote = Get-DevProjectValue -Settings $settings -Name 'RemoteLogPath'
         $lines = New-Object System.Collections.Generic.List[object]
         $lines.Add((New-ResultLine -Label $T.LabelPhone -Value (Get-DeviceLabel -Device $device)))
 
@@ -1818,7 +2023,7 @@ try {
             Set-ViewerStatus -Text $statusLabel.Text.TrimStart([char]0x25CF, ' ') -Failure
             return
         }
-        $package = $settings.ApLogPackage
+        $package = Get-DevProjectValue -Settings $settings -Name 'ApLogPackage'
         $device = $viewer.Device
         $lines = New-Object System.Collections.Generic.List[object]
         $lines.Add((New-ResultLine -Label $T.LabelPhone -Value (Get-DeviceLabel -Device $device)))
@@ -2021,7 +2226,72 @@ try {
         Initialize-BleAnalyzer
         # Also used by its protocol document window, which then sits on the same taskbar button.
         [Codex.Ble.AnalyzerWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.Ble, 'Codex.DevTools.Ble') }
-        Show-BleAnalyzer -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source
+        # One current project for both windows: a project picked in the analyzer switches this window too.
+        [Codex.Ble.AnalyzerWindow]::ProjectChanged = [Action[string]]{ param($key) Set-DevProject -Key $key -FromAnalyzer }
+        Sync-BleProjectPackages
+        Show-BleAnalyzer -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings)
+    }
+
+    function Open-NetLog {
+        # The network log of the selected phone's app (HttpLog lines of mvvmBase's LogInterceptor), one window per phone.
+        param(
+            # Log lines to parse at once (a step handed over from the combined log), and where they came from.
+            [string[]]$Lines = @(),
+            [string]$Source = ''
+        )
+
+        if (-not $state.AdbPath) {
+            $state.AdbPath = Find-AdbPath
+        }
+        $index = $phoneBox.SelectedIndex
+        $serial = ''
+        $deviceName = ''
+        if ($index -ge 0 -and $index -lt $state.Devices.Count) {
+            $device = $state.Devices[$index]
+            if ($device.State -eq 'device') {
+                $serial = $device.Serial
+                $deviceName = Get-DeviceLabel -Device $device
+            }
+        }
+
+        . (Join-Path $PSScriptRoot 'net-log.ps1')
+        Initialize-NetLog
+        [Codex.NetLog.NetLogWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.Net, 'Codex.DevTools.Net') }
+        # A project picked there switches this window and the BLE analyzer too.
+        [Codex.NetLog.NetLogWindow]::ProjectChanged = [Action[string]]{ param($key) Set-DevProject -Key $key }
+        Sync-BleProjectPackages
+        Show-NetLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings)
+    }
+
+    function Open-CombinedLog {
+        # The selected phone's app: its Bluetooth log and its network log in one flow, one window per phone.
+        if (-not $state.AdbPath) {
+            $state.AdbPath = Find-AdbPath
+        }
+        $index = $phoneBox.SelectedIndex
+        $serial = ''
+        $deviceName = ''
+        if ($index -ge 0 -and $index -lt $state.Devices.Count) {
+            $device = $state.Devices[$index]
+            if ($device.State -eq 'device') {
+                $serial = $device.Serial
+                $deviceName = Get-DeviceLabel -Device $device
+            }
+        }
+
+        . (Join-Path $PSScriptRoot 'combined-log.ps1')
+        Initialize-CombinedLog
+        [Codex.Combined.CombinedLogWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.Combined, 'Codex.DevTools.Combined') }
+        # A project picked there switches this window and the other log tools too.
+        [Codex.Combined.CombinedLogWindow]::ProjectChanged = [Action[string]]{ param($key) Set-DevProject -Key $key }
+        # A step looked at in its own tool: the BLE analyzer (fields, bytes, protocol text) or the network log.
+        [Codex.Combined.CombinedLogWindow]::OpenInTool = [Action[string, [string[]], string]]{
+            param($kind, $lines, $source)
+            if ($kind -eq 'ble') { Open-BleAnalyzer -Lines $lines -Source $source }
+            else { Open-NetLog -Lines $lines -Source $source }
+        }
+        Sync-BleProjectPackages
+        Show-CombinedLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Project (Get-DevProjectKey -Settings $settings)
     }
 
     function Open-LogViewer {
@@ -2059,10 +2329,10 @@ try {
         $viewer.Form.Activate()
         $openedLines = @(
             (New-ResultLine -Label $T.LabelPhone -Value $label),
-            (New-ResultLine -Label $T.LabelFrom -Value $settings.RemoteLogPath -Style Code)
+            (New-ResultLine -Label $T.LabelFrom -Value (Get-DevProjectValue -Settings $settings -Name 'RemoteLogPath') -Style Code)
         )
         Write-Result -Title $T.ShowBle -Lines $openedLines -Success $true -Summary ($T.ViewerOpened -f $label)
-        Set-ViewerDirectory -Path $settings.RemoteLogPath -OpenNewestDepth 3
+        Set-ViewerDirectory -Path (Get-DevProjectValue -Settings $settings -Name 'RemoteLogPath') -OpenNewestDepth 3
     }
 
     # ---------------- APK install ----------------
@@ -2735,7 +3005,12 @@ try {
         Write-Result -Title $T.TaskStacks -Lines $lines -Success $true -Summary $message
     }
 
-    # ---------------- Installer account ----------------
+    # ---------------- Installer and evchargo accounts ----------------
+
+    # In the order of the app box. The device id is the one of the script this came from (delete-account.js), so a
+    # server that already trusts that "device" does not ask for an email code again.
+    $accountApps = @('installer', 'evchargo')
+    $evchargoDeviceId = 'evchargo-delete-account-tool'
 
     function New-DangerButton {
         param([string]$Text)
@@ -2763,12 +3038,59 @@ try {
         return $label
     }
 
-    function Invoke-InstallerRequest {
+    function Show-TextPrompt {
+        param([string]$Title, [string]$Text, $Owner)
+
+        # A small question with one input box over the owner window. Returns what was typed, or $null when cancelled.
+        $dialog = New-Object System.Windows.Forms.Form
+        try {
+            $dialog.Text = $Title
+            $dialog.Font = $fonts.Body
+            $dialog.BackColor = $theme.Page
+            $dialog.ForeColor = $theme.Text
+            $dialog.Icon = $form.Icon
+            $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+            $dialog.MinimizeBox = $false
+            $dialog.MaximizeBox = $false
+            $dialog.ShowInTaskbar = $false
+            $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+            $label = New-Object System.Windows.Forms.Label
+            $label.Text = $Text
+            $label.UseMnemonic = $false
+            $wrap = [System.Windows.Forms.TextFormatFlags]::WordBreak -bor [System.Windows.Forms.TextFormatFlags]::TextBoxControl
+            $textHeight = [System.Windows.Forms.TextRenderer]::MeasureText($Text, $fonts.Body, (New-Object System.Drawing.Size(384, 2000)), $wrap).Height + 8
+            $label.SetBounds(18, 16, 384, $textHeight)
+            $field = New-InputField
+            $field.Frame.SetBounds(18, 24 + $textHeight, 384, 32)
+            $okButton = New-PrimaryButton -Text $T.AccountOk
+            $okButton.SetBounds(202, 72 + $textHeight, 96, 32)
+            $okButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
+            $cancelButton = New-SmallButton -Text $T.AccountCancel
+            $cancelButton.SetBounds(306, 72 + $textHeight, 96, 32)
+            $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+            $dialog.ClientSize = New-Object System.Drawing.Size(420, (120 + $textHeight))
+            $dialog.Controls.AddRange([System.Windows.Forms.Control[]]@($label, $field.Frame, $okButton, $cancelButton))
+            $dialog.AcceptButton = $okButton
+            $dialog.CancelButton = $cancelButton
+            $dialog.ActiveControl = $field.Box
+            if ($dialog.ShowDialog($Owner) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+            return $field.Box.Text.Trim()
+        }
+        finally {
+            $dialog.Dispose()
+        }
+    }
+
+    function Invoke-AccountRequest {
         param(
+            # 'installer' or 'evchargo': whose headers the request carries.
+            [string]$App,
             [string]$Method,
             [string]$Url,
             # Form fields, sent as application/x-www-form-urlencoded.
             $Form = $null,
+            # Or a JSON body.
+            [string]$Json = '',
             [string]$Token = '',
             [int]$TimeoutSeconds = 30
         )
@@ -2780,7 +3102,7 @@ try {
         $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
         $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::new($Method), $Url)
         try {
-            $headers = Get-InstallerApiHeaders
+            $headers = Get-AccountApiHeaders -App $App
             foreach ($name in $headers.Keys) {
                 [void]$request.Headers.TryAddWithoutValidation($name, [string]$headers[$name])
             }
@@ -2791,6 +3113,9 @@ try {
                 $pairs = New-Object 'System.Collections.Generic.Dictionary[string,string]'
                 foreach ($name in $Form.Keys) { $pairs[$name] = [string]$Form[$name] }
                 $request.Content = [System.Net.Http.FormUrlEncodedContent]::new($pairs)
+            }
+            elseif ($Json) {
+                $request.Content = [System.Net.Http.StringContent]::new($Json, [Text.Encoding]::UTF8, 'application/json')
             }
             $send = $client.SendAsync($request)
             while (-not $send.IsCompleted) {
@@ -2824,26 +3149,71 @@ try {
         }
     }
 
+    function Send-AccountRequest {
+        param([string]$App, [string]$Method, [string]$Url, $Form = $null, [string]$Json = '', [string]$Token = '')
+
+        # The server's reply, read; Error says why there was none.
+        try {
+            $response = Invoke-AccountRequest -App $App -Method $Method -Url $Url -Form $Form -Json $Json -Token $Token
+        }
+        catch {
+            $response = [pscustomobject]@{ Status = 0; Text = ''; Error = $_.Exception.Message }
+        }
+        $reply = ConvertFrom-InstallerResponse -Text $response.Text -StatusCode $response.Status
+        $reply | Add-Member -NotePropertyName Error -NotePropertyValue ([string]$response.Error)
+        return $reply
+    }
+
+    function Get-AccountReason {
+        param($Reply)
+
+        # Why a request did not work, in a few words.
+        if ($Reply.Error) { return $T.AccountRequestFailed -f $Reply.Error }
+        if ($Reply.Message) { return $Reply.Message }
+        return $T.AccountNoMessage
+    }
+
+    function Get-AccountAppName {
+        param([string]$App)
+
+        if ($App -eq 'evchargo') { return [string]$T.AccountAppEvchargo }
+        return [string]$T.AccountAppInstaller
+    }
+
+    function Get-AccountSettingName {
+        param([string]$App, [string]$Name)
+
+        if ($App -eq 'evchargo') { return 'Evchargo' + $Name }
+        return 'Installer' + $Name
+    }
+
     function New-AccountWindow {
         $accountForm = New-Object System.Windows.Forms.Form
         $accountForm.Text = $T.AccountTitle
         $accountForm.Font = $fonts.Body
         $accountForm.BackColor = $theme.Page
         $accountForm.ForeColor = $theme.Text
-        $accountForm.ClientSize = New-Object System.Drawing.Size(580, 660)
-        $accountForm.MinimumSize = New-Object System.Drawing.Size(500, 580)
+        $accountForm.ClientSize = New-Object System.Drawing.Size(580, 684)
+        $accountForm.MinimumSize = New-Object System.Drawing.Size(500, 604)
         $accountForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
         $accountForm.Icon = $form.Icon
 
+        # Which app's account: each app has its own servers, encryption, remembered account and phone log.
+        $appLabel = New-FieldLabel -Text $T.AccountApp
+        $appBox = New-Object System.Windows.Forms.ComboBox
+        $appBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+        $appBox.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+        $appBox.BackColor = $theme.Card
+        $appBox.Font = $fonts.Body
+        [void]$appBox.Items.AddRange([object[]]@($T.AccountAppInstaller, $T.AccountAppEvchargo))
+        $appBox.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($accountApps, [string]$settings.AccountApp))
         $envLabel = New-FieldLabel -Text $T.AccountEnv
         $envBox = New-Object System.Windows.Forms.ComboBox
         $envBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
         $envBox.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
         $envBox.BackColor = $theme.Card
         $envBox.Font = $fonts.Body
-        foreach ($name in (Get-InstallerApiHosts).Keys) { [void]$envBox.Items.Add($name) }
-        $envBox.SelectedItem = $settings.InstallerEnv
-        if ($envBox.SelectedIndex -lt 0) { $envBox.SelectedIndex = 0 }
+
         $hostLabel = New-Object System.Windows.Forms.Label
         $hostLabel.Font = $fonts.ResultCode
         $hostLabel.ForeColor = $theme.Muted
@@ -2853,11 +3223,11 @@ try {
         $loginCaption = New-Caption -Text $T.AccountLoginGroup
         $emailLabel = New-FieldLabel -Text $T.AccountEmail
         $emailField = New-InputField
-        $emailField.Box.Text = $settings.InstallerEmail
+
         $passwordLabel = New-FieldLabel -Text $T.AccountPassword
         $passwordField = New-InputField
         $passwordField.Box.UseSystemPasswordChar = $true
-        $passwordField.Box.Text = Unprotect-DevToolsSecret -Text $settings.InstallerPassword
+
         $loginButton = New-PrimaryButton -Text $T.AccountLogin
         $remember = New-Object System.Windows.Forms.Label
         $remember.Text = $T.AccountRemember
@@ -2878,28 +3248,48 @@ try {
 
         $deleteButton = New-DangerButton -Text $T.AccountDelete
         $deleteButton.Font = $fonts.TileTitle
+        # Only for evchargo: an account that still has chargers or LBCs bound cannot be deregistered.
+        $unbindButton = New-SmallButton -Text $T.AccountUnbind
+        $unbindButton.Font = $fonts.TileTitle
+        $unbindTip = [string]$T.AccountUnbindTip
+        $tips.SetToolTip($unbindButton, $unbindTip)
         $result = New-FramedRichText
 
         $accountForm.Controls.AddRange([System.Windows.Forms.Control[]]@(
-            $envLabel, $envBox, $hostLabel,
+            $unbindButton, $appLabel, $appBox, $envLabel, $envBox, $hostLabel,
             $loginCaption, $emailLabel, $emailField.Frame, $passwordLabel, $passwordField.Frame, $loginButton, $remember,
             $tokenCaption, $tokenLabel, $tokenField.Frame, $readButton, $whoLabel,
             $deleteButton, $result.Frame
         ))
         $window = [pscustomobject]@{
-            Form = $accountForm; EnvLabel = $envLabel; Env = $envBox; HostLabel = $hostLabel
+            Form = $accountForm; AppLabel = $appLabel; AppBox = $appBox; EnvLabel = $envLabel; Env = $envBox; HostLabel = $hostLabel
+            # The chosen app ('installer' or 'evchargo'); Changing while the fields are being filled for it.
+            App = $accountApps[$appBox.SelectedIndex]; Changing = $false
             LoginCaption = $loginCaption; EmailLabel = $emailLabel; Email = $emailField; PasswordLabel = $passwordLabel; Password = $passwordField; Login = $loginButton; Remember = $remember
             TokenCaption = $tokenCaption; TokenLabel = $tokenLabel; Token = $tokenField; Read = $readButton; Who = $whoLabel
-            Delete = $deleteButton; Result = $result.Box; Tips = $tips
-            # The account the token in the box belongs to (Token and Text), when it came from signing in or the phone.
+            Delete = $deleteButton; Unbind = $unbindButton; Result = $result.Box; Tips = $tips
+            # The account the token in the box belongs to (Token, Text and Email), when it came from signing in or the phone.
             Known = $null
             Busy = $false
         }
 
-        $envBox.Add_SelectedIndexChanged({
+        $appBox.Add_SelectedIndexChanged({
             if ($null -eq $state.Account) { return }
-            $settings.InstallerEnv = [string]$state.Account.Env.SelectedItem
+            $state.Account.App = $accountApps[$state.Account.AppBox.SelectedIndex]
+            $settings.AccountApp = $state.Account.App
             try { Save-DevToolsSettings -Path $settingsPath -Settings $settings } catch { }
+            Reset-AccountFields -Window $state.Account
+            Update-AccountLayout
+            Update-AccountWindow
+        })
+        $envBox.Add_SelectedIndexChanged({
+            if ($null -eq $state.Account -or $state.Account.Changing) { return }
+            # The live server has to be chosen again each time; only the test servers are remembered.
+            $chosen = [string]$state.Account.Env.SelectedItem
+            if ($chosen -ne 'release') {
+                $settings.(Get-AccountSettingName -App $state.Account.App -Name 'Env') = $chosen
+                try { Save-DevToolsSettings -Path $settingsPath -Settings $settings } catch { }
+            }
             Update-AccountWindow
         })
         $loginButton.Add_Click({ Invoke-AccountLogin })
@@ -2914,13 +3304,36 @@ try {
         $passwordField.Box.Add_KeyDown($enterSignsIn)
         $readButton.Add_Click({ Read-AccountToken })
         $deleteButton.Add_Click({ Invoke-AccountDelete })
+        $unbindButton.Add_Click({ Invoke-AccountUnbind })
         $tokenField.Box.Add_TextChanged({ Update-AccountWindow })
         $accountForm.Add_Resize({ Update-AccountLayout })
         $accountForm.Add_FormClosed({
             if ($null -ne $state.Account) { $state.Account.Tips.Dispose() }
             $state.Account = $null
         })
+        Reset-AccountFields -Window $window
         return $window
+    }
+
+    function Reset-AccountFields {
+        param($Window)
+
+        # The chosen app's servers and remembered account; a token or result of the other app does not stay.
+        $Window.Changing = $true
+        try {
+            $Window.Env.Items.Clear()
+            foreach ($name in (Get-AccountApiHosts -App $Window.App).Keys) { [void]$Window.Env.Items.Add($name) }
+            $Window.Env.SelectedItem = [string]$settings.(Get-AccountSettingName -App $Window.App -Name 'Env')
+            if ($Window.Env.SelectedIndex -lt 0) { $Window.Env.SelectedIndex = 0 }
+            $Window.Email.Box.Text = [string]$settings.(Get-AccountSettingName -App $Window.App -Name 'Email')
+            $Window.Password.Box.Text = Unprotect-DevToolsSecret -Text ([string]$settings.(Get-AccountSettingName -App $Window.App -Name 'Password'))
+            $Window.Known = $null
+            $Window.Token.Box.Text = ''
+            $Window.Result.Clear()
+        }
+        finally {
+            $Window.Changing = $false
+        }
     }
 
     function Update-AccountLayout {
@@ -2936,33 +3349,41 @@ try {
         $fieldWidth = $inner - $labelWidth
         $shortWidth = $fieldWidth - $buttonWidth - 10
 
-        $window.EnvLabel.SetBounds($pad, 14, $labelWidth, 30)
-        $window.Env.SetBounds($fieldLeft, 17, 110, 26)
-        $window.HostLabel.SetBounds($fieldLeft + 122, 14, $fieldWidth - 122, 30)
+        $window.AppLabel.SetBounds($pad, 14, $labelWidth, 30)
+        $window.AppBox.SetBounds($fieldLeft, 17, 130, 26)
+        $window.EnvLabel.SetBounds($fieldLeft + 154, 14, 44, 30)
+        $window.Env.SetBounds($fieldLeft + 198, 17, 110, 26)
+        $window.HostLabel.SetBounds($fieldLeft, 46, $fieldWidth, 24)
 
-        $window.LoginCaption.SetBounds($pad, 60, $inner, 20)
-        $window.EmailLabel.SetBounds($pad, 86, $labelWidth, 32)
-        $window.Email.Frame.SetBounds($fieldLeft, 86, $fieldWidth, 32)
-        $window.PasswordLabel.SetBounds($pad, 126, $labelWidth, 32)
-        $window.Password.Frame.SetBounds($fieldLeft, 126, $shortWidth, 32)
-        $window.Login.SetBounds($width - $pad - $buttonWidth, 126, $buttonWidth, 32)
-        $window.Remember.SetBounds($fieldLeft, 162, $fieldWidth, 20)
+        $window.LoginCaption.SetBounds($pad, 84, $inner, 20)
+        $window.EmailLabel.SetBounds($pad, 110, $labelWidth, 32)
+        $window.Email.Frame.SetBounds($fieldLeft, 110, $fieldWidth, 32)
+        $window.PasswordLabel.SetBounds($pad, 150, $labelWidth, 32)
+        $window.Password.Frame.SetBounds($fieldLeft, 150, $shortWidth, 32)
+        $window.Login.SetBounds($width - $pad - $buttonWidth, 150, $buttonWidth, 32)
+        $window.Remember.SetBounds($fieldLeft, 186, $fieldWidth, 20)
 
-        $window.TokenCaption.SetBounds($pad, 196, $inner, 20)
-        $window.TokenLabel.SetBounds($pad, 222, $labelWidth, 32)
-        $window.Token.Frame.SetBounds($fieldLeft, 222, $shortWidth, 32)
-        $window.Read.SetBounds($width - $pad - $buttonWidth, 222, $buttonWidth, 32)
-        $window.Who.SetBounds($fieldLeft, 258, $fieldWidth, 24)
+        $window.TokenCaption.SetBounds($pad, 220, $inner, 20)
+        $window.TokenLabel.SetBounds($pad, 246, $labelWidth, 32)
+        $window.Token.Frame.SetBounds($fieldLeft, 246, $shortWidth, 32)
+        $window.Read.SetBounds($width - $pad - $buttonWidth, 246, $buttonWidth, 32)
+        $window.Who.SetBounds($fieldLeft, 282, $fieldWidth, 24)
 
-        $window.Delete.SetBounds($pad, 294, $inner, 44)
-        $window.Result.Parent.Parent.SetBounds($pad, 354, $inner, [Math]::Max(80, $height - 354 - $pad))
+        $window.Unbind.Visible = $window.App -eq 'evchargo'
+        $unbindWidth = if ($window.App -eq 'evchargo') { 150 } else { 0 }
+        $window.Unbind.SetBounds($pad, 318, 140, 44)
+        $window.Delete.SetBounds($pad + $unbindWidth, 318, $inner - $unbindWidth, 44)
+        $window.Result.Parent.Parent.SetBounds($pad, 378, $inner, [Math]::Max(80, $height - 378 - $pad))
     }
-
     function Update-AccountWindow {
         # The server address, whose account the token belongs to, and which buttons can be used now.
         $window = $state.Account
-        if ($null -eq $window) { return }
-        $window.HostLabel.Text = (Get-InstallerApiHosts)[[string]$window.Env.SelectedItem]
+        if ($null -eq $window -or $window.Changing) { return }
+        $envName = [string]$window.Env.SelectedItem
+        $server = [string](Get-AccountApiHosts -App $window.App)[$envName]
+        $live = $envName -eq 'release'
+        $window.HostLabel.ForeColor = if ($live) { $theme.Error } else { $theme.Muted }
+        $window.HostLabel.Text = if ($live) { $T.AccountLive -f $server } else { $server }
         $token = $window.Token.Box.Text.Trim()
         if (-not $token) {
             $window.Who.ForeColor = $theme.Muted
@@ -2976,18 +3397,20 @@ try {
             $window.Who.ForeColor = $theme.Muted
             $window.Who.Text = $T.AccountManual
         }
+        $window.AppBox.Enabled = -not $window.Busy
         $window.Env.Enabled = -not $window.Busy
         $window.Login.Enabled = -not $window.Busy
         $window.Read.Enabled = -not $window.Busy
         $window.Delete.Enabled = -not $window.Busy -and [bool]$token
+        $window.Unbind.Enabled = -not $window.Busy -and [bool]$token
     }
 
     function Write-AccountResult {
-        param([object[]]$Lines, [bool]$Success, [string]$Summary, [string]$Word = '')
+        param([object[]]$Lines, [bool]$Success, [string]$Summary, [string]$Word = '', [string]$Title = $T.AccountTitle)
 
-        Write-Result -Title $T.AccountTitle -Lines $Lines -Success $Success -Summary $Summary -Word $Word
+        Write-Result -Title $Title -Lines $Lines -Success $Success -Summary $Summary -Word $Word
         if ($null -ne $state.Account) {
-            Write-Result -Title $T.AccountTitle -Lines $Lines -Success $Success -Summary $Summary -Word $Word -Box $state.Account.Result -NoStatus
+            Write-Result -Title $Title -Lines $Lines -Success $Success -Summary $Summary -Word $Word -Box $state.Account.Result -NoStatus
         }
     }
 
@@ -3016,14 +3439,55 @@ try {
         Update-AccountWindow
     }
 
+    function Confirm-EvchargoSignIn {
+        param($Window, [string]$Server, [string]$Email, [string]$Code)
+
+        # evchargo asks for a code sent by email after a long absence (80113) or on a device it does not know (80114),
+        # as the app's own sign-in does. Returns the reply that carries the token, or why there is none (Failure).
+        $failed = { param([string]$Text) [pscustomobject]@{ Ok = $false; Token = ''; Failure = $Text } }
+        $eventType = if ($Code -eq '80113') { 'LONG_TERM_INACTIVITY' } else { 'UNRECOGNIZED_DEVICE' }
+        $reason = if ($Code -eq '80113') { $T.AccountCodeInactive } else { $T.AccountCodeDevice }
+        $sent = Send-AccountRequest -App 'evchargo' -Method 'POST' -Url ($Server + 'app/v1/user/sendVerifyCode') -Form ([ordered]@{
+            account = ConvertTo-EvchargoCipherText -Text $Email
+            eventType = $eventType
+            countryCode = ''
+            encrypt = 'true'
+        })
+        if ($null -eq $state.Account) { return & $failed '' }
+        if (-not $sent.Ok) { return & $failed ($T.AccountCodeSendFailed -f (Get-AccountReason -Reply $sent)) }
+
+        $question = $T.AccountCodePrompt -f $reason, $Email
+        for ($left = 2; $left -ge 0; $left--) {
+            $typed = Show-TextPrompt -Title $T.AccountCodeTitle -Text $question -Owner $Window.Form
+            if (-not $typed) { return & $failed $T.AccountCodeCancelled }
+            $reply = Send-AccountRequest -App 'evchargo' -Method 'POST' -Url ($Server + 'app/v1/user/login/security/verify') -Json ([ordered]@{
+                eventType = $eventType
+                email = ConvertTo-EvchargoCipherText -Text $Email
+                verifyCode = $typed
+                trustDevice = $true
+                deviceId = $evchargoDeviceId
+                deviceModel = 'Dev tools'
+            } | ConvertTo-Json -Compress)
+            if ($null -eq $state.Account) { return & $failed '' }
+            if ($reply.Ok -and $reply.Token) {
+                $reply | Add-Member -NotePropertyName Failure -NotePropertyValue ''
+                return $reply
+            }
+            $question = $T.AccountCodeWrong -f (Get-AccountReason -Reply $reply), $left
+        }
+        return & $failed ($T.AccountCodeFailed -f (Get-AccountReason -Reply $reply))
+    }
+
     function Invoke-AccountLogin {
         $window = $state.Account
         if ($null -eq $window -or $window.Busy) { return }
+        $app = $window.App
         $email = $window.Email.Box.Text.Trim()
         $password = $window.Password.Box.Text
         $envName = [string]$window.Env.SelectedItem
-        $server = (Get-InstallerApiHosts)[$envName]
+        $server = (Get-AccountApiHosts -App $app)[$envName]
         $lines = New-Object System.Collections.Generic.List[object]
+        $lines.Add((New-ResultLine -Label $T.AccountLabelApp -Value (Get-AccountAppName -App $app)))
         $lines.Add((New-ResultLine -Label $T.AccountLabelEnv -Value ($envName + '  ' + $server) -Style Code))
         if (-not $email -or -not $password) {
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.AccountNeedLogin -Style Error))
@@ -3033,36 +3497,48 @@ try {
         $lines.Add((New-ResultLine -Label $T.AccountLabelAccount -Value $email -Style Code))
 
         Set-AccountBusy -Busy $true -Button $window.Login -Text $T.AccountLoggingIn
-        $response = $null
+        $answer = $null
+        $failure = ''
         try {
             # The email and password are encrypted with the server's public key, as the app does.
             $body = [ordered]@{
-                email = ConvertTo-InstallerCipherText -Text $email
-                password = ConvertTo-InstallerCipherText -Text $password
+                email = ConvertTo-AccountCipherText -App $app -Text $email
+                password = ConvertTo-AccountCipherText -App $app -Text $password
             }
-            $response = Invoke-InstallerRequest -Method 'POST' -Url ($server + 'app/installer/user/login') -Form $body
+            $path = 'app/installer/user/login'
+            if ($app -eq 'evchargo') {
+                $path = 'app/v1/user/login'
+                $body.loginType = 'EMAIL'
+                $body.deviceId = $evchargoDeviceId
+                $body.clientType = 'ANDROID'
+                $body.encrypt = 'true'
+            }
+            $answer = Send-AccountRequest -App $app -Method 'POST' -Url ($server + $path) -Form $body
+            if ($app -eq 'evchargo' -and $null -ne $state.Account -and $answer.Code -in @('80113', '80114')) {
+                $answer = Confirm-EvchargoSignIn -Window $window -Server $server -Email $email -Code $answer.Code
+                $failure = $answer.Failure
+            }
         }
         catch {
-            $response = [pscustomobject]@{ Status = 0; Text = ''; Error = $_.Exception.Message }
+            $failure = $T.AccountRequestFailed -f $_.Exception.Message
         }
         finally {
             Set-AccountBusy -Busy $false -Button $window.Login -Text $T.AccountLogin
         }
         if ($null -eq $state.Account) { return }
 
-        if ($response.Error) {
-            $summary = $T.AccountRequestFailed -f $response.Error
-            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Error))
-            Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $summary
+        if (-not $failure -and $answer.Error) { $failure = Get-AccountReason -Reply $answer }
+        if ($failure) {
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $failure -Style Error))
+            Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $failure
             return
         }
-        $answer = ConvertFrom-InstallerResponse -Text $response.Text -StatusCode $response.Status
         if ($answer.Ok -and $answer.Token) {
-            $window.Known = [pscustomobject]@{ Token = $answer.Token; Text = ($T.AccountFromLogin -f $envName, $answer.UserId, $email) }
+            $window.Known = [pscustomobject]@{ Token = $answer.Token; Text = ($T.AccountFromLogin -f $envName, $answer.UserId, $email); Email = $email }
             $window.Token.Box.Text = $answer.Token
             # Remembered for next time; the password only in encrypted form.
-            $settings.InstallerEmail = $email
-            $settings.InstallerPassword = Protect-DevToolsSecret -Text $password
+            $settings.(Get-AccountSettingName -App $app -Name 'Email') = $email
+            $settings.(Get-AccountSettingName -App $app -Name 'Password') = Protect-DevToolsSecret -Text $password
             try { Save-DevToolsSettings -Path $settingsPath -Settings $settings } catch { }
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.AccountLoginOk -Style Strong))
             $lines.Add((New-ResultLine -Label 'userId' -Value $answer.UserId -Style Code))
@@ -3070,15 +3546,13 @@ try {
             Write-AccountResult -Lines $lines.ToArray() -Success $true -Summary $T.AccountLoginOk
         }
         else {
-            $reason = if ($answer.Message) { $answer.Message } else { $T.AccountNoMessage }
-            $summary = $T.AccountLoginFailed -f $reason
+            $summary = $T.AccountLoginFailed -f (Get-AccountReason -Reply $answer)
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Error))
             Add-AccountServerLines -Lines $lines -Answer $answer
             Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $summary
         }
         Update-AccountWindow
     }
-
     function Read-AccountToken {
         $window = $state.Account
         if ($null -eq $window -or $window.Busy) { return }
@@ -3088,6 +3562,7 @@ try {
             return
         }
         $lines = New-Object System.Collections.Generic.List[object]
+        $lines.Add((New-ResultLine -Label $T.AccountLabelApp -Value (Get-AccountAppName -App $window.App)))
         $lines.Add((New-ResultLine -Label $T.LabelPhone -Value (Get-DeviceLabel -Device $device)))
 
         Set-AccountBusy -Busy $true -Button $window.Read -Text $T.AccountReading
@@ -3106,30 +3581,196 @@ try {
             Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $message
             return
         }
-        $found = ConvertFrom-InstallerLogcat -Text $log.Output
+        $found = ConvertFrom-InstallerLogcat -Text $log.Output -App $window.App
         if ($null -eq $found) {
-            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.AccountNoLog -Style Error))
-            Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $T.AccountNoLog
+            $message = $T.AccountNoLog -f (Get-AccountAppName -App $window.App)
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $message -Style Error))
+            Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $message
             return
         }
         $userId = if ($found.UserId) { $found.UserId } else { $T.AccountUnknown }
         $email = if ($found.Email) { $found.Email } else { $T.AccountUnknown }
-        $window.Known = [pscustomobject]@{ Token = $found.Token; Text = ($T.AccountFromPhone -f $userId, $email) }
+        $window.Known = [pscustomobject]@{ Token = $found.Token; Text = ($T.AccountFromPhone -f $userId, $email); Email = $found.Email }
         $window.Token.Box.Text = $found.Token
         $message = $T.AccountRead -f $userId, $email
         $lines.Add((New-ResultLine -Label $T.LabelResult -Value $message -Style Strong))
         $lines.Add((New-ResultLine -Label $T.AccountLabelToken -Value (Format-TokenPreview -Token $found.Token) -Style Code))
+        # A token only works on the server that gave it; the app's log says which one that was.
+        if ($found.Env) {
+            $window.Env.SelectedItem = $found.Env
+            $lines.Add((New-ResultLine -Label $T.AccountLabelEnv -Value ($T.AccountReadEnv -f $found.Env)))
+        }
+        elseif ($found.Url) {
+            $lines.Add((New-ResultLine -Label $T.AccountLabelEnv -Value ($T.AccountReadOther -f ([Uri]$found.Url).Authority) -Style Error))
+        }
         Write-AccountResult -Lines $lines.ToArray() -Success $true -Summary $message
         Update-AccountWindow
+    }
+
+    function Confirm-AccountDelete {
+        param($Window, [string]$EnvName, [string]$Who, [string]$Token)
+
+        # Evchargo accounts on the test servers are deregistered at once, without a question. On the live server, whose
+        # accounts are real customers', the account's email (or DELETE when it is not known) has to be typed; an
+        # installer account is asked about with yes or no.
+        # Returns 'yes', 'no' or 'wrong' (something else was typed).
+        $name = Get-AccountAppName -App $Window.App
+        if ($Window.App -eq 'evchargo' -and $EnvName -ne 'release') { return 'yes' }
+        if ($Window.App -ne 'evchargo') {
+            $answer = [System.Windows.Forms.MessageBox]::Show($Window.Form, ($T.AccountConfirm -f $EnvName, $Who, (' ' + $name + ' ')), $T.AccountConfirmTitle, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning, [System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+            if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) { return 'yes' }
+            return 'no'
+        }
+        $expected = Get-AccountConfirmWord -Window $Window -Token $Token
+        $typed = Show-TextPrompt -Title $T.AccountConfirmTitle -Text ($T.AccountConfirmType -f $EnvName, $Who, (' ' + $name + ' '), $expected) -Owner $Window.Form
+        if ($null -eq $typed) { return 'no' }
+        if ($typed -eq $expected) { return 'yes' }
+        return 'wrong'
+    }
+
+    function Get-AccountConfirmWord {
+        param($Window, [string]$Token)
+
+        # What has to be typed on the live server: the account's email, or DELETE when it is not known.
+        if ($null -ne $Window.Known -and $Window.Known.Token -eq $Token -and $Window.Known.Email) { return $Window.Known.Email }
+        return 'DELETE'
+    }
+
+    function Remove-AccountChargers {
+        param([string]$Server, [string]$Token, $Lines)
+
+        # Unbinds every charger of an evchargo account, as the app's unbind page does, with a line for each. Returns
+        # how many were unbound (Done) and not (Left), and why the list could not be read (Failure).
+        $outcome = [pscustomobject]@{ Done = 0; Left = 0; Failure = '' }
+        $send = { param([string]$Method, [string]$Path) Send-AccountRequest -App 'evchargo' -Method $Method -Url ($Server + 'app/v1/home/' + $Path) -Token $Token }
+        $list = & $send 'GET' 'cp/list'
+        if (-not $list.Ok) {
+            $outcome.Failure = $T.AccountListFailed -f (Get-AccountReason -Reply $list)
+            return $outcome
+        }
+        foreach ($charger in @(ConvertFrom-EvchargoChargerList -Data $list.Data)) {
+            if ($null -eq $state.Account) { return $outcome }
+            $id = [Uri]::EscapeDataString($charger.Id)
+            $reason = ''
+            $details = New-Object System.Collections.Generic.List[object]
+            foreach ($connector in $charger.Connectors) {
+                $detail = & $send 'GET' ('cp/' + $id + '/detail?connectorNum=' + $connector)
+                if (-not $detail.Ok) { $reason = Get-AccountReason -Reply $detail; break }
+                $details.Add($detail.Data)
+            }
+            if (-not $reason) {
+                $rule = Get-EvchargoUnbindRule -Details $details.ToArray()
+                if ($rule -eq 'charging') { $reason = $T.AccountChargerCharging }
+                elseif ($rule -eq 'firmware') {
+                    $firmware = & $send 'GET' ('cp/' + $id + '/checkFirmwareFunction')
+                    if (-not $firmware.Ok) { $reason = Get-AccountReason -Reply $firmware }
+                    elseif ((Get-JsonValue -Object $firmware.Data -Name 'enableRemoteUnbindWifi') -ne $true) { $reason = $T.AccountChargerBluetooth }
+                }
+            }
+            if (-not $reason) {
+                $removed = & $send 'DELETE' ('cp/bind/' + $id + '?configThirdPlatform=false&restoreFactorySettings=false')
+                if (-not $removed.Ok) { $reason = Get-AccountReason -Reply $removed }
+            }
+            if ($reason) {
+                $outcome.Left++
+                $Lines.Add((New-ResultLine -Label $T.AccountChargerLabel -Value ($T.AccountChargerFailed -f $charger.Id, $reason) -Style Error))
+            }
+            else {
+                $outcome.Done++
+                $Lines.Add((New-ResultLine -Label $T.AccountChargerLabel -Value ($T.AccountChargerOk -f $charger.Id)))
+            }
+        }
+        return $outcome
+    }
+
+    function Remove-AccountLbcs {
+        param([string]$Server, [string]$Token, $Lines)
+
+        # Unbinds every LBC of an evchargo account, as the app's unbind entry does, with a line for each; the outcome
+        # is that of Remove-AccountChargers.
+        $outcome = [pscustomobject]@{ Done = 0; Left = 0; Failure = '' }
+        $list = Send-AccountRequest -App 'evchargo' -Method 'GET' -Url ($Server + 'app/v1/home/lbc/list') -Token $Token
+        if (-not $list.Ok) {
+            $outcome.Failure = $T.AccountLbcListFailed -f (Get-AccountReason -Reply $list)
+            return $outcome
+        }
+        foreach ($lbc in @(ConvertFrom-EvchargoLbcList -Data $list.Data)) {
+            if ($null -eq $state.Account) { return $outcome }
+            $reason = ''
+            if ($lbc.Transferring) { $reason = $T.AccountLbcTransferring }
+            else {
+                $removed = Send-AccountRequest -App 'evchargo' -Method 'POST' -Url ($Server + 'app/v1/user/lbc/' + [Uri]::EscapeDataString($lbc.Id) + '/del') -Token $Token
+                if (-not $removed.Ok) { $reason = Get-AccountReason -Reply $removed }
+            }
+            if ($reason) {
+                $outcome.Left++
+                $Lines.Add((New-ResultLine -Label $T.AccountLbcLabel -Value ($T.AccountChargerFailed -f $lbc.Id, $reason) -Style Error))
+            }
+            else {
+                $outcome.Done++
+                $Lines.Add((New-ResultLine -Label $T.AccountLbcLabel -Value ($T.AccountChargerOk -f $lbc.Id)))
+            }
+        }
+        return $outcome
+    }
+
+    function Invoke-AccountUnbind {
+        $window = $state.Account
+        if ($null -eq $window -or $window.Busy -or $window.App -ne 'evchargo') { return }
+        $token = $window.Token.Box.Text.Trim()
+        if (-not $token) { return }
+        $envName = [string]$window.Env.SelectedItem
+        $server = (Get-AccountApiHosts -App $window.App)[$envName]
+        $who = $window.Who.Text
+        $lines = New-Object System.Collections.Generic.List[object]
+        $lines.Add((New-ResultLine -Label $T.AccountLabelApp -Value (Get-AccountAppName -App $window.App)))
+        $lines.Add((New-ResultLine -Label $T.AccountLabelEnv -Value ($envName + '  ' + $server) -Style Code))
+        $lines.Add((New-ResultLine -Label $T.AccountLabelAccount -Value $who))
+
+        # Asked about only on the live server, like deregistering.
+        if ($envName -eq 'release') {
+            $expected = Get-AccountConfirmWord -Window $window -Token $token
+            $typed = Show-TextPrompt -Title $T.AccountUnbindConfirmTitle -Text ($T.AccountUnbindConfirmType -f $envName, $who, $expected) -Owner $window.Form
+            if ($typed -ne $expected) {
+                $message = if ($null -eq $typed) { $T.AccountUnbindCancelled } else { $T.AccountUnbindWrong }
+                $lines.Add((New-ResultLine -Label $T.LabelResult -Value $message -Style Muted))
+                Write-AccountResult -Title $T.AccountUnbind -Lines $lines.ToArray() -Success $false -Summary $message -Word $T.Cancelled
+                return
+            }
+        }
+
+        Set-AccountBusy -Busy $true -Button $window.Unbind -Text $T.AccountUnbinding
+        try {
+            $outcome = Remove-AccountChargers -Server $server -Token $token -Lines $lines
+            if ($null -ne $state.Account) {
+                $lbcs = Remove-AccountLbcs -Server $server -Token $token -Lines $lines
+                $outcome.Done += $lbcs.Done
+                $outcome.Left += $lbcs.Left
+                $outcome.Failure = @(@($outcome.Failure, $lbcs.Failure) | Where-Object { $_ }) -join [string]$T.AccountReasonJoin
+            }
+        }
+        finally {
+            Set-AccountBusy -Busy $false -Button $window.Unbind -Text $T.AccountUnbind
+        }
+        if ($null -eq $state.Account) { return }
+        $success = -not $outcome.Failure -and $outcome.Left -eq 0
+        $summary = if ($outcome.Failure) { $outcome.Failure }
+            elseif ($outcome.Left) { $T.AccountUnbindPart -f $outcome.Done, $outcome.Left }
+            elseif ($outcome.Done) { $T.AccountUnbindDone -f $outcome.Done }
+            else { $T.AccountUnbindNone }
+        $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style $(if ($success) { 'Strong' } else { 'Error' })))
+        Write-AccountResult -Title $T.AccountUnbind -Lines $lines.ToArray() -Success $success -Summary $summary
     }
 
     function Invoke-AccountDelete {
         $window = $state.Account
         if ($null -eq $window -or $window.Busy) { return }
+        $app = $window.App
         $token = $window.Token.Box.Text.Trim()
         $envName = [string]$window.Env.SelectedItem
-        $server = (Get-InstallerApiHosts)[$envName]
+        $server = (Get-AccountApiHosts -App $app)[$envName]
         $lines = New-Object System.Collections.Generic.List[object]
+        $lines.Add((New-ResultLine -Label $T.AccountLabelApp -Value (Get-AccountAppName -App $app)))
         $lines.Add((New-ResultLine -Label $T.AccountLabelEnv -Value ($envName + '  ' + $server) -Style Code))
         if (-not $token) {
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.AccountNeedToken -Style Error))
@@ -3140,43 +3781,65 @@ try {
         $lines.Add((New-ResultLine -Label $T.AccountLabelAccount -Value $who))
         $lines.Add((New-ResultLine -Label $T.AccountLabelToken -Value (Format-TokenPreview -Token $token) -Style Code))
 
-        # Deregistering cannot be undone, so it is confirmed first, naming the server and the account.
-        $answer = [System.Windows.Forms.MessageBox]::Show($window.Form, ($T.AccountConfirm -f $envName, $who), $T.AccountConfirmTitle, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning, [System.Windows.Forms.MessageBoxDefaultButton]::Button2)
-        if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) {
-            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.AccountCancelled -Style Muted))
-            Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $T.AccountCancelled -Word $T.Cancelled
+        $answer = Confirm-AccountDelete -Window $window -EnvName $envName -Who $who -Token $token
+        if ($answer -ne 'yes') {
+            $message = if ($answer -eq 'wrong') { $T.AccountConfirmWrong } else { $T.AccountCancelled }
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $message -Style Muted))
+            Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $message -Word $T.Cancelled
             return
         }
 
         Set-AccountBusy -Busy $true -Button $window.Delete -Text $T.AccountDeleting
-        $response = $null
+        # What was unbound on the way, by the server's refusal code: 80057 chargers, 7047 LBCs.
+        $unbound = @{}
         try {
-            $response = Invoke-InstallerRequest -Method 'DELETE' -Url ($server + 'app/installer/user/delete') -Token $token
-        }
-        catch {
-            $response = [pscustomobject]@{ Status = 0; Text = ''; Error = $_.Exception.Message }
+            $path = if ($app -eq 'evchargo') { 'app/v1/user/delete' } else { 'app/installer/user/delete' }
+            $reply = Send-AccountRequest -App $app -Method 'DELETE' -Url ($server + $path) -Token $token
+            # Devices still bound: on the test servers they are unbound and the account is tried again. The server names
+            # one kind at a time; each kind is unbound once.
+            while ($app -eq 'evchargo' -and $envName -ne 'release' -and $reply.Code -in @('80057', '7047') -and -not $unbound.ContainsKey($reply.Code) -and $null -ne $state.Account) {
+                $window.Delete.Text = $T.AccountUnbinding
+                $outcome = if ($reply.Code -eq '7047') { Remove-AccountLbcs -Server $server -Token $token -Lines $lines } else { Remove-AccountChargers -Server $server -Token $token -Lines $lines }
+                $unbound[$reply.Code] = $outcome
+                if ($outcome.Done -eq 0 -or $outcome.Left -gt 0 -or $null -eq $state.Account) { break }
+                $window.Delete.Text = $T.AccountDeleting
+                $reply = Send-AccountRequest -App $app -Method 'DELETE' -Url ($server + $path) -Token $token
+            }
         }
         finally {
             Set-AccountBusy -Busy $false -Button $window.Delete -Text $T.AccountDelete
         }
         if ($null -eq $state.Account) { return }
 
-        if ($response.Error) {
-            $summary = $T.AccountRequestFailed -f $response.Error
+        if ($reply.Error) {
+            $summary = Get-AccountReason -Reply $reply
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Error))
             Write-AccountResult -Lines $lines.ToArray() -Success $false -Summary $summary
             return
         }
-        $reply = ConvertFrom-InstallerResponse -Text $response.Text -StatusCode $response.Status
         if ($reply.Ok) {
             $window.Known = $null
             $window.Token.Box.Text = ''
-            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.AccountDeleted -Style Strong))
+            $count = 0
+            foreach ($outcome in $unbound.Values) { $count += $outcome.Done }
+            $message = if ($count) { $T.AccountDeletedUnbound -f $count } else { $T.AccountDeleted }
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $message -Style Strong))
             $lines.Add((New-ResultLine -Label $T.ApkLabelHint -Value $T.AccountDeletedHint))
-            Write-AccountResult -Lines $lines.ToArray() -Success $true -Summary $T.AccountDeleted
+            Write-AccountResult -Lines $lines.ToArray() -Success $true -Summary $message
         }
         else {
-            $reason = if ($reply.Message) { $reply.Message } else { $T.AccountNoMessage }
+            $reason = Get-AccountReason -Reply $reply
+            # The refusals that name what is in the way.
+            if ($app -eq 'evchargo' -and $reply.Code -eq '80056') { $reason = $T.AccountHasOrder -f $(if ($reply.OrderId) { $reply.OrderId } else { $T.AccountUnknown }) }
+            elseif ($app -eq 'evchargo' -and $reply.Code -in @('80057', '7047')) {
+                $device = if ($reply.Code -eq '7047') { $T.AccountLbcLabel } else { $T.AccountChargerLabel }
+                $outcome = $unbound[$reply.Code]
+                $reason = if ($null -eq $outcome) { $T.AccountHasDevice -f $device }
+                    elseif ($outcome.Failure) { $outcome.Failure }
+                    elseif ($outcome.Left) { $T.AccountDevicesLeft -f $device }
+                    elseif ($outcome.Done -eq 0) { $T.AccountNoDeviceFound -f $device }
+                    else { $T.AccountHasDevice -f $device }
+            }
             $summary = $T.AccountDeleteFailed -f $reason
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Error))
             Add-AccountServerLines -Lines $lines -Answer $reply
@@ -3184,7 +3847,6 @@ try {
         }
         Update-AccountWindow
     }
-
     function Open-AccountWindow {
         if ($null -eq $state.Account) {
             $state.Account = New-AccountWindow
@@ -3223,8 +3885,12 @@ try {
         }
     })
     $defaultButton.Add_Click({
-        $remoteField.Box.Text = (Get-DevToolsDefaultSettings).RemoteLogPath
+        $remoteField.Box.Text = Get-DevProjectDefault -Name 'RemoteLogPath' -Project (Get-DevProjectKey -Settings $settings)
         [void](Save-PathInputs -Title $T.PathGroup -Quiet)
+    })
+    $projectBox.Add_SelectedIndexChanged({
+        if ($state.ProjectChanging -or $projectBox.SelectedIndex -lt 0) { return }
+        Set-DevProject -Key $projectKeys[$projectBox.SelectedIndex]
     })
     $browseButton.Add_Click({
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -3243,7 +3909,7 @@ try {
         }
     })
     $packageDefaultButton.Add_Click({
-        $packageField.Box.Text = (Get-DevToolsDefaultSettings).ApLogPackage
+        $packageField.Box.Text = Get-DevProjectDefault -Name 'ApLogPackage' -Project (Get-DevProjectKey -Settings $settings)
         [void](Save-PathInputs -Title $T.PathGroup -Quiet)
     })
     $packageField.Box.Add_Leave({ [void](Save-PathInputs -Title $T.PathGroup -Quiet) })

@@ -17,6 +17,33 @@ namespace Codex.Ble
         public List<Field> Fields = new List<Field>();
         public int[] Pages = new int[0];
         public string Api = "", Decoder = "", Arguments = "", Steps = "";
+        // FB frame version (3 or 6), 0 for anything else.
+        public int Version;
+        // Only the outer AC DC secure layer: the business frame inside was not logged in plain text.
+        public bool IsEnvelope;
+        public int? EnvelopeNo, EnvelopeFlags;
+        public bool? EnvelopeLast;
+        // The key of an AA key-value parameter (address 0xBF), e.g. "LightIntensity".
+        public string Key = "";
+        // Where the app calls it (from the app's source, when its log has no call stack).
+        public string Callers = "";
+        // How the frame was taken out of the outer layer (AES plaintext header), for the steps.
+        public string Layer = "";
+        // The device turned the operation down (decoded from the reply's own result field).
+        public string Rejection = "";
+        // Everything the frame says about success or failure, for the 结果 tab.
+        public List<Check> Checks = new List<Check>();
+    }
+
+    // One verdict a frame carries: which bytes, their raw value, what they mean, and the outcome.
+    public sealed class Check
+    {
+        public string Name = "", Position = "", Raw = "", Meaning = "", Outcome = "";
+        // A source outside this protocol (the encryption scheme); empty: the protocol table row holding Start.
+        public string Source = "";
+        // The payload byte the check reads, to find its row in the protocol table; -1 for none.
+        public int Start = -1;
+        public bool Failed, Header;
     }
 
     public sealed class Field
@@ -26,6 +53,30 @@ namespace Codex.Ble
         public bool IsHeader;
         // How the bytes become the value, step by step, for readers who do not read hex fluently.
         public List<string> Detail = new List<string>();
+        // A byte holding several values: how the protocol's masks cut it, one group per line of the protocol's remark.
+        public List<BitGroup> Bits = new List<BitGroup>();
+        // A byte of an AA / 0A parameter's content: its row in the protocol's 参数地址列表1 (address) and where it
+        // says so, e.g. "参数地址列表1 · 199 EMS 连接设置 · Byte3~18"; ListAddress -1 for other fields.
+        public int ListAddress = -1;
+        public string Reference = "";
+        // A value looked up in an appendix: its number ("5.2"), which of its tables (5.3 / 5.4 / 5.5 list the
+        // domestic or DC charger first, so the AC / OCPP table is 1), the first cell of the row to frame ("1",
+        // "Bit0", a 5.7 key), the column of a bit table (Faults[1] is column 2; -1 none), and what it says here,
+        // e.g. "参照附录 5.2 停充原因：1 → APP 停充".
+        public string Appendix = "";
+        public int AppendixTable;
+        public string AppendixCode = "";
+        public int AppendixColumn = -1;
+        public string AppendixNote = "";
+    }
+
+    // One mask of a bit-field byte as the protocol writes it ("0x08: 执行结果 0:成功 1:失败") and what it gives here.
+    public sealed class BitGroup
+    {
+        public int Mask;
+        public string Name = "", DocLine = "", Meaning = "", NotApplied = "";
+        public bool Failed;
+        public bool Applies { get { return NotApplied.Length == 0; } }
     }
 
     public static class Protocol
@@ -80,6 +131,7 @@ namespace Codex.Ble
                 return frame;
             }
             bool v6 = b[1] == 0x06;
+            frame.Version = b[1];
             int page = v6 ? 2 : 0;
             frame.Pages = v6 ? new[] { 2, 3 } : new int[0];
             Explain(Add(frame, 0, 1, "帧头", "0xFB", "明文业务帧标识。", page, true),
@@ -92,8 +144,20 @@ namespace Codex.Ble
                 Explain(Add(frame, 2, 1, "序列号", Hex(b[2]) + "（" + b[2] + "）", "用于同一连接内匹配请求和应答。", page, true),
                     "位置 2 的字节 " + Hex(b[2]) + " = 十进制 " + b[2] + "。", "APP 每发一条加 1；设备应答时带回同一个序列号，所以请求和应答靠它配对。");
             }
-            if (b.Length > 3) Explain(Add(frame, 3, 1, "Mode", Hex(b[3]), "V06 文档固定为 0。", page, true), "位置 3 的字节在 V06 协议里固定是 0x00。");
-            if (b.Length > 4)
+            if (b.Length > 3)
+            {
+                if (v6) Explain(Add(frame, 3, 1, "Mode", Hex(b[3]), "V06 文档固定为 0。", page, true), "位置 3 的字节在 V06 协议里固定是 0x00。");
+                else Explain(Add(frame, 3, 1, "模式", b[3] == 0 ? "查询" : b[3] == 1 ? "设置" : Unknown(b[3]), "V03 帧：0 查询，1 设置（SDK 帧定义）。", page, true),
+                    ByteAt(3, b[3]) + "。", "V03 帧的位置 3 是模式：0 查询、1 设置。");
+            }
+            if (b.Length > 4 && !v6)
+            {
+                // V03 has no command byte: position 4 is the parameter address, and the reply carries the same one.
+                frame.Command = b[4];
+                Explain(Add(frame, 4, 1, "参数地址", Hex(b[4]) + "（" + b[4] + "）", "V03 帧的位置 4 是参数地址，应答带回同一个序列号和地址。", page, true),
+                    ByteAt(4, b[4]) + "。", "V03 帧没有单独的指令字节：位置 4 就是要查询或设置的参数地址。");
+            }
+            else if (b.Length > 4)
             {
                 frame.Command = b[4];
                 bool request = b[4] >= 0xA0 && b[4] <= 0xBF;
@@ -113,6 +177,7 @@ namespace Codex.Ble
             if (prefix.Length != text.Length || text.Length % 2 != 0 || b.Length != length + 9)
             {
                 frame.Error = "帧不完整或长度不匹配。预期 " + (length + 9) + " 字节，读取到 " + b.Length + " 个完整字节。";
+                AddCheck(frame, "帧长度", "5–6", b[5].ToString("X2") + " " + b[6].ToString("X2"), "数据域 " + length + " 字节，整帧应为 " + (length + 9) + " 字节，实际 " + b.Length + " 字节", "不完整", true, -1, true);
                 return frame;
             }
             int crcOffset = b.Length - 2;
@@ -124,10 +189,14 @@ namespace Codex.Ble
             }
             frame.ChecksumOk = ReadNumber(b, crcOffset, 2) == (ulong)crc;
             if (!frame.ChecksumOk.Value) frame.Error = "CRC16 校验不通过，业务字段仅供定位原始字节。";
+            AddCheck(frame, "帧校验 CRC16", crcOffset + "–" + (crcOffset + 1), b[crcOffset].ToString("X2") + " " + b[crcOffset + 1].ToString("X2"),
+                frame.ChecksumOk.Value ? "按位置 0–" + (crcOffset - 1) + " 算出 0x" + crc.ToString("X4") + "，与帧尾一致" : "算出 0x" + crc.ToString("X4") + "，帧尾记录 0x" + ReadNumber(b, crcOffset, 2).ToString("X4"),
+                frame.ChecksumOk.Value ? "通过" : "不通过", !frame.ChecksumOk.Value, -1, true);
             if (v6) DecodePayload(frame, b[4], length);
             else
             {
-                frame.Function = "V03 业务字段未覆盖";
+                frame.Function = V3Function(b[4], b[3] == 1);
+                frame.Steps = "V03 参数地址 " + Hex(b[4]) + " 的数据域原样显示：V03 参数表没有可读的协议文档，名称取自 SDK 的帧定义。";
                 Raw(frame, 7, length, 0);
             }
             int stored = (int)ReadNumber(b, crcOffset, 2);
@@ -135,7 +204,7 @@ namespace Codex.Ble
                 "帧里最后两个字节（位置 " + crcOffset + " 的 " + b[crcOffset].ToString("X2") + "、位置 " + (crcOffset + 1) + " 的 " + b[crcOffset + 1].ToString("X2") + "）是校验码，按小端存储：从位置 " + (crcOffset + 1) + " 往回读到位置 " + crcOffset + "，拼成 0x" + stored.ToString("X4") + "。",
                 "把位置 0–" + (crcOffset - 1) + " 的字节按 CRC16（初始值 0，多项式 0xA001）重新算一遍，得到 0x" + crc.ToString("X4") + "。",
                 stored == crc ? "两个值相同 → 传输过程中没有出错，校验通过。" : "两个值不同 → 这一帧在传输或记录时出了错，后面的解析只能参考。");
-            frame.Steps = "1. 位置 0 是帧头 0xFB，位置 1 是版本 " + Hex(b[1]) + "，位置 2 是序列号 " + Hex(b[2]) + "，位置 4 是指令 " + Hex(b[4]) + "。\n"
+            frame.Steps = "1. 位置 0 是帧头 0xFB，位置 1 是版本 " + Hex(b[1]) + "，位置 2 是序列号 " + Hex(b[2]) + "，位置 4 是" + (v6 ? "指令 " : "参数地址 ") + Hex(b[4]) + "。\n"
                 + "2. 位置 5–6 的 " + b[5].ToString("X2") + " " + b[6].ToString("X2") + " 是数据域长度（小端，从位置 6 往回读）= " + length + " 字节；整帧 = 7 + " + length + " + 2 = " + b.Length + " 字节。\n"
                 + "3. 用位置 0–" + (crcOffset - 1) + " 算出 CRC16，和最后两个字节（位置 " + crcOffset + "–" + (crcOffset + 1) + "）比较，结果" + (frame.ChecksumOk.Value ? "通过。" : "不通过。") + "\n4. "
                 + (frame.Steps.Length > 0 ? frame.Steps : "根据位置 4 的指令 " + Hex(b[4]) + " 解析位置 7 开始的数据域。");
@@ -150,8 +219,355 @@ namespace Codex.Ble
                 case 0xB6: case 0x16: DecodeFaults(f, cmd == 0x16, n); break;
                 case 0xB7: case 0x17: DecodeRcd(f, cmd == 0x17, n); break;
                 case 0xA8: case 0x08: DecodeRealtime(f, cmd == 0x08, n); break;
+                case 0xA6: case 0x06: DecodeRemote(f, cmd == 0x06, n); break;
+                case 0xA7: case 0x07: DecodeStartStop(f, cmd == 0x07, n); break;
+                case 0xA9: case 0x09: DecodeSettlement(f, cmd == 0x09, n); break;
+                case 0xB4: case 0x14: DecodeReservation(f, cmd == 0x14, n); break;
+                // V1.14 2.22: certificates and the charger's supported features; payloads shown raw.
+                case 0xC1: case 0x21: f.Function = cmd == 0x21 ? "证书管理应答" : "操作证书"; Raw(f, 7, n, 0); break;
+                case 0xC2: case 0x22: f.Function = cmd == 0x22 ? "证书查询应答" : "证书查询"; Raw(f, 7, n, 0); break;
+                case 0xC3: case 0x23: f.Function = cmd == 0x23 ? "桩支持功能项应答" : "桩支持功能项"; Raw(f, 7, n, 0); break;
                 default: f.Function = "未覆盖的指令 " + Hex(cmd); Raw(f, 7, n, 0); break;
             }
+        }
+
+        // V03 parameter addresses, named as in the SDK's frame builders (no readable V03 document exists).
+        private static string V3Function(int address, bool set)
+        {
+            return "V03 · " + (set ? "设置" : "查询") + V3Name(address);
+        }
+
+        public static string V3Name(int address)
+        {
+            string name;
+            switch (address)
+            {
+                case 0x01: name = "SN"; break;
+                case 0x02: name = "桩时间"; break;
+                case 0x03: name = "服务器 IP"; break;
+                case 0x04: name = "服务器端口"; break;
+                case 0x08: name = "智能终端通讯方式"; break;
+                case 0x09: name = "Wi-Fi 信息"; break;
+                case 0x0E: name = "服务器 URL"; break;
+                case 0x12: name = "桩重启"; break;
+                case 0x14: name = "设备类型"; break;
+                case 0x1F: name = "ATE 模式"; break;
+                case 0x5E: name = "4G 模组信息"; break;
+                case 0x7F: name = "LBC 配置（键值）"; break;
+                default: name = "参数 " + Hex(address); break;
+            }
+            return name;
+        }
+
+        private static readonly string[] EnvelopeFlags = { "", "请求 DH 参数", "请求设备公钥", "发送 APP 公钥", "加密业务报文", "PIN 鉴权", "修改 PIN", "重置 PIN" };
+
+        public static string EnvelopeName(int flags)
+        {
+            return flags > 0 && flags < EnvelopeFlags.Length ? EnvelopeFlags[flags] : "外层命令 " + Hex(flags);
+        }
+
+        /// <summary>The outer AC DC secure layer (DH key exchange, PIN, or AES-encrypted business frames).</summary>
+        public static Frame DecodeEnvelope(byte[] b)
+        {
+            // Layout from the Caro Pro encryption scheme (page 4) as the Android SDK writes it: Length is little
+            // endian, CheckSum is the low byte of the sum of every byte before it.
+            var f = new Frame { Bytes = b ?? new byte[0], IsEnvelope = true };
+            b = f.Bytes;
+            if (b.Length < 19 || b[0] != 0xAC || b[1] != 0xDC)
+            {
+                f.Error = "不是完整的 AC DC 外层报文。";
+                f.Function = "加密外层";
+                return f;
+            }
+            int flags = b[6];
+            f.EnvelopeNo = b[4];
+            f.EnvelopeFlags = flags;
+            f.EnvelopeLast = b[9] == 1;
+            bool request = b[5] == 1;
+            f.Function = "加密外层 · " + EnvelopeName(flags);
+            const string source = "外层格式见 Caro Pro 项目蓝牙加密方案第 4 页（流程总结\\报文example.md 第一节）。";
+            Explain(Add(f, 0, 2, "外层帧头", "AC DC", "加密协议固定头。" + source, 0, true), "位置 0–1 固定是 AC DC，看到它就知道这是加密协议的外层。");
+            Explain(Add(f, 2, 1, "外层版本", Hex(b[2]), "外层安全协议版本。", 0, true), ByteAt(2, b[2]) + "。");
+            Explain(Add(f, 3, 1, "是否加密", b[3] == 1 ? "AES 加密" : b[3] == 0 ? "明文" : Unknown(b[3]), "data 是否经过 AES-256-ECB 加密。", 0, true), ByteAt(3, b[3]) + "。", "0 明文，1 AES 加密。");
+            Explain(Add(f, 4, 1, "外层序号 No", Hex(b[4]) + "（" + b[4] + "）", "外层消息序号，响应带回同一个值。", 0, true), ByteAt(4, b[4]) + "。");
+            Explain(Add(f, 5, 1, "Req", request ? "请求" : b[5] == 0 ? "响应" : Unknown(b[5]), "01 请求，00 响应。", 0, true), ByteAt(5, b[5]) + "。");
+            Explain(Add(f, 6, 1, "flags", EnvelopeName(flags), "01–03 DH 密钥协商（不加密），04 承载加密后的欧标业务报文，05–07 PIN 鉴权、修改、重置。", 0, true),
+                ByteAt(6, flags) + "。", "查表：01 请求 DH 参数，02 请求设备公钥，03 发送 APP 公钥，04 加密业务报文，05 PIN 鉴权，06 修改 PIN，07 重置 PIN → " + EnvelopeName(flags) + "。");
+            Explain(Add(f, 7, 3, "分包", "第 " + b[8] + " / " + b[7] + " 包" + (b[9] == 1 ? "，最后一包" : "，后面还有"), "Total、currNum、isLast 各一个字节。", 0, true),
+                "位置 7 是分包总数 " + b[7] + "，位置 8 是当前包序号 " + b[8] + "，位置 9 是否最后一包（1 是）= " + b[9] + "。");
+            Explain(Add(f, 10, 4, "预留", "4 字节", "Rsv。", 0, true), "预留字节，没有含义。");
+            long length = (long)ReadNumber(b, 14, 4);
+            Explain(Add(f, 14, 4, "data 长度", length + " 字节", "四字节小端（加密方案写的是大端，SDK 和真实日志用小端）。", 0, true), NumberSteps(b, 14, 4, length));
+            bool complete = length == b.Length - 19;
+            if (complete && length > 0)
+                Explain(Add(f, 18, (int)length, b[3] == 1 ? "AES 密文" : "data", length + " 字节", b[3] == 1 ? "AES-256-ECB 密文，密钥来自 DH 协商，日志里看不到明文。" : "明文 data（DH 参数或公钥）。", 0),
+                    b[3] == 1 ? "这段是加密后的数据：SDK 的发送日志没有记录解密后的内容，工具无法读出里面的欧标指令。" : "密钥协商阶段的明文数据（DH 参数、公钥），不是欧标业务报文。");
+            int sum = 0;
+            for (int i = 0; i < b.Length - 1; i++) sum += b[i];
+            bool ok = (sum & 0xFF) == b[b.Length - 1];
+            f.ChecksumOk = complete ? ok : (bool?)null;
+            Explain(Add(f, b.Length - 1, 1, "CheckSum", ok ? "通过" : "不通过", "帧头到 data 所有字节累加和的低 8 位。", 0, true),
+                "前面 " + (b.Length - 1) + " 个字节相加 = 0x" + sum.ToString("X") + "，取低 8 位 = 0x" + (sum & 0xFF).ToString("X2") + "；最后一个字节是 " + Hex(b[b.Length - 1]) + " → " + (ok ? "一致" : "不一致") + "。");
+            if (!complete) f.Error = "外层 data 长度与报文字节数不一致。";
+            else if (!ok) f.Error = "外层 CheckSum 校验不通过。";
+            const string scheme = "Caro Pro 项目蓝牙加密方案第 4 页（流程总结\\报文example.md 第一节）";
+            AddCheck(f, "外层命令 flags", "6", Hex(flags), EnvelopeName(flags) + (flags == 4 ? "：AES 加密的欧标报文，日志里只有密文，指令看随后的应答"
+                : flags == 5 ? "：SDK 不记录设备的应答；App 打印了「PIN 鉴权结果」时，结果见上面的“PIN 鉴权”行" : "：密钥协商 / PIN 流程，SDK 不记录设备的应答"), "—", false, -1, false, scheme);
+            if (!complete) AddCheck(f, "外层长度", "14–17", length + " 字节", "data 应为 " + length + " 字节，实际 " + (b.Length - 19) + " 字节", "不完整", true, -1, false, scheme);
+            AddCheck(f, "外层累加和", (b.Length - 1).ToString(), Hex(b[b.Length - 1]), "前面所有字节相加取低 8 位 = 0x" + (sum & 0xFF).ToString("X2"), ok ? "通过" : "不通过", !ok, -1, false, scheme);
+            f.Steps = "1. 位置 0–1 是 AC DC，这是加密协议的外层，不是欧标 FB 帧。\n2. 位置 6 的 flags = " + Hex(flags) + " → " + EnvelopeName(flags) + "，位置 4 的外层序号 No = " + b[4] + "。\n"
+                + "3. 位置 14–17 是 data 长度 " + length + "（小端），最后一个字节是累加和校验，结果" + (ok ? "通过。" : "不通过。") + "\n4. "
+                + (flags == 4 ? "flags 04 的 data 是 AES 加密后的欧标业务报文；SDK 的发送日志只记录了密文，看不到是哪条指令，工具按随后的应答推断。" : "这是密钥协商或 PIN 流程，不承载欧标指令。");
+            return f;
+        }
+
+        /// <summary>The AES plaintext of a flags 04 response: Result, Reason, Length, Rsv[10], then the FB business frame.</summary>
+        public static Frame DecodePlaintext(byte[] plain)
+        {
+            if (plain == null || plain.Length < 14 + 9 || plain[14] != 0xFB) return null;
+            int length = plain[2] | plain[3] << 8;
+            int take = Math.Min(length, plain.Length - 14);
+            var inner = new byte[take];
+            Array.Copy(plain, 14, inner, 0, take);
+            Frame f = Decode(BitConverter.ToString(inner).Replace("-", ""));
+            string result = plain[0] == 1 ? "01 成功" : Hex(plain[0]) + " 失败";
+            f.Layer = "SDK 解密后的明文 = Result " + result + " · Reason " + Hex(plain[1]) + " · 内层长度 " + length + "（位置 2–3，小端）· 预留 10 字节，"
+                + "从解密数据的第 14 字节开始才是下面这条欧标 FB 帧，末尾的 0x00 是 AES 补位。";
+            if (plain[0] != 1) Error(f, "外层 Result = " + Hex(plain[0]) + "（Reason " + Hex(plain[1]) + "），加密业务报文传输失败。");
+            f.Checks.Insert(0, new Check { Name = "外层 Result", Position = "解密数据第 0 字节", Raw = Hex(plain[0]),
+                Meaning = plain[0] == 1 ? "01：加密业务报文传输成功" : "不是 01：传输失败，Reason " + Hex(plain[1]), Outcome = plain[0] == 1 ? "成功" : "失败", Failed = plain[0] != 1,
+                Source = "Caro Pro 项目蓝牙加密方案（流程总结\\报文example.md 第 1.7 节）" });
+            return f;
+        }
+
+        // Appendix 5.1 remote operations (1-based) and 5.2 stop reasons.
+        private static readonly string[] RemoteOps = { "未定义", "开锁", "关锁", "开始充电", "停止充电", "预约", "取消预约", "定时充电", "取消定时" };
+        private static readonly string[] StopReasons = { "默认", "APP 停充", "拔枪停充", "充满", "按时间充，时间到", "按电量充，电量到", "刷卡停充", "余额不足被服务器停充", "故障",
+            "车端主动停（直流）", "急停按下", "硬件复位", "重启", "收到服务器的复位指令停充", "收到服务器的解锁枪指令停充", "枪锁异常", "未认证的卡号" };
+        private static readonly string[] ChargeModes = { "充满为止", "定时充", "定电量充", "定金额充", "停车", "费用不足停充", "预约", "定电流充" };
+
+        private static void Identity(Frame f, int p, string name)
+        {
+            bool filled = ReadNumber(f.Bytes, p, 8) != 0 || ReadNumber(f.Bytes, p + 8, 8) != 0 || ReadNumber(f.Bytes, p + 16, 8) != 0 || ReadNumber(f.Bytes, p + 24, 8) != 0;
+            Explain(Add(f, p, 32, name, filled ? "已隐藏" : "空", "ASCII 固定 32 字节。", 0, false, filled),
+                filled ? name + "是 ASCII 文本，属于身份信息，工具不显示内容。" : "32 个字节全是 0x00 → 空（App 启动时通常不填）。");
+        }
+
+        private static string ModeAndParameter(Frame f, int p)
+        {
+            ulong mode = ReadNumber(f.Bytes, p, 4);
+            string name = EnumValue((int)(mode & 15), ChargeModes);
+            Explain(Add(f, p, 4, "充电模式 / 模式参数", name + " · 参数 " + (mode >> 4), "低四位为模式，其余位为模式参数（定时充为秒，定电量为 Wh，定金额为 0.01 元，定电流为 A）。", 0),
+                NumberSteps(f.Bytes, p, 4, (long)mode).Concat(new[]
+                {
+                    "最右边 4 位（bit0–3）= " + (mode & 15) + " → " + name + "；去掉这 4 位剩下的 " + (mode >> 4) + " 是模式参数。"
+                }).ToArray());
+            return name;
+        }
+
+        private static void DecodeRemote(Frame f, bool reply, int n)
+        {
+            f.Function = reply ? "远程操作应答" : "远程操作";
+            if (n < (reply ? 34 : 37)) { Invalid(f, n, 0, "远程操作数据域长度不足。"); return; }
+            byte[] b = f.Bytes;
+            Identity(f, 7, "APP 用户识别码");
+            int control = b[39], op = control >> 4, gun = control & 15;
+            string opName = EnumValue(op, RemoteOps);
+            f.Function = (reply ? "远程操作应答 · " : "远程操作 · ") + opName;
+            f.Arguments = "枪号 " + gun + " · " + opName;
+            Field remoteField = Add(f, 39, 1, "枪号 | 操作指令", "枪号 " + gun + " · " + opName, "低四位枪号，高四位操作指令（见附录 5.1）。chargeIn 开始充电固定 0x30、停充固定 0x40。", 0);
+            Explain(remoteField, ByteAt(39, control) + "。", BitPart(control, 0, 4) + "，就是 " + gun + " → 枪号 " + gun + "。",
+                BitPart(control, 4, 4) + "，就是 " + op + " → 附录 5.1：1 开锁，2 关锁，3 开始充电，4 停止充电，5 预约，6 取消预约，7 定时充电，8 取消定时 → " + opName + "。");
+            Groups(remoteField,
+                Group(0x0F, "枪号", "0x0F（低四位）: 枪号 0x00-0x03", "枪号 " + gun),
+                Group(0xF0, "操作指令", "0xF0（高四位）: 操作指令（见附录 5.1：1 开锁 2 关锁 3 开始充电 4 停止充电 5 预约 6 取消预约 7 定时充电 8 取消定时）", opName));
+            AppendixCode(remoteField, "5.1", 0, op, opName, "", true);
+            if (reply)
+            {
+                // 大于 0 是拒绝；协议在这里给的代码表是附录 5.6（预约充电失败故障码），只对「预约」写明。
+                int result = b[40];
+                bool reservation = op == 5;
+                string reserve = ReserveFailure(result);
+                string value = result == 0 ? "接受操作" : "拒绝操作（代码 " + Hex(result) + "）" + (reservation && reserve != null ? " · " + reserve : "");
+                Field resultField = Add(f, 40, 1, "操作结果", value, "0 接受操作，大于 0 拒绝操作（预约充电失败故障码见附录 5.6）。", 0);
+                Explain(resultField, ByteAt(40, result) + "。", result == 0 ? "0 → 充电桩接受了这次操作。" : "不是 0 → 充电桩拒绝了这次操作，" + Hex(result) + " 是拒绝原因代码。");
+                if (reservation)
+                {
+                    Explain(resultField, "这是「预约」的应答，拒绝代码查附录 5.6：" + ReserveTable + " → " + Hex(result) + " 是「" + (reserve ?? "附录里没有这个代码") + "」。");
+                    AppendixCode(resultField, "5.6", 0, result, reserve ?? "附录里没有这个代码", "", true);
+                }
+                else if (result != 0)
+                {
+                    Explain(resultField, "附录 5.6 是预约充电失败的故障码，这条是「" + opName + "」，协议没写它的拒绝代码表" + (reserve != null ? "；" + Hex(result) + " 在 5.6 里是「" + reserve + "」，仅供参考" : "") + "。");
+                    Appendix(resultField, "5.6", 0, reserve != null ? Hex(result) : "", "附录 5.6 只对预约写明（这条是「" + opName + "」）" + (reserve != null ? "：" + Hex(result) + " 在 5.6 里是「" + reserve + "」，仅供参考" : "：" + Hex(result) + " 不在 5.6 里"));
+                }
+                if (result != 0) f.Rejection = "充电桩拒绝远程操作「" + opName + "」（代码 " + Hex(result) + (reservation && reserve != null ? "：" + reserve : "") + "）";
+                AddCheck(f, "操作结果", "40", result.ToString(), result == 0 ? "0：接受操作「" + opName + "」"
+                    : "大于 0：拒绝操作「" + opName + "」，" + Hex(result) + " 是拒绝代码" + (reservation ? "（附录 5.6：" + (reserve ?? "没有这个代码") + "）" : "（附录 5.6 只对预约写明）"),
+                    result == 0 ? "成功" : "失败", result != 0, 40, false, reservation ? "附录 5.6 预约失败（退出预约）故障码" : "");
+                f.Result = opName + " · " + value;
+                Raw(f, 41, n - 34, 0);
+                return;
+            }
+            ModeAndParameter(f, 40);
+            if (n >= 69)
+            {
+                Explain(Add(f, 44, 32, "预留", "32 字节", "协议字段表的预留数据。", 0), "预留字节：协议给以后扩展留的位置，现在没有含义。");
+                Raw(f, 76, n - 69, 0);
+            }
+            else Raw(f, 44, n - 37, 0);
+        }
+
+        // §2.11 cmd_B4 / §2.12 cmd_14 预约/定时充电. Times are YYMMDD-HHMMSS, one binary byte each (as the SDK writes
+        // and reads them); the reply's result is 0 for success, else a code of 附录 5.6.
+        private static void DecodeReservation(Frame f, bool reply, int n)
+        {
+            byte[] b = f.Bytes;
+            f.Function = reply ? "预约/定时充电应答" : "预约/定时充电";
+            if (n < (reply ? 2 : 1)) { Invalid(f, n, 0, "预约/定时充电数据域长度不足。"); return; }
+            string[] types = { "查询", "设置", "取消" };
+            string type = AddEnum(f, 7, "操作类型", 0, types);
+            f.Function = (reply ? "预约/定时充电应答 · " : "预约/定时充电 · ") + type;
+            f.Arguments = type;
+            if (!reply)
+            {
+                if (n < 49) { Raw(f, 8, n - 1, 0); return; }
+                Explain(Add(f, 8, 6, "开始时间", Date(b, 8), "YYMMDD-HHMMSS，操作类型为设置时填充。", 0), DateSteps(b, 8));
+                Explain(Add(f, 14, 6, "结束时间", Date(b, 14), "YYMMDD-HHMMSS，操作类型为设置时填充（预约模式为按时间充时有效）。", 0), DateSteps(b, 14));
+                Scaled(f, 20, 4, "预约充电电流", 0.1, "A", 0, false);
+                Identity20(f, 24, "用户 ID");
+                Scaled(f, 44, 4, "订单号", 1, "", 0, false);
+                AddEnum(f, 48, "预约模式", 0, "按时间充", "充满即停");
+                AddEnum(f, 49, "枪号", 0, "1 号枪", "2 号枪");
+                Explain(Add(f, 50, 6, "预留", "6 字节", "协议字段表的预留数据。", 0), "预留字节：协议给以后扩展留的位置，现在没有含义。");
+                Raw(f, 56, n - 49, 0);
+                return;
+            }
+            int result = b[8];
+            string reserve = ReserveFailure(result);
+            string outcome = result == 0 ? "成功" : "失败 · " + (reserve ?? "附录 5.6 里没有代码 " + Hex(result));
+            Field resultField = Add(f, 8, 1, "结果", outcome, "0:成功 其余失败，失败原因见附件5.6", 0);
+            Explain(resultField, ByteAt(8, result) + "。", result == 0 ? "0 → 成功。" : "不是 0 → 失败，失败原因查附录 5.6：" + ReserveTable + " → " + Hex(result) + " 是「" + (reserve ?? "附录里没有这个代码") + "」。");
+            AppendixCode(resultField, "5.6", 0, result, reserve ?? "附录里没有这个代码", "", true);
+            AddCheck(f, "结果", "8", Hex(result), result == 0 ? "0：成功" : "失败原因 " + Hex(result) + "：" + (reserve ?? "附录 5.6 里没有这个代码"), result == 0 ? "成功" : "失败", result != 0, 8, false, "附录 5.6 预约失败（退出预约）故障码");
+            if (result != 0) f.Rejection = "预约/定时充电" + type + "失败：" + (reserve ?? "代码 " + Hex(result)) + "（附录 5.6）";
+            f.Result = type + (result == 0 ? "成功" : "失败 · " + (reserve ?? Hex(result)));
+            if (n < 24) { Raw(f, 9, n - 2, 0); return; }
+            Explain(Add(f, 9, 6, "预约开始时间", Date(b, 9), "YYMMDD-HHMMSS，查询时有效。", 0), DateSteps(b, 9));
+            Explain(Add(f, 15, 6, "预约结束时间", Date(b, 15), "YYMMDD-HHMMSS，查询时有效。", 0), DateSteps(b, 15));
+            Scaled(f, 21, 4, "预约电流", 0.1, "A", 0, false);
+            Explain(Add(f, 25, 6, "预约退出时间", Date(b, 25), "YYMMDD-HHMMSS，查询时有效。", 0), DateSteps(b, 25));
+            if (n < 52) { Raw(f, 31, n - 24, 0); return; }
+            // The SDK reads more than §2.12 lists (退出原因, 用户 ID, 订单号, 预约状态, 预约模式, 枪号).
+            const string sdk = "协议 §2.12 没有列这个字段，按 SDK（BleAction 解析 0x14）的读法。";
+            int exit = b[31];
+            string exitName = ReserveFailure(exit) ?? "附录里没有这个代码";
+            Field exitField = Add(f, 31, 1, "退出原因（SDK）", Hex(exit) + " · " + exitName, sdk + "SDK 按附录 5.6 的代码读。", 0);
+            Explain(exitField, ByteAt(31, exit) + "。", "SDK 把它当作预约退出原因（AppointmentExitReason），代码表就是附录 5.6：" + ReserveTable + " → " + Hex(exit) + " 是「" + exitName + "」。");
+            AppendixCode(exitField, "5.6", 0, exit, exitName, "", true);
+            Identity20(f, 32, "用户 ID（SDK）");
+            Explain(Add(f, 52, 4, "订单号（SDK）", ReadNumber(b, 52, 4).ToString(Culture), sdk, 0), NumberSteps(b, 52, 4, (long)ReadNumber(b, 52, 4)));
+            Explain(Add(f, 56, 1, "预约状态（SDK）", b[56].ToString(Culture), sdk + "SDK 只把数值交给 App，没有写含义。", 0), ByteAt(56, b[56]) + "。");
+            Explain(Add(f, 57, 1, "预约模式（SDK）", EnumValue(b[57], "按时间充", "充满即停"), sdk + "取值同 B4 的预约模式。", 0), EnumSteps(57, b[57], "按时间充", "充满即停"));
+            Explain(Add(f, 58, 1, "枪号（SDK）", EnumValue(b[58], "1 号枪", "2 号枪"), sdk + "取值同 B4 的枪号。", 0), EnumSteps(58, b[58], "1 号枪", "2 号枪"));
+            Raw(f, 59, n - 52, 0);
+        }
+
+        private static void Identity20(Frame f, int p, string name)
+        {
+            bool filled = ReadNumber(f.Bytes, p, 8) != 0 || ReadNumber(f.Bytes, p + 8, 8) != 0 || ReadNumber(f.Bytes, p + 16, 4) != 0;
+            Explain(Add(f, p, 20, name, filled ? "已隐藏" : "空", "字符串，桩端存储，查询时回传。", 0, false, filled),
+                filled ? name + "是 ASCII 文本，属于用户身份信息，工具不显示内容。" : "20 个字节全是 0x00 → 空。");
+        }
+
+        private static void DecodeStartStop(Frame f, bool report, int n)
+        {
+            byte[] b = f.Bytes;
+            if (report)
+            {
+                f.Function = "开始/结束充电上报";
+                if (n < 43) { Invalid(f, n, 0, "开始/结束充电上报数据域长度不足。"); return; }
+                Identity(f, 7, "卡号 / VIN 码");
+                int control = b[39], gun = control & 15, op = (control >> 4) & 3, start = control >> 6;
+                string opName = op == 0 ? "开始充电" : op == 1 ? "结束充电" : Unknown(op);
+                string startName = EnumValue(start, "App 启动", "刷卡启动", "VIN 码", "即插即用");
+                f.Function = "开始/结束充电上报 · " + opName;
+                Field reportField = Add(f, 39, 1, "枪号 | 操作指令 | 启动模式", "枪号 " + gun + " · " + opName + " · " + startName, "0x0F 枪号，0x30 操作指令（0 开始 1 结束），0xC0 启动模式。", 0);
+                Explain(reportField, ByteAt(39, control) + "。", BitPart(control, 0, 4) + " → 枪号 " + gun + "。",
+                    BitPart(control, 4, 2) + " → 0 开始充电，1 结束充电 → " + opName + "。",
+                    BitPart(control, 6, 2) + " → 0 App 启动，1 刷卡启动，2 VIN 码，3 即插即用 → " + startName + "。");
+                Groups(reportField,
+                    Group(0x0F, "枪号", "0x0F: 枪号 0x00-0x03", "枪号 " + gun),
+                    Group(0x30, "操作指令", "0x30: 操作指令 0:开始充电 1:结束充电", opName),
+                    Group(0xC0, "启动模式", "0xC0: 启动模式 0:App启动 1:刷卡启动 2:VIN码 3:即插即用", startName));
+                Explain(Add(f, 40, 6, op == 1 ? "结束时间" : "启动时间", Date(b, 40), "年、月、日、时、分、秒各一字节。", 0), DateSteps(b, 40));
+                string meter = Scaled(f, 46, 4, op == 1 ? "结束时电表读数" : "启动时电表读数", 1, "Wh", 0, false);
+                Raw(f, 50, n - 43, 0);
+                AddCheck(f, "上报内容", "39", Hex(control), opName + " · " + startName + " · 枪号 " + gun, "—", false, 39);
+                f.Result = opName + " · " + Date(b, 40) + " · 电表 " + meter;
+                return;
+            }
+            f.Function = "开始/结束充电应答";
+            if (n < 6) { Invalid(f, n, 0, "开始/结束充电应答数据域长度不足。"); return; }
+            Scaled(f, 7, 4, "订单号", 1, "", 0, false);
+            int c = b[11], g = c & 15, o = c >> 4;
+            string name = EnumValue(o, "开始充电（联网状态）", "结束充电", "离线无效卡停充", "更新订单号");
+            f.Function = "开始/结束充电应答 · " + name;
+            Field answerField = Add(f, 11, 1, "枪号 | 操作指令", "枪号 " + g + " · " + name, "低四位枪号，高四位操作指令。", 0);
+            Explain(answerField, ByteAt(11, c) + "。", BitPart(c, 0, 4) + " → 枪号 " + g + "。", BitPart(c, 4, 4) + " → 0 开始充电（联网状态），1 结束充电，2 离线无效卡停充，3 更新订单号 → " + name + "。");
+            Groups(answerField,
+                Group(0x0F, "枪号", "0x0F（低四位）: 枪号 0x00-0x03", "枪号 " + g),
+                Group(0xF0, "操作指令", "0xF0（高四位）: 操作指令 0:开始充电（联网状态） 1:结束充电 2:离线无效卡停充 3:更新订单号", name));
+            AddEnum(f, 12, "操作结果", 0, "允许操作指令执行", "不允许操作指令执行");
+            AddCheck(f, "操作结果", "12", b[12].ToString(), b[12] == 0 ? "0：允许操作指令执行（" + name + "）" : "1：不允许操作指令执行（" + name + "）", b[12] == 0 ? "成功" : "失败", b[12] != 0, 12);
+            Raw(f, 13, n - 6, 0);
+        }
+
+        private static void DecodeSettlement(Frame f, bool report, int n)
+        {
+            byte[] b = f.Bytes;
+            if (!report)
+            {
+                f.Function = "结算报文应答";
+                if (n < 5) { Invalid(f, n, 0, "结算报文应答数据域长度不足。"); return; }
+                Scaled(f, 7, 4, "订单号", 1, "", 0, false);
+                int c = b[11];
+                string state = (c >> 4) == 0 ? "成功" : "失败（" + (c >> 4) + "）";
+                Field stateField = Add(f, 11, 1, "枪号 | 应答状态", "枪号 " + (c & 15) + " · " + state, "低四位枪号，高四位应答状态：0 成功，大于 0 失败。", 0);
+                Explain(stateField, ByteAt(11, c) + "。", BitPart(c, 0, 4) + " → 枪号 " + (c & 15) + "。", BitPart(c, 4, 4) + " → " + state + "。");
+                Groups(stateField,
+                    Group(0x0F, "枪号", "0x0F: 枪号 0x00-0x03", "枪号 " + (c & 15)),
+                    Group(0xF0, "应答状态", "0xF0: 应答状态 0:成功 大于零的值:失败", state, (c >> 4) != 0));
+                AddCheck(f, "应答状态", "11 · 高 4 位", (c >> 4).ToString(), "0 成功，大于 0 失败", (c >> 4) == 0 ? "成功" : "失败", (c >> 4) != 0, 11);
+                Raw(f, 12, n - 5, 0);
+                return;
+            }
+            f.Function = "结算报文上报";
+            if (n < 70) { Invalid(f, n, 0, "结算报文数据域长度不足。"); return; }
+            Scaled(f, 7, 4, "订单号", 1, "", 0, false);
+            Identity(f, 11, "卡号 / VIN 码");
+            int control = b[43];
+            string startName = EnumValue(control >> 4, "App 启动", "刷卡启动", "VIN 码", "即插即用");
+            Field startField = Add(f, 43, 1, "枪号 | 启动模式", "枪号 " + (control & 15) + " · " + startName, "0x0F 枪号，0xF0 启动模式。", 0);
+            Explain(startField, ByteAt(43, control) + "。", BitPart(control, 0, 4) + " → 枪号 " + (control & 15) + "。", BitPart(control, 4, 4) + " → 0 App 启动，1 刷卡启动，2 VIN 码，3 即插即用 → " + startName + "。");
+            Groups(startField,
+                Group(0x0F, "枪号", "0x0F: 枪号 0x00-0x03", "枪号 " + (control & 15)),
+                Group(0xF0, "启动模式", "0xF0: 启动模式 0:App启动 1:刷卡启动 2:VIN码 3:即插即用", startName));
+            ModeAndParameter(f, 44);
+            string reason = EnumValue(b[48], StopReasons);
+            Explain(AppendixCode(Add(f, 48, 1, "停充原因", reason, "见附录 5.2 停充原因。", 0), "5.2", 0, b[48], reason), EnumSteps(48, b[48], StopReasons));
+            AddCheck(f, "停充原因", "48", b[48].ToString(), reason + "（附录 5.2）", "—", false, 48);
+            Scaled(f, 49, 2, "本次充电时长", 1, "min", 0, false);
+            Explain(Add(f, 51, 6, "启动充电时间", Date(b, 51), "年、月、日、时、分、秒各一字节。", 0), DateSteps(b, 51));
+            Explain(Add(f, 57, 6, "结束充电时间", Date(b, 57), "年、月、日、时、分、秒各一字节。", 0), DateSteps(b, 57));
+            Scaled(f, 63, 4, "启动电表读数", 1, "Wh", 0, false);
+            Scaled(f, 67, 4, "结束电表读数", 1, "Wh", 0, false);
+            Scaled(f, 71, 1, "启动 SOC", 1, "%", 0, false);
+            Scaled(f, 72, 1, "结束 SOC", 1, "%", 0, false);
+            Scaled(f, 73, 4, "累计消费金额", 0.01, "元", 0, false);
+            Raw(f, 77, n - 70, 0);
+            long energy = (long)ReadNumber(b, 67, 4) - (long)ReadNumber(b, 63, 4);
+            f.Result = reason + " · 本次 " + energy + " Wh";
         }
 
         private static void DecodeParameter(Frame f, bool reply, int n)
@@ -166,8 +582,12 @@ namespace Codex.Ble
             bool success = !reply || (control & 8) == 0;
             int m = (int)ReadNumber(b, 9, 2);
             string action = set ? "设置" : "查询";
+            // Protocol V1.14: in the reply to a setting that failed, the high four bits are the failure reason, not the
+            // parameter count ("只有 Caro max 才有"); 0 means no reason was given.
+            bool reasonBits = reply && set && !success;
+            string reason = SetFailure(count);
             f.Address = address;
-            f.Arguments = "枪号 " + gun + " · " + action + " · " + count + " 项 · 地址 " + Hex(address) + "（" + address + "）";
+            f.Arguments = "枪号 " + gun + " · " + action + " · " + (reasonBits ? "失败原因 " + count : count + " 项") + " · 地址 " + Hex(address) + "（" + address + "）";
             // One byte holds several small values; each is read from its own bits.
             var controlSteps = new List<string> { ByteAt(7, control) + "。这 8 个 0/1 从右往左依次叫 bit0 到 bit7，不同的几位表示不同的内容：" };
             if (reply)
@@ -181,9 +601,31 @@ namespace Codex.Ble
                 controlSteps.Add(BitPart(control, 0, 3) + "，就是 " + gun + " → 枪号 " + gun + "。");
                 controlSteps.Add(BitPart(control, 3, 1) + " → 0 是查询、1 是设置 → " + action + "。");
             }
-            controlSteps.Add(BitPart(control, 4, 4) + "，就是 " + count + " → 这条消息带 " + count + " 个参数。");
-            Explain(Add(f, 7, 1, "枪号 / 类型 / " + (reply ? "结果 / " : "") + "参数个数", "枪号 " + gun + " · " + action + (reply ? (success ? " · 成功" : " · 失败") : "") + " · " + count + " 项",
-                reply ? "掩码 0x03 枪号，0x04 类型，0x08 结果，0xF0 参数个数。" : "掩码 0x07 枪号，0x08 类型，0xF0 参数个数。", page), controlSteps.ToArray());
+            if (reasonBits)
+                controlSteps.Add(BitPart(control, 4, 4) + "，就是 " + count + " → 这是设置失败的应答，按 V1.14 这 4 位是失败原因（不是参数个数）：1 当前状态不可设置，2 指令不支持，3 升级中不可设置，4 数据格式不对 → " + reason + "。");
+            else controlSteps.Add(BitPart(control, 4, 4) + "，就是 " + count + " → 这条消息带 " + count + " 个参数。");
+            Field controlField = Add(f, 7, 1, "枪号 / 类型 / " + (reply ? "结果 / " : "") + (reasonBits ? "失败原因" : "参数个数"),
+                "枪号 " + gun + " · " + action + (reply ? (success ? " · 成功" : " · 失败") : "") + (reasonBits ? " · 原因 " + count + "（" + reason + "）" : " · " + count + " 项"),
+                reply ? "掩码 0x03 枪号，0x04 类型，0x08 结果，0xF0 参数个数（V1.14：设置失败时 0xF0 是失败原因，1 当前状态不可设置，2 指令不支持，3 升级中不可设置，4 数据格式不对；文档注明只有 Caro max 才有）。"
+                    : "掩码 0x07 枪号，0x08 类型，0xF0 参数个数。", page);
+            Explain(controlField, controlSteps.ToArray());
+            // The remark of the protocol row, line by line, with what each mask gives in this frame.
+            const string countLine = "0xF0: 参数个数(1-15)（只针对查询）";
+            const string reasonLine = "0xF0: 失败原因（只针对设置时）（只有 Caro max 才有）1: 当前状态不可设置 2: 指令不支持 3: 升级中不可设置 4: 数据格式不对";
+            if (reply)
+                Groups(controlField,
+                    Group(0x03, "枪号", "0x03: 枪号 0x00-0x03", "枪号 " + gun),
+                    Group(0x04, "类型", "0x04: 类型 0:查询 1:设置", action),
+                    Group(0x08, "执行结果", "0x08: 执行结果 0:成功 1:失败", success ? "成功" : "失败", !success),
+                    set ? Unused(0xF0, "参数个数", countLine, "这是设置的应答") : Group(0xF0, "参数个数", countLine, count + " 个参数"),
+                    !set ? Unused(0xF0, "失败原因", reasonLine, "这是查询的应答")
+                        : success ? Unused(0xF0, "失败原因", reasonLine, "执行成功，没有失败原因")
+                        : Group(0xF0, "失败原因", reasonLine, reason, true));
+            else
+                Groups(controlField,
+                    Group(0x07, "枪号", "0x07: 枪号 0x00-0x03", "枪号 " + gun),
+                    Group(0x08, "类型", "0x08: 类型 0:查询 1:设置", action),
+                    Group(0xF0, "参数个数", "0xF0（高四位）: 参数个数(1-15)", count + " 个参数"));
             Describe(f, address, set);
             string parameter = f.Function.Length > 2 ? f.Function.Substring(2) : f.Function;
             Explain(Add(f, 8, 1, "参数地址", Hex(address) + "（" + address + "）", "在 §2.9 参数地址列表中匹配。", page),
@@ -191,15 +633,42 @@ namespace Codex.Ble
             Explain(Add(f, 9, 2, "参数内容长度", m + " 字节", address == 0xBF ? "两字节小端。键值查询可携带查询键。" : "两字节小端。普通查询请求长度为 0。", page),
                 NumberSteps(b, 9, 2, m).Concat(new[] { m == 0 ? "长度为 0 → 这是查询请求，后面没有参数内容。" : "后面紧跟 " + m + " 字节参数内容（从位置 11 开始）。" }).ToArray());
             f.Steps = (reply ? "按 §2.10 拆解位置 7 的应答控制字节" : "按 §2.9 拆解位置 7 的请求控制字节") + "，位置 8 的参数地址是 " + Hex(address) + "。";
-            if (count != 1 || m != n - 4)
+            if (reply)
+                AddCheck(f, "执行结果", "7 · bit3", ((control >> 3) & 1).ToString(), "bit3：0 成功，1 失败（" + action + "）", success ? "成功" : "失败", !success, 7);
+            if (reasonBits)
             {
-                Error(f, count == 1 ? "参数内容长度与实际字节数不一致。" : "当前字段表支持单参数消息。");
+                AddCheck(f, "失败原因", "7 · 高 4 位", count.ToString(), reason + "（V1.14：1 当前状态不可设置，2 指令不支持，3 升级中不可设置，4 数据格式不对）", "原因 " + count, true, 7);
+                f.Rejection = "充电桩设置失败：" + reason + "（失败原因 " + count + "）";
+                f.Result = "设置失败 · " + reason;
+            }
+            // A reply to a setting may carry no parameter at all (length 0, count 0). Its high four bits are not a
+            // parameter count either (V1.14: the count is "只针对查询"); it carries the value set ("内容为配置后的参数值").
+            bool empty = reply && m == 0 && n == 4 && (count == 0 || reasonBits);
+            bool single = count == 1 || (reply && set);
+            if (!empty && (!single || m != n - 4))
+            {
+                Error(f, single ? "参数内容长度与实际字节数不一致。" : "当前字段表支持单参数消息。");
                 Raw(f, 11, n - 4, page);
                 return;
             }
             string value = m > 0 ? ParameterValue(f, address, m, page, set) : "";
+            if (reasonBits) return;
             if (reply) f.Result = success ? action + "成功" + (value.Length > 0 ? " · " + value : "") : action + "失败";
             else if (value.Length > 0) f.Result = "参数值 · " + value;
+        }
+
+        // V1.14 failure reasons of a setting (0A reply, high four bits).
+        private static string SetFailure(int reason)
+        {
+            switch (reason)
+            {
+                case 0: return "没有给出原因";
+                case 1: return "当前状态不可设置";
+                case 2: return "指令不支持";
+                case 3: return "升级中不可设置";
+                case 4: return "数据格式不对";
+                default: return "未定义的原因 " + reason;
+            }
         }
 
         private static void Describe(Frame f, int address, bool set)
@@ -219,6 +688,20 @@ namespace Codex.Ble
                 case 0xBF: name = "键值参数"; doc = new[] { 12, 22, 23 }; break;
                 case 0xC3: name = "状态"; f.Api = "SdkInstallationDetailsBleClient.getConnectedStatus"; decoder = "ENBLEChargeNetworkUnPack.parseGetConnectedStatusResponse"; doc = new[] { 12, 13, 19, 20 }; break;
                 case 0xC5: name = "设备基础信息"; method = set ? "" : "getDeviceBasicInfo"; decoder = "ENBLEChargeInfoUnPack.parseGetDeviceBasicInfoResponse"; doc = new[] { 13 }; break;
+                // Names from the parameter address list of protocol V1.14; their payloads are shown raw.
+                case 0x0E: name = "充电记录 / 恢复出厂"; doc = new int[0]; break;
+                case 0x10: name = "APP 写入卡号"; doc = new int[0]; break;
+                case 0x5E: name = "SIM 卡参数"; doc = new int[0]; break;
+                case 0xC0: name = "APP 设置卡号（LocalList）"; doc = new int[0]; break;
+                case 0xC1: name = "APP 查询卡号（LocalList）"; doc = new int[0]; break;
+                case 0xC4: name = "桩配置项"; doc = new int[0]; break;
+                case 0xC6: name = "OCPP 协议与安全配置"; doc = new int[0]; break;
+                case 0xC7: name = "EMS 连接设置"; doc = new int[0]; break;
+                case 0xC9: name = "单三相切换开关"; doc = new int[0]; break;
+                case 0xCA: name = "以太网设置"; doc = new int[0]; break;
+                case 0xCB: name = "EMS 连接状态"; doc = new int[0]; break;
+                case 0xCC: name = "RCD 测试"; doc = new int[0]; break;
+                case 0xCD: name = "设备支持的 OCPP 版本"; doc = new int[0]; break;
                 default: name = "参数 " + Hex(address) + "（字段未覆盖）"; doc = new int[0]; break;
             }
             if (method.Length > 0) f.Api = "ENBLEChargeInfoService." + method;
@@ -229,7 +712,55 @@ namespace Codex.Ble
             f.Pages = pages.ToArray();
         }
 
+        // The content of a parameter, each field tagged with its row of 参数地址列表1 (the decoders written for the
+        // list tag their own fields with the exact ByteN wording; the older ones get it here from the position).
         private static string ParameterValue(Frame f, int addr, int n, int page, bool set)
+        {
+            int from = f.Fields.Count;
+            string value = ParameterContent(f, addr, n, page, set);
+            string parameter = ListName(addr);
+            if (parameter.Length == 0) return value;
+            for (int i = from; i < f.Fields.Count; i++)
+            {
+                Field field = f.Fields[i];
+                if (field.ListAddress >= 0 || field.Name == "原始数据") continue;
+                field.ListAddress = addr;
+                field.Reference = "参数地址列表1 · " + addr + " " + parameter + " · " + ListBytes(addr, field.Start - 11, field.End - field.Start + 1, n);
+            }
+            return value;
+        }
+
+        // Names of the 参数地址列表1 rows (V1.14) whose content the older decoders read.
+        private static string ListName(int addr)
+        {
+            switch (addr)
+            {
+                case 1: return "SN号";
+                case 2: return "当前时间";
+                case 11: return "设置最大限制电流";
+                case 13: return "桩模式";
+                case 31: return "ATE模式操作";
+                case 66: return "外接设备类型 + 电表变比 + 家庭总线电流";
+                case 75: return "电网类型";
+                case 83: return "过压阈值";
+                case 191: return "参数设置";
+                case 195: return "状态查询";
+                case 197: return "设备基础信息";
+                default: return "";
+            }
+        }
+
+        // How the list row names these bytes: "Byte4", "Byte5-6", or the whole parameter.
+        private static string ListBytes(int addr, int offset, int length, int total)
+        {
+            if (addr == 2)   // the row counts from 1 here: 6 date bytes, then "Byte7：时区参数", "Byte8" 对时方式
+                return offset == 0 && length == 6 ? "年月日时分秒（前 6 字节）" : offset == 6 ? "Byte7：时区参数（第 7 个字节）" : offset == 7 ? "Byte8：对时方式（第 8 个字节）" : "Byte" + (offset + 1);
+            if (addr == 191) return offset == 0 ? "0~31 :key" : "32~127 :Value";
+            if (offset == 0 && length == total) return "整个参数（" + total + " 字节）";
+            return length == 1 ? "Byte" + offset : "Byte" + offset + "-" + (offset + length - 1);
+        }
+
+        private static string ParameterContent(Frame f, int addr, int n, int page, bool set)
         {
             byte[] b = f.Bytes;
             const int p = 11;
@@ -259,6 +790,65 @@ namespace Codex.Ble
                 case 0x0B:
                     if (n != 4) break;
                     return Scaled(f, p, 4, "最大限制电流", 0.1, "A", 10, true);
+                case 0x0E:
+                    if (n != 1) break;
+                    switch (b[p])
+                    {
+                        case 0x11: value = "请求设备上报本地充电记录"; f.Function = "请求充电记录"; break;
+                        case 0x22: value = "删除设备本地充电记录"; f.Function = "删除充电记录"; break;
+                        case 0x33: value = "恢复出厂设置"; f.Function = "恢复出厂设置"; break;
+                        case 0x44: value = "恢复出厂设置（针对 Caro max）"; f.Function = "恢复出厂设置（Caro max）"; break;
+                        case 0x41: value = "清除用户数据（针对 Caro max）"; f.Function = "清除用户数据（Caro max）"; break;
+                        default: value = Unknown(b[p]); break;
+                    }
+                    ListField(f, p, 1, 14, "请求充电记录", "1 字节", "操作", value,
+                        "0x11:请求设备上报本地充电记录 0x22:删除设备本地充电记录 0x33:恢复出厂设置（最大电流、桩模式、本地充电记录、联网 Wi-Fi、蓝牙模式卡号恢复默认） 0x44:恢复出厂设置 （针对caro max） 0x41:清除用户数据 （针对caro max）",
+                        ByteAt(p, b[p]) + "。", "查表：0x11 请求充电记录，0x22 删除充电记录，0x33 恢复出厂设置，0x44 恢复出厂设置（Caro max），0x41 清除用户数据（Caro max）→ " + value + "。");
+                    return value;
+                case 0x10:
+                    if (n < 1) break;
+                    return Cards(f, p, n);
+                case 0x5E:
+                    if (n < 161) break;
+                    return Sim(f, p, n);
+                case 0xC4:
+                    if (n < 2) break;
+                    return Capabilities(f, p, n);
+                case 0xC6:
+                    if (n < 2) break;
+                    {
+                        string version = ListEnum(f, p, 0, 198, "OCPP相关", "Byte0", "OCPP 协议版本", "Byte0:OCPP 协议版本 0:OCPP 1.6 1:OCPP 2.0.1 2:OCPP 2.1", "OCPP 1.6", "OCPP 2.0.1", "OCPP 2.1");
+                        string profile = ListEnum(f, p, 1, 198, "OCPP相关", "Byte1", "Security Profile", "Byte1:Security Profile 0:Profile0,1:Profile1,2:Profile2,3:Profile3", "Profile0", "Profile1", "Profile2", "Profile3");
+                        Raw(f, p + 2, n - 2, 0);
+                        return version + " · " + profile;
+                    }
+                case 0xC7:
+                    if (n < 30) break;
+                    return Ems(f, p, n);
+                case 0xC9:
+                    if (n != 1) break;
+                    return ListEnum(f, p, 0, 201, "单三相切换开关", "Byte0", "单三相切换", "Byte0： 0x00 关闭，按单相充电； 0x01 开启，按三相充电 (仅在11kW机型下，显示此开关。)", "关闭，按单相充电", "开启，按三相充电");
+                case 0xCA:
+                    if (n < 65) break;
+                    return Ethernet(f, p, n);
+                case 0xCB:
+                    if (n != 1) break;
+                    return ListEnum(f, p, 0, 203, "EMS连接状态", "1 字节", "EMS 连接状态", "连接状态 0: 未连接上网络 1: 等待连接 2: 未读到状态 3: 已连接网络", "未连接上网络", "等待连接", "未读到状态", "已连接网络");
+                case 0xCD:
+                    if (n < 1) break;
+                    value = OcppVersions(f, p);
+                    Raw(f, p + 1, n - 1, 0);
+                    return value;
+                case 0xC0:
+                case 0xC1:
+                case 0xCC:
+                    // Held back until the protocol is clear (192/193: card indices do not add up and the add/delete
+                    // codes are missing; 204: whether the 8-byte fault code is the 附录 5.4 bitmap).
+                    ListField(f, p, n, addr, addr == 0xCC ? "RCD测试" : addr == 0xC0 ? "APP设置卡号（locallist）" : "APP查询卡号（locallist）", "整个参数（" + n + " 字节）",
+                        "参数内容（未拆分）", n + " 字节", "参数地址列表1 的这一行还有没对上的地方，先原样显示。",
+                        addr == 0xCC ? "204 RCD 测试：Byte0-Byte7 故障码是不是附录 5.4 的故障位表，协议没写明，先不解析。"
+                            : "192 / 193：协议里卡位序号对不上（4-23 是 20 字节，24-45 却是 22 字节），新增 / 删除的取值也没写，先不解析。");
+                    return "";
                 case 0x0D:
                     if (n != 1) break;
                     return AddEnum(f, p, "桩模式", 10, Modes);
@@ -286,23 +876,7 @@ namespace Codex.Ble
                     return AddEnum(f, p, "过压阈值", 11, "253 V", "262.2 V");
                 case 0xBF:
                     if (n < 32) break;
-                    string key = Ascii(b, p, 32);
-                    Explain(Add(f, p, 32, "参数键", key, "参数地址 191 的前 32 字节。", 12), AsciiSteps(b, p, 32));
-                    if (key == "LightIntensity")
-                    {
-                        f.Function = (set ? "设置" : "查询") + "指示灯亮度";
-                        f.Api = "ENBLEChargeInfoService." + (set ? "set" : "get") + "LightIntensity";
-                        if (!set) f.Decoder = "ENBLEChargeInfoUnPack.parseGetLightIntensityResponse";
-                        if (n == 32 || (!set && f.Command == 0xAA)) { Raw(f, p + 32, n - 32, 23); return ""; }
-                        value = b[p + 32] == 0 ? "关闭" : b[p + 32] == 15 ? "低" : b[p + 32] == 50 ? "中" : b[p + 32] == 100 ? "高" : "原始亮度 " + b[p + 32];
-                        Explain(Add(f, p + 32, 1, "指示灯亮度", value + "（" + b[p + 32] + "）", "安装商 App 枚举 0、15、50、100。通用 SDK 将非内置档位保留为 Custom。", 23),
-                            ByteAt(p + 32, b[p + 32]) + "。", "安装商 App 的档位：0 关闭，15 低，50 中，100 高 → " + b[p + 32] + " 是「" + value + "」。");
-                        Raw(f, p + 33, n - 33, 23);
-                        return value;
-                    }
-                    bool secret = key == "AuthorizationKey" || key == "chargePointID";
-                    Add(f, p + 32, n - 32, "参数值", secret ? "已隐藏" : "字段未覆盖", "参见附录 5.7。", 23, false, secret);
-                    return secret ? "参数值已隐藏" : "";
+                    return KeyValue(f, p, n, set);
                 case 0xC3:
                     if (n < 6) break;
                     return Connected(f, p, n);
@@ -318,6 +892,479 @@ namespace Codex.Ble
             return "";
         }
 
+        // ---------------- Appendix lookups (V1.14 附录 5.1–5.7) ----------------
+
+        private static string AppendixTitle(string number)
+        {
+            switch (number)
+            {
+                case "5.1": return "远程操作指令";
+                case "5.2": return "停充原因";
+                case "5.3": return "桩工作状态";
+                case "5.4": return "桩故障编码";
+                case "5.5": return "桩告警编码";
+                case "5.6": return "预约失败（退出预约）故障码";
+                case "5.7": return "桩端参数设置&查询合集";
+                default: return "";
+            }
+        }
+
+        private static Field Appendix(Field field, string number, int table, string code, string note, int column = -1)
+        {
+            if (field == null) return null;
+            field.Appendix = number;
+            field.AppendixTable = table;
+            field.AppendixCode = code;
+            field.AppendixColumn = column;
+            field.AppendixNote = note;
+            return field;
+        }
+
+        // A code looked up in an appendix table: "参照附录 5.2 停充原因：1 → APP 停充".
+        private static Field AppendixCode(Field field, string number, int table, int code, string name, string tableName = "", bool hex = false)
+        {
+            string codeText = hex ? Hex(code) : code.ToString(Culture);
+            return Appendix(field, number, table, codeText, "参照附录 " + number + " " + AppendixTitle(number) + (tableName.Length > 0 ? "（" + tableName + "）" : "") + "：" + codeText + " → " + name);
+        }
+
+        // 附录 5.3 has the domestic table first; the SDK and chargeIn read the OCPP table (the second).
+        private static Field WorkAppendix(Field field, int value)
+        {
+            return AppendixCode(field, "5.3", 1, value, value >= 1 && value < Work.Length ? Work[value] : "附录里没有这个值（SDK 遇到未知值回退 Available）", "OCPP 桩", true);
+        }
+
+        // A bit map looked up in 附录 5.4 / 5.5 (a row per bit, a column per byte): every set bit named, the first framed.
+        private static Field BitAppendix(Field field, byte[] b, int start, int count, string number, string group, string[][] names, string tableName)
+        {
+            if (field == null) return null;
+            var hits = new List<string>();
+            int firstByte = -1, firstBit = -1;
+            for (int i = 0; i < count; i++)
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    if ((b[start + i] & (1 << bit)) == 0) continue;
+                    if (firstByte < 0) { firstByte = i; firstBit = bit; }
+                    string name = i < names.Length ? names[i][bit] : null;
+                    hits.Add(group + "[" + i + "] Bit" + bit + " " + (name ?? "预留"));
+                }
+            string title = "参照附录 " + number + " " + AppendixTitle(number) + "（" + tableName + "，每一列是一个字节 " + group + "[0]–[" + (count - 1) + "]，每一行是一位 Bit0–Bit7）";
+            return Appendix(field, number, 1, firstByte < 0 ? "" : "Bit" + firstBit,
+                hits.Count == 0 ? title + "：没有置 1 的位" : title + "：" + String.Join("；", hits), firstByte < 0 ? -1 : firstByte + 1);
+        }
+
+        // 附录 5.6 预约失败（退出预约）故障码; null for a code it does not list.
+        private static string ReserveFailure(int code)
+        {
+            switch (code)
+            {
+                case 0: return "成功";
+                case 0x13: return "桩禁用";
+                case 0x56: return "桩故障";
+                case 0x57: return "桩停充";
+                case 0x58: return "初始态";
+                case 0x59: return "桩自检";
+                case 0x5A: return "充电中";
+                case 0x5B: return "预约";
+                case 0x5C: return "空闲态（未插枪）";
+                case 0x5D: return "模式切换-退出预约";
+                case 0x5E: return "拔枪-退出预约";
+                case 0x5F: return "手动取消（APP 远程取消）";
+                default: return null;
+            }
+        }
+
+        private const string ReserveTable = "0 成功，0x13 桩禁用，0x56 桩故障，0x57 桩停充，0x58 初始态，0x59 桩自检，0x5A 充电中，0x5B 预约，0x5C 空闲态（未插枪），0x5D 模式切换-退出预约，0x5E 拔枪-退出预约，0x5F 手动取消（APP 远程取消）";
+
+        // ---------------- Parameter content by the protocol's 参数地址列表1 (V1.14), byte by byte ----------------
+        // Numbers are little endian (protocol 1.2), strings ASCII padded with 0x00 (as the SDK writes them).
+
+        private static Field ListField(Frame f, int start, int length, int address, string parameter, string bytes, string name, string value, string docLine, params string[] steps)
+        {
+            Field field = Add(f, start, length, name, value, docLine, 0);
+            if (field == null) return null;
+            field.ListAddress = address;
+            field.Reference = "参数地址列表1 · " + address + " " + parameter + " · " + bytes;
+            Explain(field, steps);
+            return field;
+        }
+
+        private static string ListEnum(Frame f, int p, int offset, int address, string parameter, string bytes, string name, string docLine, params string[] options)
+        {
+            int at = p + offset;
+            if (at >= f.Bytes.Length) return "";
+            string value = EnumValue(f.Bytes[at], options);
+            ListField(f, at, 1, address, parameter, bytes, name, value, docLine, EnumSteps(at, f.Bytes[at], options));
+            return value;
+        }
+
+        private static string ListAscii(Frame f, int p, int offset, int length, int address, string parameter, string bytes, string name, string docLine, bool hide = false)
+        {
+            int at = p + offset;
+            if (at + length > f.Bytes.Length) return "";
+            string value = Ascii(f.Bytes, at, length);
+            bool empty = ReadAll(f.Bytes, at, length);
+            Field field = ListField(f, at, length, address, parameter, bytes, name, hide && !empty ? "已隐藏" : empty ? "空" : "\"" + value + "\"", docLine,
+                hide && !empty ? new[] { "这是 ASCII 文本，属于账号或身份信息，工具不显示内容。" } : AsciiSteps(f.Bytes, at, length));
+            if (field != null && hide && !empty) field.Hex = new string('*', length * 3 - 1).Replace("***", "** ");
+            return hide && !empty ? "已隐藏" : value;
+        }
+
+        private static bool ReadAll(byte[] b, int at, int length)
+        {
+            for (int i = at; i < at + length; i++) if (b[i] != 0) return false;
+            return true;
+        }
+
+        private static string ListNumber(Frame f, int p, int offset, int length, int address, string parameter, string bytes, string name, string docLine, double scale, string unit)
+        {
+            int at = p + offset;
+            if (at + length > f.Bytes.Length) return "";
+            ulong raw = ReadNumber(f.Bytes, at, length);
+            string format = scale == 1 ? "0" : scale == 0.1 ? "0.0" : "0.00";
+            string value = (raw * scale).ToString(format, Culture) + (unit.Length > 0 ? " " + unit : "");
+            var steps = new List<string>(NumberSteps(f.Bytes, at, length, (long)raw));
+            if (length > 1) steps.Add("多字节数值按小端读（协议 1.2：低位在前，高位在后）。");
+            if (scale != 1) steps.Add("乘以单位 " + scale.ToString(Culture) + "：" + raw + " × " + scale.ToString(Culture) + " = " + value + "。");
+            ListField(f, at, length, address, parameter, bytes, name, value, docLine, steps.ToArray());
+            return value;
+        }
+
+        private static string Ems(Frame f, int p, int n)
+        {
+            const int a = 199;
+            const string q = "EMS 连接设置";
+            byte[] b = f.Bytes;
+            string on = ListEnum(f, p, 0, a, q, "Byte0", "EMS 功能总开关", "Byte0:EMS 功能总开关 0:关,1:开 （总开关是关的话，不需要下发内容）", "关", "开");
+            string link = ListEnum(f, p, 1, a, q, "Byte1", "连接方式", "Byte1:连接方式 0＝Modbus-TCP；1＝Modbus-RTU", "Modbus-TCP", "Modbus-RTU");
+            string role = ListEnum(f, p, 2, a, q, "Byte2", "桩角色", "Byte2:桩角色 0:桩为服务器,1:桩为客户端", "桩为服务器", "桩为客户端");
+            bool client = b[p + 2] == 1;
+            string ip = ListAscii(f, p, 3, 16, a, q, "Byte3~18", client ? "EMS 对端 IP" : "桩本机 IP", "Byte3~18:服务器：桩本机IP；客户端：EMS对端IP");
+            string port = ListNumber(f, p, 19, 4, a, q, "Byte19~22", client ? "EMS 对端端口" : "监听端口", "Byte19~22:服务器：监听端口，默认8080；客户端：EMS对端端口", 1, "");
+            ListNumber(f, p, 23, 1, a, q, "Byte23", "485 地址", "Byte23：485地址，1字节。1-255", 1, "");
+            ListNumber(f, p, 24, 1, a, q, "Byte24", "Unit ID", "Byte24：Unit ID。1-255", 1, "");
+            ListNumber(f, p, 25, 4, a, q, "Byte25～28", "EMS 离线电流", "Byte25～28：EMS离线电流，单位0.01A", 0.01, "A");
+            string network = ListEnum(f, p, 29, a, q, "Byte29", "EMS 关联的通讯方式", "Byte29：EMS关联的通讯方式 0：wifi 1：以太网", "Wi-Fi", "以太网");
+            Raw(f, p + 30, n - 30, 0);
+            return "总开关" + on + " · " + link + " · " + role + " · " + (ip.Length > 0 ? ip : "IP 空") + ":" + port + " · " + network;
+        }
+
+        private static string Ethernet(Frame f, int p, int n)
+        {
+            const int a = 202;
+            const string q = "以太网设置";
+            string mode = ListEnum(f, p, 0, a, q, "Byte0", "IP 获取方式", "Byte0：IP获取方式，1：静态，2：DHCP（桩作为服务器、客户端均有效）", "未定义", "静态", "DHCP");
+            string ip = ListAscii(f, p, 1, 16, a, q, "Byte1～16", "桩本机 IP", "Byte1～16：桩本机IP，16字节字符串 (DHCP情况下为0x00)");
+            ListAscii(f, p, 17, 16, a, q, "Byte17～32", "子网掩码", "Byte17～32：子网掩码，16字节字符串 (DHCP情况下为0x00)");
+            ListAscii(f, p, 33, 16, a, q, "Byte33～48", "网关", "Byte33～48：网关，16字节字符串 (DHCP情况下为0x00)");
+            ListAscii(f, p, 49, 16, a, q, "Byte49～64", "DNS", "Byte49～64：DNS，16字节字符串 (DHCP情况下为0x00)");
+            Raw(f, p + 65, n - 65, 0);
+            return mode + (ip.Length > 0 ? " · " + ip : "");
+        }
+
+        private static string Sim(Frame f, int p, int n)
+        {
+            const int a = 94;
+            const string q = "SIM卡参数设置";
+            string apn = ListAscii(f, p, 0, 32, a, q, "APN 32 字节", "APN", "APN:32字节");
+            ListAscii(f, p, 32, 64, a, q, "用户名 64 字节", "用户名", "用户名：64字节，可为空", true);
+            ListAscii(f, p, 96, 64, a, q, "密码 64 字节", "密码", "密码：64字节，可为空", true);
+            int auth = f.Bytes[p + 160];
+            string mode = auth == 0 ? "无" : auth == 1 ? "PAP" : auth == 2 ? "CHAP" : auth == 0xFF ? "无效" : Unknown(auth);
+            ListField(f, p + 160, 1, a, q, "认证方式 1 字节", "认证方式", mode, "认证方式：1字节 0x00-----无 0x01-----PAP 0x02----CHAP 0xFF----无效",
+                ByteAt(p + 160, auth) + "。", "查表：0x00 无，0x01 PAP，0x02 CHAP，0xFF 无效 → " + mode + "。");
+            Raw(f, p + 161, n - 161, 0);
+            return "APN " + (apn.Length > 0 ? apn : "空") + " · 认证 " + mode;
+        }
+
+        private static string Capabilities(Frame f, int p, int n)
+        {
+            const int a = 196;
+            const string q = "桩配置项查询";
+            byte[] b = f.Bytes;
+            int flags = b[p];
+            string[] names = { "CT 电流获取", "CT 反向", "4G/Wi-Fi 切换", "PV 设置", "LB 设置", "连接状态查询" };
+            var supported = new List<string>();
+            for (int bit = 0; bit < names.Length; bit++) if ((flags & (1 << bit)) != 0) supported.Add(names[bit]);
+            Field field = ListField(f, p, 1, a, q, "Byte0", "支持的配置项", supported.Count == 0 ? "都不支持" : "支持 " + String.Join("、", supported),
+                "Byte0 每一位一项，0:不支持,1:支持；bit6、bit7 预留", ByteAt(p, flags) + "。每一位是一项，1 支持、0 不支持。");
+            if (field != null)
+            {
+                string[] lines = { "bit0:是否支持CT电流获取", "bit1:是否支持CT反向", "bit2:是否支持4G/wifi切换", "bit3:是否支持PV设置", "bit4:是否支持LB设置", "bit5:是否支持连接状态查询" };
+                for (int bit = 0; bit < names.Length; bit++)
+                    field.Bits.Add(Group(1 << bit, names[bit], lines[bit] + " 0:不支持,1:支持", (flags & (1 << bit)) != 0 ? "支持" : "不支持"));
+            }
+            string pv = ListEnum(f, p, 1, a, q, "Byte1", "PV 版本", "Byte1 PV版本: 1:PV1.0_en+ 2:PV2.0 3:PV2.1 4:PV1.0_Octopus", "未定义", "PV1.0_en+", "PV2.0", "PV2.1", "PV1.0_Octopus");
+            if (n > 2)
+                ListField(f, p + 2, Math.Min(8, n - 2), a, q, "Byte2-9", "预留", Math.Min(8, n - 2) + " 字节", "Byte2-9预留", "预留字节：协议给以后扩展留的位置，现在没有含义。");
+            Raw(f, p + 10, n - 10, 0);
+            return (supported.Count == 0 ? "配置项都不支持" : "支持 " + String.Join("、", supported)) + " · " + pv;
+        }
+
+        private static string OcppVersions(Frame f, int p)
+        {
+            int flags = f.Bytes[p];
+            string[] names = { "OCPP 1.6", "OCPP 2.0.1", "OCPP 2.1" };
+            var supported = new List<string>();
+            for (int bit = 0; bit < names.Length; bit++) if ((flags & (1 << bit)) != 0) supported.Add(names[bit]);
+            string value = supported.Count == 0 ? "都不支持" : "支持 " + String.Join("、", supported);
+            Field field = ListField(f, p, 1, 205, "查询设备支持的 OCPP 版本", "Bit0~2", "支持的 OCPP 版本", value,
+                "Bit0:支持 OCPP 1.6版本 Bit1:支持 OCPP 2.0.1版本 Bit2:支持 OCPP 2.1版本 备注：0不支持，1支持", ByteAt(p, flags) + "。每一位是一个版本，1 支持、0 不支持。");
+            if (field != null)
+                for (int bit = 0; bit < names.Length; bit++)
+                    field.Bits.Add(Group(1 << bit, names[bit], "Bit" + bit + ":支持 " + names[bit] + "版本（0不支持，1支持）", (flags & (1 << bit)) != 0 ? "支持" : "不支持"));
+            return value;
+        }
+
+        private static string Cards(Frame f, int p, int n)
+        {
+            // Address 16: Byte0 the number of cards, then 24 card slots of 20 bytes (481 in all). Card numbers are
+            // shown hidden, like the other identity fields.
+            const int a = 16;
+            const string q = "APP写入卡号";
+            byte[] b = f.Bytes;
+            int count = b[p];
+            ListField(f, p, 1, a, q, "0：卡号数量", "卡号数量", count + " 张", "0：卡号数量", ByteAt(p, count) + " → " + count + " 张卡。");
+            int filled = 0, slots = Math.Min(24, (n - 1) / 20);
+            for (int slot = 0; slot < slots; slot++)
+            {
+                int at = p + 1 + slot * 20;
+                if (!ReadAll(b, at, 20))
+                {
+                    filled++;
+                    Field card = ListField(f, at, 20, a, q, (1 + slot * 20) + "-" + (20 + slot * 20) + "：卡" + (slot + 1), "卡 " + (slot + 1), "已隐藏", "卡" + (slot + 1) + "：20 字节字符串，不足在后面补零",
+                        "卡号是 ASCII 文本，属于身份信息，工具不显示内容。");
+                    if (card != null) card.Hex = new string('*', 20 * 3 - 1).Replace("***", "** ");
+                    continue;
+                }
+                // A run of empty slots is one row.
+                int last = slot;
+                while (last + 1 < slots && ReadAll(b, p + 1 + (last + 1) * 20, 20)) last++;
+                ListField(f, at, (last - slot + 1) * 20, a, q, (1 + slot * 20) + "-" + (20 + last * 20) + "：卡" + (slot + 1) + (slot == last ? "" : "～卡" + (last + 1)),
+                    slot == last ? "卡 " + (slot + 1) + "（空）" : "卡 " + (slot + 1) + "～" + (last + 1) + "（空）", (last - slot + 1) * 20 + " 字节全 0",
+                    "参数内容不足，在后面低位补零", "这些卡位全是 0x00 → 没有写卡号。");
+                slot = last;
+            }
+            Raw(f, p + 1 + slots * 20, n - 1 - slots * 20, 0);
+            return count + " 张卡" + (filled != count ? "（有内容的卡位 " + filled + " 个）" : "");
+        }
+
+        // ---------------- 参数地址 191: "key":"value" as 附录 5.7 lays it out ----------------
+        // A 32-byte ASCII key, then the value; numbers little endian, strings ASCII padded with 0x00 (as the SDK writes
+        // and reads them). The SDK pads the whole content to 128 bytes; a query carries the key and zeros.
+
+        private static Field KeyItem(Frame f, int at, int length, string key, string name, string value, string docLine, params string[] steps)
+        {
+            Field field = Add(f, at, length, name, value, docLine, 23);
+            Explain(field, steps);
+            return Appendix(field, "5.7", 0, key, "参照附录 5.7 · KEY " + key + " · " + docLine);
+        }
+
+        private static string KeyEnum(Frame f, int at, string key, string name, string docLine, params string[] options)
+        {
+            string value = EnumValue(f.Bytes[at], options);
+            KeyItem(f, at, 1, key, name, value, docLine, EnumSteps(at, f.Bytes[at], options));
+            return value;
+        }
+
+        private static string KeyNumber(Frame f, int at, int length, string key, string name, string docLine, double scale, string unit, bool unsetFF = false)
+        {
+            ulong raw = ReadNumber(f.Bytes, at, length);
+            var steps = new List<string>(NumberSteps(f.Bytes, at, length, (long)raw));
+            if (length > 1) steps.Add("多字节数值按小端读（协议 1.2：低位在前，高位在后；SDK 也是这样读写）。");
+            string value;
+            if (unsetFF && raw == (length == 2 ? 0xFFFFUL : 0xFFFFFFFFUL))
+            {
+                value = "不改（全是 0xFF）";
+                steps.Add("全是 0xFF：SDK 不改这一项时填 0xFF（见 CommandSetProduce.getCurrentByte），不是电流值。");
+            }
+            else
+            {
+                string format = scale == 1 ? "0" : scale == 0.1 ? "0.0" : "0.00";
+                value = (raw * scale).ToString(format, Culture) + (unit.Length > 0 ? " " + unit : "");
+                if (scale != 1) steps.Add("乘以单位 " + scale.ToString(Culture) + "：" + raw + " × " + scale.ToString(Culture) + " = " + value + "。");
+            }
+            KeyItem(f, at, length, key, name, value, docLine, steps.ToArray());
+            return value;
+        }
+
+        private static string KeyText(Frame f, int at, int length, string key, string name, string docLine, bool hide = false)
+        {
+            byte[] b = f.Bytes;
+            bool empty = ReadAll(b, at, length);
+            string text = Ascii(b, at, length);
+            Field field = KeyItem(f, at, length, key, name, empty ? "空" : hide ? "已隐藏" : "\"" + text + "\"", docLine,
+                hide && !empty ? new[] { "这是 ASCII 文本，属于账号或身份信息，工具不显示内容。" } : AsciiSteps(b, at, length));
+            if (field != null && hide && !empty) field.Hex = new string('*', length * 3 - 1).Replace("***", "** ");
+            return empty ? "空" : hide ? "已隐藏" : text;
+        }
+
+        private static string KeyValue(Frame f, int p, int n, bool set)
+        {
+            byte[] b = f.Bytes;
+            string key = Ascii(b, p, 32);
+            f.Key = key;
+            if (key.Length > 0) f.Function = (set ? "设置" : "查询") + "键值参数 " + key;
+            string row = KeyLine(key);
+            Field keyField = Add(f, p, 32, "参数键", key, "参数地址 191 的前 32 字节（0~31 :key），具体 Key 见附录 5.7。", 12);
+            Explain(keyField, AsciiSteps(b, p, 32));
+            Explain(keyField, row.Length > 0 ? "在附录 5.7 里找到 KEY「" + key + "」：" + row + "。" : "附录 5.7 里没有 KEY「" + key + "」，后面的值只原样显示。");
+            Appendix(keyField, "5.7", 0, row.Length > 0 ? key : "", row.Length > 0 ? "参照附录 5.7：KEY " + key + " · " + row : "附录 5.7 里没有 KEY「" + key + "」");
+            if (key == "LightIntensity")
+            {
+                f.Function = (set ? "设置" : "查询") + "指示灯亮度";
+                f.Api = "ENBLEChargeInfoService." + (set ? "set" : "get") + "LightIntensity";
+                if (!set) f.Decoder = "ENBLEChargeInfoUnPack.parseGetLightIntensityResponse";
+            }
+            int v = p + 32, length = n - 32;
+            if (length <= 0) return "";
+            // A query request carries only the key: the value part is zeros.
+            if (!set && f.Command == 0xAA)
+            {
+                Explain(KeyItem(f, v, length, key, "参数值", "查询请求不带值（" + length + " 字节）", "32~127 :Value（查询时为空）"),
+                    "这是查询请求，只带键，值的位置" + (ReadAll(b, v, length) ? "全是 0x00。" : "不是全 0，但查询时设备不看它。"));
+                return "";
+            }
+            int used = 0;
+            string value = "";
+            switch (key)
+            {
+                case "plugAndChargeMsg":
+                    value = KeyEnum(f, v, key, "即插即用", "plugAndChargeMsg uint8_t 1 bytes 0：关闭即插即用功能 1：开启即插即用功能", "关闭即插即用功能", "开启即插即用功能");
+                    used = 1;
+                    break;
+                case "ocppKeyMsg":
+                    if (length < 96) break;
+                    string ocppKey = KeyText(f, v, 50, key, "OCPP 配置键", "ocppKeyMsg 0-49bytes:ocpp配置键");
+                    string ocppValue = KeyText(f, v + 50, 46, key, "配置键信息", "ocppKeyMsg 50-96bytes：配置键信息 （不足补0x00）（共 96 字节，最后一个字节是 95）");
+                    value = ocppKey + " = " + ocppValue;
+                    if (ocppKey == "UnlockConnectorOnEVSideDisconnect")
+                        value += ocppValue == "false" ? "（解锁）" : ocppValue == "true" ? "（上锁）" : "";
+                    used = 96;
+                    break;
+                case "CurrentOfDoubleGun":
+                    if (length < 7) break;
+                    {
+                        int flags = b[v];
+                        string[] names = { "整桩最大电流", "A 枪电流", "B 枪电流" };
+                        var changed = new List<string>();
+                        for (int bit = 0; bit < 3; bit++) if ((flags & (1 << bit)) != 0) changed.Add(names[bit]);
+                        Field flagField = KeyItem(f, v, 1, key, "电流改动标志", changed.Count == 0 ? "都不改" : "改 " + String.Join("、", changed),
+                            "CurrentOfDoubleGun 1byte：电流改动标志字节（控制（2、3）、（4、5）、（6、7）字节）", ByteAt(v, flags) + "。每一位表示后面对应的电流改不改，1 改、0 不改。");
+                        if (flagField != null)
+                        {
+                            flagField.Bits.Add(Group(0x01, "整桩最大电流", "BIT0：是否改动整桩最大电流 0：否 1：是", (flags & 1) != 0 ? "改" : "不改"));
+                            flagField.Bits.Add(Group(0x02, "A 枪电流", "BIT1:是否改动A枪电流 0：否 1：是", (flags & 2) != 0 ? "改" : "不改"));
+                            flagField.Bits.Add(Group(0x04, "B 枪电流", "BIT2:是否改动B枪电流 0：否 1：是", (flags & 4) != 0 ? "改" : "不改"));
+                            flagField.Bits.Add(Unused(0xF8, "预留", "BIT3-BIT7:预留", "预留位"));
+                        }
+                        string max = KeyNumber(f, v + 1, 2, key, "最大电流", "CurrentOfDoubleGun 2byte:最大电流 0.1A", 0.1, "A", true);
+                        KeyNumber(f, v + 3, 2, key, "A 枪电流", "CurrentOfDoubleGun 2byte:A枪电流 0.1A", 0.1, "A", true);
+                        KeyNumber(f, v + 5, 2, key, "B 枪电流", "CurrentOfDoubleGun 2byte:B枪电流 0.1A", 0.1, "A", true);
+                        value = "最大电流 " + max;
+                        used = 7;
+                        // The row lists 7 bytes; the SDK writes 6 more 0xFF and reads the rated currents there in a reply.
+                        if (length >= 13)
+                        {
+                            if (ReadNumber(b, v + 7, 6) == 0xFFFFFFFFFFFFUL)
+                                KeyItem(f, v + 7, 6, key, "补位（SDK）", "6 字节 0xFF", "附录 5.7 这一行只写了 7 字节；SDK 设置时在后面再写 6 个 0xFF（getFFByte(6)）",
+                                    "附录这一行到第 7 字节就结束了，这 6 个 0xFF 是 SDK 补的，不是电流值。");
+                            else
+                            {
+                                const string sdkRated = "附录 5.7 这一行只写了 7 字节；SDK 解析应答时把第 8–13 字节读成额定电流（和 CurrentOfRated 的格式一样，0.1A）";
+                                KeyNumber(f, v + 7, 2, key, "整桩额定电流（SDK）", sdkRated + "：整桩额定电流", 0.1, "A");
+                                KeyNumber(f, v + 9, 2, key, "A 枪额定电流（SDK）", sdkRated + "：A 枪额定电流", 0.1, "A");
+                                KeyNumber(f, v + 11, 2, key, "B 枪额定电流（SDK）", sdkRated + "：B 枪额定电流", 0.1, "A");
+                            }
+                            used = 13;
+                        }
+                    }
+                    break;
+                case "CurrentOfRated":
+                    if (length < 6) break;
+                    value = "整桩额定 " + KeyNumber(f, v, 2, key, "整桩额定电流", "CurrentOfRated 2byte:整桩额定电流 0.1A", 0.1, "A");
+                    KeyNumber(f, v + 2, 2, key, "A 枪额定电流", "CurrentOfRated 2byte:A枪额定电流 0.1A", 0.1, "A");
+                    KeyNumber(f, v + 4, 2, key, "B 枪额定电流", "CurrentOfRated 2byte:B枪额定电流 0.1A", 0.1, "A");
+                    used = 6;
+                    break;
+                case "LightIntensity":
+                    {
+                        int level = b[v];
+                        value = level == 0 ? "关闭" : level == 30 ? "低" : level == 65 ? "中" : level == 100 ? "高" : level == 15 ? "低（大章鱼）" : level == 50 ? "中（大章鱼）" : "原始亮度 " + level;
+                        KeyItem(f, v, 1, key, "指示灯亮度", value + "（" + level + "）",
+                            "LightIntensity uint8_t 1 bytes 0:关闭指示灯 30: 低 65: 中 100: 高 （打开指示灯） 大章鱼安装商APP： 0:关闭 15:低 50:中 100:高",
+                            ByteAt(v, level) + "。", "附录 5.7 的档位：0 关闭，30 低，65 中，100 高；大章鱼安装商 App 用 0 关闭，15 低，50 中，100 高 → " + level + " 是「" + value + "」。");
+                        used = 1;
+                    }
+                    break;
+                case "PosChargingEnable":
+                    value = KeyEnum(f, v, key, "POS 启动充电", "PosChargingEnable uint8_t 1 bytes 0：关闭POS启动充电功能 1：开启POS启动充电功能", "关闭POS启动充电功能", "开启POS启动充电功能");
+                    used = 1;
+                    break;
+                case "CTReverse":
+                    value = KeyEnum(f, v, key, "CT 反向", "CTReverse uint8_t 1 bytes CT反向: 0:关闭(N) 1：打开(P)", "关闭（N）", "打开（P）");
+                    used = 1;
+                    break;
+                case "NetAutoSwitchEnabled":
+                    value = KeyEnum(f, v, key, "4G/Wi-Fi 切换", "NetAutoSwitchEnabled uint8_t 1 bytes 4G/WIFI 切换: 0:关闭 1：打开", "关闭", "打开");
+                    used = 1;
+                    break;
+                case "ctCurrentMsg":
+                    if (length < 4) break;
+                    value = KeyNumber(f, v, 4, key, "CT 电流", "ctCurrentMsg uint32_t 4 bytes 单位:0.01A", 0.01, "A");
+                    used = 4;
+                    break;
+                case "chargePointID":
+                case "AuthorizationKey":
+                    if (length < 40) break;
+                    value = KeyText(f, v, 40, key, key == "chargePointID" ? "OCPP 平台用户名" : "OCPP AuthKey",
+                        key + " String 40bytes " + (key == "chargePointID" ? "OCPP平台用户名信息" : "OCPP AuthKey信息") + "，ASCII码字符串", true);
+                    used = 40;
+                    break;
+                case "chargerIPAddress":
+                    if (length < 16) break;
+                    value = KeyText(f, v, 16, key, "桩的 IP 地址", "chargerIPAddress String 16bytes 获取桩的IP地址，给EMS用的");
+                    used = 16;
+                    break;
+                case "chargerPort":
+                    if (length < 2) break;
+                    value = KeyNumber(f, v, 2, key, "桩的端口", "chargerPort uint16_t 2 bytes 获取桩的端口，给EMS用的", 1, "");
+                    used = 2;
+                    break;
+            }
+            if (used < length)
+            {
+                if (used > 0 && ReadAll(b, v + used, length - used))
+                    Explain(Add(f, v + used, length - used, "补位", (length - used) + " 字节全 0", "SDK 把参数内容补到 128 字节（key 32 + value 96），不足补 0x00。", 23),
+                        "附录 5.7 里这个键的值到这里就结束了，后面全是 0x00，是 SDK 补到 128 字节的补位。");
+                else if (used > 0) Raw(f, v + used, length - used, 23);
+                else Explain(Add(f, v, length, "参数值", length + " 字节", row.Length > 0 ? "长度不够附录 5.7 的格式，原样显示。" : "附录 5.7 里没有这个键，原样显示。", 23),
+                    row.Length > 0 ? "值只有 " + length + " 字节，比附录 5.7 里这个键的格式短，先原样显示。" : "附录 5.7 里没有 KEY「" + key + "」，不知道值怎么拆。");
+            }
+            return value;
+        }
+
+        // The row of 附录 5.7 for a key, in short; "" for a key it does not list.
+        private static string KeyLine(string key)
+        {
+            switch (key)
+            {
+                case "plugAndChargeMsg": return "uint8_t 1 bytes，0 关闭 / 1 开启即插即用";
+                case "ocppKeyMsg": return "uint8_t 96bytes，0-49 OCPP 配置键，50-96 配置键信息";
+                case "CurrentOfDoubleGun": return "uint8_t 7bytes，1 字节改动标志 + 最大电流 / A 枪 / B 枪电流各 2 字节（0.1A）";
+                case "CurrentOfRated": return "uint8_t 6bytes，整桩 / A 枪 / B 枪额定电流各 2 字节（0.1A）";
+                case "LightIntensity": return "uint8_t 1 bytes，指示灯亮度 0 / 30 / 65 / 100（大章鱼 0 / 15 / 50 / 100）";
+                case "PosChargingEnable": return "uint8_t 1 bytes，0 关闭 / 1 开启 POS 启动充电";
+                case "CTReverse": return "uint8_t 1 bytes，CT 反向 0 关闭(N) / 1 打开(P)";
+                case "NetAutoSwitchEnabled": return "uint8_t 1 bytes，4G/WIFI 切换 0 关闭 / 1 打开";
+                case "ctCurrentMsg": return "uint32_t 4 bytes，单位 0.01A";
+                case "chargePointID": return "String 40bytes，OCPP 平台用户名信息";
+                case "AuthorizationKey": return "String 40bytes，OCPP AuthKey 信息";
+                case "chargerIPAddress": return "String 16bytes，桩的 IP 地址（给 EMS 用）";
+                case "chargerPort": return "uint16_t 2 bytes，桩的端口（给 EMS 用）";
+                default: return "";
+            }
+        }
+
         private static string Connected(Frame f, int p, int n)
         {
             byte[] b = f.Bytes;
@@ -328,8 +1375,8 @@ namespace Codex.Ble
                 new[] { ByteAt(p + 2, b[p + 2]) + "。" }.Concat(SignSteps("位置 " + (p + 2) + " 的字节 " + Hex(b[p + 2]), (ulong)b[p + 2], 1, rssi)).Concat(new[]
                 { rssi == 0 ? "0 表示没有信号值（有线网络时就是 0）。" : "信号强度 " + rssi + " dBm，越接近 0 信号越好。" }).ToArray());
             string state = EnumValue(b[p + 3], Work);
-            Explain(Add(f, p + 3, 1, "当前工作状态", state, "见附录 5.3 OCPP 桩状态。SDK 遇未知值回退 Available。", 13), EnumSteps(p + 3, b[p + 3], Work));
-            Explain(Add(f, p + 4, 1, "上一工作状态", EnumValue(b[p + 4], Work), "见附录 5.3。协议未列出 00，SDK 遇未知值回退 Available。", 13), EnumSteps(p + 4, b[p + 4], Work));
+            Explain(WorkAppendix(Add(f, p + 3, 1, "当前工作状态", state, "见附录 5.3 OCPP 桩状态。SDK 遇未知值回退 Available。", 13), b[p + 3]), EnumSteps(p + 3, b[p + 3], Work));
+            Explain(WorkAppendix(Add(f, p + 4, 1, "上一工作状态", EnumValue(b[p + 4], Work), "见附录 5.3。协议未列出 00，SDK 遇未知值回退 Available。", 13), b[p + 4]), EnumSteps(p + 4, b[p + 4], Work));
             string cp = Scaled(f, p + 5, 1, "CP 电压", 0.1, "V", 13, false);
             if (n >= 9)
             {
@@ -388,13 +1435,14 @@ namespace Codex.Ble
                 string label = "故障槽 " + (i + 1) + " · ";
                 bool empty = ReadNumber(b, p, 8) == 0;
                 if (!empty) populated++;
-                Explain(Add(f, p, 8, label + "故障码", Bits(b, p, 8, "Faults", AcFaults), "8 字节 Faults[0]–[7]，每位一个故障，含义见附录 5.4 交流桩错误组（P20–21）。", 16), BitSteps(b, p, 8, "Faults", AcFaults));
+                Explain(BitAppendix(Add(f, p, 8, label + "故障码", Bits(b, p, 8, "Faults", AcFaults), "8 字节 Faults[0]–[7]，每位一个故障，含义见附录 5.4 交流桩错误组（P20–21）。", 16), b, p, 8, "5.4", "Faults", AcFaults, "交流桩错误组代码"), BitSteps(b, p, 8, "Faults", AcFaults));
                 AddEnum(f, p + 8, label + "是否正在发生", 16, "否", "是");
                 Explain(Add(f, p + 9, 6, label + "起始时间", Date(b, p + 9), "YYMMDD-HHMMSS。", 16), DateSteps(b, p + 9));
                 Explain(Add(f, p + 15, 6, label + "结束时间", Date(b, p + 15), "当前故障的结束时间可全零。", 17), DateSteps(b, p + 15));
             }
             Raw(f, 9 + slots * 21, (n - 2) % 21, 17);
             f.Result = slots + " 个故障槽，" + populated + " 个槽设置了故障位";
+            AddCheck(f, "故障记录", "9–" + (8 + slots * 21), slots + " 个槽", populated == 0 ? "所有故障槽都没有故障位" : populated + " 个槽设置了故障位（附录 5.4）", populated == 0 ? "无故障" : "有故障", populated > 0, 9);
             f.Steps = "读取位置 7 的枪号和位置 8 的响应类型，再从位置 9 开始每 21 个字节拆一个故障槽。";
         }
 
@@ -421,8 +1469,9 @@ namespace Codex.Ble
             {
                 Explain(Add(f, 9, 1, "设置结果", action == 1 ? EnumValue(b[9], "失败", "成功") : "此响应类型不适用", "获取和超时上报的结果字节为 0，不表示获取失败。", 17),
                     action == 1 ? EnumSteps(9, b[9], "失败", "成功") : new[] { ByteAt(9, b[9]) + "。", "只有「设置」的应答才看位置 9 的这个字节；获取和超时上报时它是 0，不代表失败。" });
+                if (action == 1) AddCheck(f, "设置结果", "9", b[9].ToString(), "0 失败，1 成功", b[9] == 1 ? "成功" : "失败", b[9] != 1, 9);
                 string work = EnumValue(b[10], Work);
-                Explain(Add(f, 10, 1, "当前工作状态", work, "见附录 5.3 OCPP 桩状态。", 17), EnumSteps(10, b[10], Work));
+                Explain(WorkAppendix(Add(f, 10, 1, "当前工作状态", work, "见附录 5.3 OCPP 桩状态。", 17), b[10]), EnumSteps(10, b[10], Work));
                 f.Result = state + " · " + work;
             }
             int parsed = reply ? 4 : 2;
@@ -441,7 +1490,12 @@ namespace Codex.Ble
             {
                 string gun = "枪号 " + (b[7] & 15);
                 f.Arguments = gun + " · 当前时间 " + Date(b, 8);
-                Explain(Add(f, 7, 1, "枪号 / 应答状态 / 桩连网状态", gun + " · " + ((b[7] & 0x30) == 0 ? "应答成功" : "应答失败") + " · " + EnumValue(b[7] >> 6, "未连接网络", "已连接网络"), "按 0x0F、0x30、0xC0 拆分。", 7),
+                Field requestField = Add(f, 7, 1, "枪号 / 应答状态 / 桩连网状态", gun + " · " + ((b[7] & 0x30) == 0 ? "应答成功" : "应答失败") + " · " + EnumValue(b[7] >> 6, "未连接网络", "已连接网络"), "按 0x0F、0x30、0xC0 拆分。", 7);
+                Groups(requestField,
+                    Group(0x0F, "枪号", "0x0F: 枪号", gun),
+                    Group(0x30, "应答状态", "0x30: 应答状态 00 成功，其他失败", (b[7] & 0x30) == 0 ? "应答成功" : "应答失败", (b[7] & 0x30) != 0),
+                    Group(0xC0, "桩连网状态", "0xC0: 桩连网状态 0 未连接网络，1 已连接网络", EnumValue(b[7] >> 6, "未连接网络", "已连接网络")));
+                Explain(requestField,
                     ByteAt(7, b[7]) + "。这 8 个 0/1 从右往左依次叫 bit0 到 bit7，不同的几位表示不同的内容：",
                     BitPart(b[7], 0, 4) + "，就是 " + (b[7] & 15) + " → " + gun + "。",
                     BitPart(b[7], 4, 2) + " → 00 是应答成功，其他是失败。",
@@ -459,7 +1513,11 @@ namespace Codex.Ble
                     : new[] { "32 个字节全是 0x00 → 没有卡号也没有 VIN（用 App 启动充电时就是空的）。" });
             int start = b[p + 36];
             string startMode = EnumValue(start >> 4, "App 启动", "刷卡启动", "VIN 码", "即插即用");
-            Explain(Add(f, p + 36, 1, "枪号 / 启动模式", "枪号 " + (start & 3) + " · " + startMode, "低两位枪号，高四位启动模式。", 5),
+            Field gunField = Add(f, p + 36, 1, "枪号 / 启动模式", "枪号 " + (start & 3) + " · " + startMode, "低两位枪号，高四位启动模式。", 5);
+            Groups(gunField,
+                Group(0x03, "枪号", "低两位（0x03）: 枪号", "枪号 " + (start & 3)),
+                Group(0xF0, "启动模式", "高四位（0xF0）: 启动模式 0 App 启动 1 刷卡启动 2 VIN 码 3 即插即用", startMode));
+            Explain(gunField,
                 ByteAt(p + 36, start) + "。这 8 个 0/1 从右往左依次叫 bit0 到 bit7：",
                 BitPart(start, 0, 2) + "，就是 " + (start & 3) + " → 枪号 " + (start & 3) + "。",
                 BitPart(start, 4, 4) + "，就是 " + (start >> 4) + " → 查表：0 App 启动，1 刷卡启动，2 VIN 码，3 即插即用 → " + startMode + "。");
@@ -473,11 +1531,14 @@ namespace Codex.Ble
                     "    去掉最右边 4 位，剩下的部分（bit4–31）= " + (mode >> 4) + " → 模式参数 " + (mode >> 4) + "。"
                 }).ToArray());
             string status = EnumValue(b[p + 41], Work);
-            Explain(Add(f, p + 41, 1, "工作状态", status, "OCPP 桩状态见附录 5.3。", 6), EnumSteps(p + 41, b[p + 41], Work));
+            Explain(WorkAppendix(Add(f, p + 41, 1, "工作状态", status, "OCPP 桩状态见附录 5.3。", 6), b[p + 41]), EnumSteps(p + 41, b[p + 41], Work));
             string faults = Bits(b, p + 42, 8, "Faults", AcFaults);
             string warnings = Bits(b, p + 50, 2, "warnings", AcWarnings);
-            Explain(Add(f, p + 42, 8, "故障位图", faults, "8 字节 Faults[0]–[7]，每位一个故障，置 1 表示正在发生。含义见附录 5.4 交流桩错误组（P20–21）。", 6), BitSteps(b, p + 42, 8, "Faults", AcFaults));
-            Explain(Add(f, p + 50, 2, "告警位图", warnings, "2 字节 warnings[0]–[1]，每位一个告警。含义见附录 5.5 交流桩告警码（P21）。", 6), BitSteps(b, p + 50, 2, "warnings", AcWarnings));
+            Explain(BitAppendix(Add(f, p + 42, 8, "故障位图", faults, "8 字节 Faults[0]–[7]，每位一个故障，置 1 表示正在发生。含义见附录 5.4 交流桩错误组（P20–21）。", 6), b, p + 42, 8, "5.4", "Faults", AcFaults, "交流桩错误组代码"), BitSteps(b, p + 42, 8, "Faults", AcFaults));
+            AddCheck(f, "工作状态", (p + 41).ToString(), Hex(b[p + 41]), status + "（附录 5.3）", "—", false, p + 41);
+            AddCheck(f, "桩故障", (p + 42) + "–" + (p + 49), BitConverter.ToString(b, p + 42, 8).Replace('-', ' '), faults == "无置位" ? "没有故障位置 1" : faults + "（附录 5.4）", faults == "无置位" ? "无故障" : "有故障", faults != "无置位", p + 42);
+            AddCheck(f, "桩告警", (p + 50) + "–" + (p + 51), BitConverter.ToString(b, p + 50, 2).Replace('-', ' '), warnings == "无置位" ? "没有告警位置 1" : warnings + "（附录 5.5）", warnings == "无置位" ? "无告警" : "有告警", warnings != "无置位", p + 50);
+            Explain(BitAppendix(Add(f, p + 50, 2, "告警位图", warnings, "2 字节 warnings[0]–[1]，每位一个告警。含义见附录 5.5 交流桩告警码（P21）。", 6), b, p + 50, 2, "5.5", "warnings", AcWarnings, "交流桩告警码"), BitSteps(b, p + 50, 2, "warnings", AcWarnings));
             Explain(Add(f, p + 52, 6, "开始充电时间", Date(b, p + 52), "全零时表示未记录。", 6), DateSteps(b, p + 52));
             Scaled(f, p + 58, 4, "启动电表读数", 1, "Wh", 6, true);
             Scaled(f, p + 62, 4, "当前电表读数", 1, "Wh", 6, true);
@@ -497,7 +1558,12 @@ namespace Codex.Ble
             Scaled(f, p + 103, 4, "最大电流", 0.1, "A", 7, true);
             AddEnum(f, p + 107, "桩模式", 7, Modes);
             int shown = b[p + 108];
-            Explain(Add(f, p + 108, 1, "状态展示标志", Hex(shown), "位 0 即插即用，位 1 枪锁，位 2 停充后解锁。", 7),
+            Field shownField = Add(f, p + 108, 1, "状态展示标志", Hex(shown), "位 0 即插即用，位 1 枪锁，位 2 停充后解锁。", 7);
+            Groups(shownField,
+                Group(0x01, "即插即用", "位 0: 即插即用", (shown & 1) != 0 ? "开" : "关"),
+                Group(0x02, "枪锁", "位 1: 枪锁", (shown & 2) != 0 ? "开" : "关"),
+                Group(0x04, "停充后解锁", "位 2: 停充后解锁", (shown & 4) != 0 ? "开" : "关"));
+            Explain(shownField,
                 ByteAt(p + 108, shown) + "。这 8 个 0/1 从右往左依次叫 bit0 到 bit7：",
                 BitPart(shown, 0, 1) + " → 即插即用" + ((shown & 1) != 0 ? "开" : "关") + "。",
                 BitPart(shown, 1, 1) + " → 枪锁" + ((shown & 2) != 0 ? "开" : "关") + "。",
@@ -704,6 +1770,29 @@ namespace Codex.Ble
             var field = new Field { Start = start, End = start + length - 1, Name = name, Hex = hex, Value = value, Explanation = explanation, Page = page, IsHeader = header };
             f.Fields.Add(field);
             return field;
+        }
+
+        private static BitGroup Group(int mask, string name, string docLine, string meaning, bool failed = false)
+        {
+            return new BitGroup { Mask = mask, Name = name, DocLine = docLine, Meaning = meaning, Failed = failed };
+        }
+
+        // A line of the protocol that does not apply to this frame (e.g. "只针对查询" in the reply to a setting).
+        private static BitGroup Unused(int mask, string name, string docLine, string why)
+        {
+            return new BitGroup { Mask = mask, Name = name, DocLine = docLine, NotApplied = why };
+        }
+
+        private static void Groups(Field field, params BitGroup[] groups)
+        {
+            if (field != null) field.Bits.AddRange(groups.Where(group => group != null));
+        }
+
+        private static Check AddCheck(Frame f, string name, string position, string raw, string meaning, string outcome, bool failed, int start = -1, bool header = false, string source = "")
+        {
+            var check = new Check { Name = name, Position = position, Raw = raw, Meaning = meaning, Outcome = outcome, Failed = failed, Start = start, Header = header, Source = source };
+            f.Checks.Add(check);
+            return check;
         }
 
         private static void Explain(Field field, params string[] steps)

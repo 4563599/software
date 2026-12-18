@@ -28,6 +28,10 @@ namespace Codex.Ble
         // In a Word original: the table (block index) and its row, and the row's 备注 cell (the protocol's own words).
         public int TableBlock = -1, TableRow = -1;
         public string Remark = "";
+        // What the row's number is, for the viewer's caption: a 序号, or a 参数地址 of 参数地址列表1.
+        public string Kind = "表格序号";
+        // A cell of the row to mark too (grid column, e.g. Faults[1] in an appendix bit table); -1 none.
+        public int Column = -1;
     }
 
     public sealed class ProtocolSection
@@ -396,6 +400,107 @@ namespace Codex.Ble
         public string Title { get; private set; }
         public string Version { get; private set; }
 
+        // 参数地址列表1 (Word original only): the first table headed 参数地址 | 参数定义 …, one row per address. Its rows
+        // are numbered 1000 + their table row, so they can be framed next to the section's own field rows.
+        private List<ProtocolRow> listRows;
+        private ProtocolSection listSection;
+        private int listBlock = -1;
+
+        /// <summary>The section holding 参数地址列表1 (null without a Word original or without the table).</summary>
+        public ProtocolSection ListSection { get { ReadList(); return listSection; } }
+
+        /// <summary>The row of 参数地址列表1 for a parameter address (decimal, as the table writes it), or null.</summary>
+        public ProtocolRow FindListRow(int address)
+        {
+            ReadList();
+            string number = address.ToString(CultureInfo.InvariantCulture);
+            return listRows.FirstOrDefault(row => row.Number == number);
+        }
+
+        /// <summary>
+        /// A row of an appendix table (Word original only): the table-th table of the section numbered number, the
+        /// row whose first cell is code ("0x5C" and "92" match, "B/it1" reads as "Bit1", a 5.7 key as written).
+        /// Column (a cell to mark in the row) is a grid column; -1 none. Null when not found.
+        /// </summary>
+        public ProtocolRow FindAppendixRow(string number, int table, string code, int column = -1)
+        {
+            ProtocolSection section = FindNumber(number);
+            int first;
+            if (blocks == null || section == null || String.IsNullOrEmpty(code) || !sectionBlock.TryGetValue(section, out first)) return null;
+            int seen = 0;
+            for (int b = first + 1; b < SectionEnd(section); b++)
+            {
+                List<List<DocxCell>> rows = blocks[b].Rows;
+                if (rows == null) continue;
+                if (seen++ != table) continue;
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    DocxCell lead = rows[r].FirstOrDefault(cell => !cell.Merged);
+                    if (lead == null || lead.Column != 0 || !SameCode(lead.Text, code)) continue;
+                    // The cell that names it: the byte's column in a bit table, else the cell after the code.
+                    DocxCell name = column >= 0 ? CellAt(rows[r], column) : rows[r].FirstOrDefault(cell => !cell.Merged && cell.Column > 0);
+                    return new ProtocolRow { Number = code, Name = name == null ? "" : Regex.Replace(name.Text, "\\s+", " ").Trim(), Kind = "附录 " + number + " ·",
+                        Start = -1, Length = -1, Index = CellRowIndex(b, r), TableBlock = b, TableRow = r, Column = column };
+                }
+                return null;
+            }
+            return null;
+        }
+
+        // Every table row of a Word original can be framed: field rows and list rows have their own numbers, others this.
+        private static int CellRowIndex(int block, int row) { return 100000 + block * 1000 + row; }
+
+        private static bool SameCode(string text, string code)
+        {
+            string a = Regex.Replace(text ?? "", "[^0-9A-Za-z_\\[\\]]", ""), c = Regex.Replace(code ?? "", "[^0-9A-Za-z_\\[\\]]", "");
+            if (String.Equals(a, c, StringComparison.OrdinalIgnoreCase)) return true;
+            long x, y;
+            return CodeNumber(a, out x) && CodeNumber(c, out y) && x == y;
+        }
+
+        private static bool CodeNumber(string text, out long value)
+        {
+            if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                return Int64.TryParse(text.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+            return Int64.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+        }
+
+        private void ReadList()
+        {
+            if (listRows != null) return;
+            listRows = new List<ProtocolRow>();
+            if (blocks == null) return;
+            for (int b = 0; b < blocks.Count && listBlock < 0; b++)
+            {
+                List<List<DocxCell>> table = blocks[b].Rows;
+                if (table == null || table.Count < 2 || table[0].Count == 0 || table[0][0].Text.Trim() != "参数地址") continue;
+                listBlock = b;
+                int addressColumn = table[0][0].Column;
+                DocxCell name = table[0].FirstOrDefault(cell => cell.Text.Trim() == "参数定义");
+                // The table may go on in a second table without a header (V1.14: 201-205 after an empty paragraph).
+                for (int part = b, first = 1; part < blocks.Count; part++, first = 0)
+                {
+                    List<List<DocxCell>> rows = blocks[part].Rows;
+                    if (rows == null)
+                    {
+                        if (blocks[part].Text.Trim().Length == 0) continue;
+                        break;
+                    }
+                    DocxCell lead = rows.Count == 0 ? null : CellAt(rows[0], addressColumn);
+                    if (part != b && (lead == null || !Regex.IsMatch(lead.Text.Trim(), "^\\d+$"))) break;
+                    for (int r = first; r < rows.Count; r++)
+                    {
+                        DocxCell address = CellAt(rows[r], addressColumn);
+                        if (address == null || address.Merged || !Regex.IsMatch(address.Text.Trim(), "^\\d+$")) continue;
+                        DocxCell nameCell = name == null ? null : CellAt(rows[r], name.Column);
+                        listRows.Add(new ProtocolRow { Number = address.Text.Trim(), Name = nameCell == null ? "" : Regex.Replace(nameCell.Text, "\\s+", " ").Trim(), Kind = "参数地址列表1 · 参数地址",
+                            Start = -1, Length = -1, Index = 1000 + listRows.Count, TableBlock = part, TableRow = r });
+                    }
+                }
+            }
+            if (listBlock >= 0) listSection = Sections.LastOrDefault(section => sectionBlock.ContainsKey(section) && sectionBlock[section] <= listBlock);
+        }
+
         private sealed class DocxCell
         {
             public string Text = "";
@@ -597,6 +702,7 @@ namespace Codex.Ble
         private string DocxSectionHtml(ProtocolSection section, int highlight)
         {
             var rows = FieldRows(section);
+            ReadList();
             var html = new StringBuilder();
             html.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\" /><style>")
                 .Append("html,body{background:#f4f6fa;margin:0;padding:14px 0 24px 0;font-family:'Microsoft YaHei UI','Noto Sans SC',sans-serif;font-size:14px;color:#1f2937;}")
@@ -623,16 +729,19 @@ namespace Codex.Ble
                 for (int r = 0; r < block.Rows.Count; r++)
                 {
                     ProtocolRow field = rows.FirstOrDefault(item => item.TableBlock == b && item.TableRow == r);
+                    if (field == null) field = listRows.FirstOrDefault(item => item.TableBlock == b && item.TableRow == r);
                     bool head = r == 0 && block.Rows[0].Any(cell => cell.Text == "序号" || cell.Text == "定义" || cell.Text == "参数地址");
                     html.Append("<tr");
-                    if (field != null) html.Append(" data-row=\"").Append(field.Index).Append("\" id=\"row-").Append(field.Index).Append("\" class=\"").Append(field.Index == highlight ? "framed" : "").Append('"');
-                    else if (head) html.Append(" class=\"head\"");
+                    // Other rows (appendix tables) can be framed too, by their place in the document.
+                    int index = field != null ? field.Index : head ? -1 : CellRowIndex(b, r);
+                    if (index >= 0) html.Append(" data-row=\"").Append(index).Append("\" id=\"row-").Append(index).Append("\" class=\"").Append(index == highlight ? "framed" : "").Append('"');
+                    else html.Append(" class=\"head\"");
                     html.Append('>');
                     var cells = block.Rows[r].Where(cell => !cell.Merged).ToList();
                     for (int c = 0; c < cells.Count; c++)
                     {
                         DocxCell cell = cells[c];
-                        html.Append("<td").Append(c == 0 ? " class=\"first\"" : c == cells.Count - 1 ? " class=\"last\"" : "");
+                        html.Append("<td data-col=\"").Append(cell.Column).Append('"').Append(c == 0 ? " class=\"first\"" : c == cells.Count - 1 ? " class=\"last\"" : "");
                         if (cell.Span > 1) html.Append(" colspan=\"").Append(cell.Span).Append('"');
                         if (cell.RowSpan > 1) html.Append(" rowspan=\"").Append(cell.RowSpan).Append('"');
                         html.Append('>').Append(WebUtility.HtmlEncode(cell.Text)).Append("</td>");
@@ -768,7 +877,7 @@ namespace Codex.Ble
             if (section == null) return;
             framed = row;
             pages.Text = document.PageRange(section) + (row != null
-                ? "   ·   红框：表格序号 " + row.Number + (row.Name.Length > 0 ? "（" + row.Name + "）" : "")
+                ? "   ·   红框：" + row.Kind + " " + row.Number + (row.Name.Length > 0 ? "（" + row.Name + "）" : "")
                 : "   ·   只显示这个标题下的内容，按 Ctrl+F 查找，Ctrl+滚轮缩放");
             if (section == shown && loaded)
             {
@@ -792,11 +901,15 @@ namespace Codex.Ble
             // Hide every frame, show the chosen row's and scroll it to just under the top of the view.
             if (browser.Document == null) return;
             // A Word original frames the table row itself (tr[data-row]); the PDF HTML has a frame box per row (.hit).
-            string script = "(function(i){var all=document.querySelectorAll('.hit');for(var k=0;k<all.length;k++)all[k].style.display=(all[k].getAttribute('data-row')==String(i))?'block':'none';"
+            // A cell of the framed row (an appendix bit table's byte column) is marked yellow as well.
+            string script = "(function(i,c){var all=document.querySelectorAll('.hit');for(var k=0;k<all.length;k++)all[k].style.display=(all[k].getAttribute('data-row')==String(i))?'block':'none';"
                 + "var trs=document.querySelectorAll('tr[data-row]');for(var t=0;t<trs.length;t++)trs[t].className=(trs[t].getAttribute('data-row')==String(i))?'framed':'';"
-                + "var e=document.getElementById('row-'+i);if(!e)return 0;var r=e.getBoundingClientRect();"
+                + "var hs=document.querySelectorAll('td[data-hit]');for(var h=0;h<hs.length;h++){hs[h].removeAttribute('data-hit');hs[h].style.background='';hs[h].style.fontWeight='';}"
+                + "var e=document.getElementById('row-'+i);if(!e)return 0;"
+                + "if(c>=0){var tds=e.getElementsByTagName('td');for(var d=0;d<tds.length;d++)if(tds[d].getAttribute('data-col')==String(c)){tds[d].setAttribute('data-hit','1');tds[d].style.background='#fde68a';tds[d].style.fontWeight='bold';}}"
+                + "var r=e.getBoundingClientRect();"
                 + "var y=r.top+(window.pageYOffset||document.documentElement.scrollTop)-110;window.scrollTo(0,y<0?0:y);return 1;})("
-                + (framed == null ? -1 : framed.Index) + ")";
+                + (framed == null ? -1 : framed.Index) + "," + (framed == null ? -1 : framed.Column) + ")";
             try { browser.Document.InvokeScript("eval", new object[] { script }); } catch (Exception) { }
         }
 

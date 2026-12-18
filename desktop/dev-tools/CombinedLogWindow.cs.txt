@@ -1,0 +1,976 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+namespace Codex.Combined
+{
+    using Codex.Ble;
+    using Codex.NetLog;
+
+    // The app's Bluetooth log and network log in one flow (asked for 2026-12-09): the steps on the left, oldest first as
+    // the page went through them, each marked 蓝牙 or 网络; on the right the picked step as the two tools parse it.
+    public sealed class CombinedLogWindow : Form
+    {
+        private static readonly Dictionary<string, CombinedLogWindow> Windows = new Dictionary<string, CombinedLogWindow>();
+
+        private static readonly Color Paper = Color.White;
+        private static readonly Color Page = Color.FromArgb(244, 246, 250);
+        private static readonly Color Ink = Color.FromArgb(31, 41, 55);
+        private static readonly Color Muted = Color.FromArgb(75, 85, 99);
+        private static readonly Color Faint = Color.FromArgb(107, 114, 128);
+        private static readonly Color Border = Color.FromArgb(222, 227, 235);
+        private static readonly Color Accent = Color.FromArgb(37, 99, 235);
+        private static readonly Color Selected = Color.FromArgb(219, 234, 254);
+        private static readonly Color Band = Color.FromArgb(243, 244, 246);
+        private static readonly Color ErrorInk = Color.FromArgb(185, 28, 28);
+        private static readonly Color FailBack = Color.FromArgb(254, 226, 226);
+        private static readonly Color OkInk = Color.FromArgb(21, 128, 61);
+        private static readonly Color OkBack = Color.FromArgb(220, 252, 231);
+        private static readonly Color Match = Color.FromArgb(254, 240, 138);
+        // The two kinds in the colours of their tools' taskbar icons: violet Bluetooth, green globe.
+        private static readonly Color BleInk = Color.FromArgb(109, 40, 217);
+        private static readonly Color BleBack = Color.FromArgb(237, 233, 254);
+        private static readonly Color NetInk = Color.FromArgb(4, 120, 87);
+        private static readonly Color NetBack = Color.FromArgb(209, 250, 229);
+        private static readonly Color KeyInk = Color.FromArgb(29, 78, 216);
+        private static readonly Color StringInk = Color.FromArgb(21, 128, 61);
+        private static readonly Color NumberInk = Color.FromArgb(180, 83, 9);
+        private static readonly Color LiteralInk = Color.FromArgb(124, 58, 237);
+
+        // As in the network log window: Microsoft YaHei UI is hinted for ClearType; bodies in Consolas, Chinese in YaHei.
+        private const string UiFamily = "Microsoft YaHei UI";
+        private static readonly Font Body = new Font(UiFamily, 11F);
+        private static readonly Font Strong = new Font(UiFamily, 11F, FontStyle.Bold);
+        private static readonly Font Small = new Font(UiFamily, 10F);
+        private static readonly Font SmallStrong = new Font(UiFamily, 9.5F, FontStyle.Bold);
+        private static readonly Font ButtonFont = new Font(UiFamily, 10.5F);
+        private static readonly Font Heading = new Font(UiFamily, 15F, FontStyle.Bold);
+        private const float MonoPoints = 10F;
+        private static readonly Font Mono = new Font("Consolas", MonoPoints);
+        private static readonly bool HasIcons = HasFont("Segoe MDL2 Assets");
+        private static readonly Font IconFont = new Font(HasIcons ? "Segoe MDL2 Assets" : UiFamily, HasIcons ? 9F : 11F);
+
+        private const int MaxSteps = 6000;
+        private const string LiveSource = "实时采集";
+
+        /// <summary>Set by the dev tools: the icon and taskbar button of each new window, before it shows.</summary>
+        public static Action<Form> Prepare;
+
+        /// <summary>Set by the dev tools: told the project key when it is picked here (one current project for all
+        /// the tools).</summary>
+        public static Action<string> ProjectChanged;
+
+        /// <summary>Set by the dev tools: opens a step in its own tool ("ble" or "net") with the step's log lines and
+        /// a name for where they came from.</summary>
+        public static Action<string, string[], string> OpenInTool;
+
+        private readonly string adbPath;
+        private readonly string serial;
+        private BleProject project;
+        private readonly LogcatReader reader = new LogcatReader { Filter = FlowParser.Relevant };
+        private FlowParser parser;
+        // Every step, oldest first.
+        private readonly List<Step> steps = new List<Step>();
+        private readonly HashSet<Step> known = new HashSet<Step>();
+        private Step[] shown = new Step[0];
+        private Step selected;
+        private bool reading;
+        private bool switchingProject;
+        private bool selecting;
+        private bool followNewest = true;
+        private bool rawMode;
+        private bool statusShown;
+        // Where the next live read starts (epoch text of the newest line seen) and the lines read at that very time,
+        // so pausing and going on neither loses nor repeats lines (as in the network log window).
+        private string lastEpoch;
+        private double lastEpochValue;
+        private readonly HashSet<string> linesAtLastEpoch = new HashSet<string>();
+        private double? skipUntil;
+        private readonly HashSet<string> skipLines = new HashSet<string>();
+
+        private readonly Timer timer = new Timer { Interval = 80 };
+        private readonly ComboBox projectBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Font = Body, Margin = new Padding(0, 4, 8, 0) };
+        private readonly Button start = ToolButton("开始", true);
+        private readonly Button pause = ToolButton("暂停");
+        private readonly Button clear = ToolButton("清空");
+        private readonly TextBox search = new TextBox { Width = 260, Font = Body, Margin = new Padding(8, 6, 6, 0) };
+        private readonly Button clearSearch = InnerButton("", "×");
+        private readonly CheckBox showBle = new CheckBox { Text = "蓝牙", Checked = true, AutoSize = true, Font = Body, ForeColor = BleInk, Margin = new Padding(6, 7, 0, 0) };
+        private readonly CheckBox showNet = new CheckBox { Text = "网络", Checked = true, AutoSize = true, Font = Body, ForeColor = NetInk, Margin = new Padding(4, 7, 0, 0) };
+        private readonly CheckBox failedOnly = new CheckBox { Text = "只看失败", AutoSize = true, Font = Body, Margin = new Padding(8, 7, 8, 0) };
+        private readonly Label status = TextLabel("", Small, Muted);
+        private readonly ListBox list = new ListBox();
+        private readonly Label count = TextLabel("0 步", Small, Muted);
+        private readonly Button followButton = ToolButton("回到最新", true);
+        private readonly Button copyFlow = ToolButton("复制流程");
+        private readonly Button exportFlow = ToolButton("导出完整流程");
+        private readonly Label title = TextLabel("", Heading, Ink);
+        private readonly Label outcome = new Label { AutoSize = true, Font = Strong, Padding = new Padding(8, 3, 8, 3), Margin = new Padding(6, 6, 0, 0) };
+        private readonly Label info = TextLabel("", Small, Muted);
+        private readonly Button copyStep = ToolButton("复制这一步");
+        private readonly Button rawButton = ToolButton("原始日志");
+        private readonly Button toolButton = ToolButton("在蓝牙日志解析里看");
+        private readonly RichTextBox bodyBox = TextArea();
+        private readonly RichTextBox rawBox = TextArea();
+        private readonly ToolTip tips = new ToolTip { AutoPopDelay = 20000, InitialDelay = 300 };
+
+        public static CombinedLogWindow Open(Form owner, string adbPath, string serial, string deviceName, string projectKey)
+        {
+            string key = serial ?? "";
+            CombinedLogWindow existing;
+            if (Windows.TryGetValue(key, out existing) && !existing.IsDisposed)
+            {
+                existing.SwitchProject(BleProject.Find(projectKey), false);
+                if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+                existing.Activate();
+                return existing;
+            }
+            var window = new CombinedLogWindow(adbPath, key, deviceName, BleProject.Find(projectKey));
+            if (owner != null) window.Icon = owner.Icon;
+            if (Prepare != null) Prepare(window);
+            var area = owner != null ? Screen.FromControl(owner).WorkingArea : Screen.PrimaryScreen.WorkingArea;
+            window.StartPosition = FormStartPosition.Manual;
+            window.MinimumSize = new Size(Math.Min(1080, area.Width - 32), Math.Min(620, area.Height - 28));
+            window.Size = new Size(Math.Min(1500, area.Width - 32), Math.Min(940, area.Height - 28));
+            window.Location = new Point(area.Left + (area.Width - window.Width) / 2, area.Top + (area.Height - window.Height) / 2);
+            Windows[key] = window;
+            window.FormClosed += delegate { Windows.Remove(key); };
+            if (owner != null) window.Show(owner); else window.Show();
+            return window;
+        }
+
+        /// <summary>Switches every open window to the project (picked in the tool window or another log tool).</summary>
+        public static void ApplyProject(string projectKey)
+        {
+            foreach (var window in Windows.Values.ToArray())
+                if (!window.IsDisposed) window.SwitchProject(BleProject.Find(projectKey), false);
+        }
+
+        /// <summary>Parses log lines handed over from elsewhere (and from tests).</summary>
+        public void ImportLog(string[] lines, string source)
+        {
+            if (lines != null && lines.Length > 0) ImportLines(lines, String.IsNullOrEmpty(source) ? "日志" : source);
+        }
+
+        /// <summary>The steps in the list as shown, oldest first (for tests).</summary>
+        public Step[] ShownSteps { get { return shown; } }
+
+        private CombinedLogWindow(string sdkAdbPath, string deviceSerial, string deviceName, BleProject startProject)
+        {
+            adbPath = sdkAdbPath;
+            serial = deviceSerial;
+            project = startProject ?? BleProject.Octopus;
+            parser = new FlowParser(project, LiveSource);
+            Text = "综合日志解析 · 开发工具";
+            Font = Body;
+            BackColor = Page;
+            ForeColor = Ink;
+            KeyPreview = true;
+
+            var root = Stack();
+            Rows(root, 54, 30, 0);
+            string phone = String.IsNullOrEmpty(serial) ? "未选择手机" : String.IsNullOrEmpty(deviceName) ? serial : deviceName.Contains(serial) ? deviceName : deviceName + " · " + serial;
+            var tools = Flow();
+            tools.Padding = new Padding(10, 8, 0, 0);
+            var projectLabel = new Label { AutoSize = true, Text = "项目", Font = Body, ForeColor = Muted, Margin = new Padding(0, 7, 6, 0) };
+            projectBox.Items.AddRange(BleProject.All.Cast<object>().ToArray());
+            projectBox.SelectedItem = project;
+            projectBox.SelectedIndexChanged += delegate
+            {
+                var picked = projectBox.SelectedItem as BleProject;
+                if (!switchingProject && picked != null) SwitchProject(picked, true);
+            };
+            var pasted = ToolButton("粘贴日志");
+            pasted.Click += delegate { PasteLogs(); };
+            var opened = ToolButton("打开日志文件");
+            opened.Click += delegate { OpenLogFiles(); };
+            search.TextChanged += delegate { UpdateSearchButton(); RefreshList(); ShowStep(selected); };
+            search.Controls.Add(clearSearch);
+            search.HandleCreated += delegate { UpdateSearchButton(); };
+            clearSearch.Click += delegate { search.Clear(); search.Focus(); };
+            showBle.CheckedChanged += delegate { RefreshList(); };
+            showNet.CheckedChanged += delegate { RefreshList(); };
+            failedOnly.CheckedChanged += delegate { RefreshList(); };
+            var phoneLabel = new Label { AutoSize = true, Text = "实时采集：" + phone, Font = Body, ForeColor = Muted, Margin = new Padding(6, 7, 0, 0) };
+            tools.Controls.AddRange(new Control[] { projectLabel, projectBox, start, pause, clear, pasted, opened, search, showBle, showNet, failedOnly, phoneLabel });
+            root.Controls.Add(tools, 0, 0);
+            status.Padding = new Padding(14, 0, 0, 0);
+            root.Controls.Add(status, 0, 1);
+
+            var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(8, 0, 8, 8) };
+            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
+            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
+            columns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            columns.Controls.Add(BuildList(), 0, 0);
+            columns.Controls.Add(BuildDetail(), 1, 0);
+            root.Controls.Add(columns, 0, 2);
+            Controls.Add(root);
+            EnableFileDrop(this);
+
+            SetCueBanner(search, "搜索两种日志：指令、字段、URL、返回内容");
+            tips.SetToolTip(search, "空格分隔多个词，每个词都要出现；蓝牙找指令名、字段、报文 HEX，网络找 URL、参数、返回内容");
+            tips.SetToolTip(clearSearch, "清除搜索（Esc）");
+            tips.SetToolTip(showBle, "显示蓝牙收发（指令、应答、设备上报、连接）");
+            tips.SetToolTip(showNet, "显示网络请求（HttpLog）");
+            tips.SetToolTip(failedOnly, "只显示失败、超时、解析异常的蓝牙指令和失败、出错的网络请求");
+            tips.SetToolTip(copyFlow, "把列表里显示的每一步复制成一行文字（序号、时间、蓝牙/网络、名称、结果）");
+            tips.SetToolTip(exportFlow, "把列表里显示的每一步连同完整解析（蓝牙逐字段、网络请求和响应）保存成文本文件");
+            tips.SetToolTip(rawButton, "看这一步在日志里的原始行");
+            tips.SetToolTip(toolButton, "把这一步的日志行交给它自己的工具，看字段表、HEX、协议原文或请求树形视图");
+            start.Click += delegate { StartCapture(); };
+            pause.Click += delegate { PauseCapture(); };
+            clear.Click += delegate { ClearSteps(); };
+            copyFlow.Click += delegate { CopyFlow(); };
+            exportFlow.Click += delegate { ExportFlow(); };
+            copyStep.Click += delegate
+            {
+                if (selected != null) CopyText(FlowText.Summary(selected) + Environment.NewLine + Environment.NewLine + FlowText.Detail(selected).Text.Replace("\n", Environment.NewLine), "这一步");
+            };
+            rawButton.Click += delegate { rawMode = !rawMode; ShowStep(selected); };
+            toolButton.Click += delegate { OpenSelectedInTool(); };
+            timer.Tick += delegate { ReadCapture(); };
+            KeyDown += (sender, args) =>
+            {
+                if (args.Control && args.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); args.Handled = true; }
+                else if (args.KeyCode == Keys.Escape && search.Focused && search.TextLength > 0) { search.Clear(); args.Handled = true; }
+            };
+            Shown += delegate { if (CanCapture()) StartCapture(); };
+            FormClosed += delegate { timer.Stop(); timer.Dispose(); reader.Dispose(); };
+            SetStatus(String.IsNullOrEmpty(serial) ? "没有选择手机：可以粘贴日志、打开日志文件，或把日志文件拖进窗口（可以一次选多个文件，按时间合在一起）。" : "正在启动实时采集…", false);
+            UpdateCaptureControls();
+            ShowStep(null);
+        }
+
+        private Control BuildList()
+        {
+            var layout = Stack();
+            layout.Margin = new Padding(0, 0, 6, 0);
+            layout.Padding = new Padding(9);
+            layout.BackColor = Paper;
+            Rows(layout, 36, 0);
+            var head = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, Margin = Padding.Empty };
+            head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int column = 0; column < 4; column++) head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var caption = TextLabel("流程（最新在上）", Strong, Ink);
+            caption.AutoEllipsis = true;
+            head.Controls.Add(caption, 0, 0);
+            count.AutoSize = true;
+            count.Dock = DockStyle.Right;
+            count.TextAlign = ContentAlignment.MiddleRight;
+            count.Margin = new Padding(6, 0, 6, 0);
+            head.Controls.Add(count, 1, 0);
+            followButton.Visible = false;
+            followButton.Click += delegate { followNewest = true; UpdateFollowButton(); if (shown.Length > 0) SelectStep(shown[0]); };
+            foreach (var button in new[] { followButton, copyFlow, exportFlow })
+            {
+                button.Font = Small;
+                button.Margin = new Padding(0, 0, 6, 2);
+            }
+            head.Controls.Add(followButton, 2, 0);
+            head.Controls.Add(copyFlow, 3, 0);
+            head.Controls.Add(exportFlow, 4, 0);
+            layout.Controls.Add(head, 0, 0);
+            list.Dock = DockStyle.Fill;
+            list.IntegralHeight = false;
+            list.BorderStyle = BorderStyle.FixedSingle;
+            list.DrawMode = DrawMode.OwnerDrawFixed;
+            list.ItemHeight = 60;
+            list.DrawItem += DrawStepRow;
+            list.SelectedIndexChanged += delegate
+            {
+                if (selecting) return;
+                // Picking the newest step follows new ones again; any other step stays put.
+                followNewest = list.SelectedIndex == 0;
+                UpdateFollowButton();
+                ShowStep(list.SelectedItem as Step);
+            };
+            list.Resize += delegate { list.Invalidate(); };
+            layout.Controls.Add(list, 0, 1);
+            return layout;
+        }
+
+        private Control BuildDetail()
+        {
+            var detail = Stack();
+            detail.Padding = new Padding(12, 8, 12, 10);
+            detail.BackColor = Paper;
+            Rows(detail, 46, 26, 40, 0);
+            var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            title.AutoEllipsis = true;
+            heading.Controls.Add(title, 0, 0);
+            heading.Controls.Add(outcome, 1, 0);
+            detail.Controls.Add(heading, 0, 0);
+            info.AutoEllipsis = true;
+            detail.Controls.Add(info, 0, 1);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty };
+            foreach (var button in new[] { copyStep, rawButton, toolButton })
+            {
+                button.Font = Small;
+                button.Margin = new Padding(0, 4, 6, 0);
+            }
+            actions.Controls.AddRange(new Control[] { copyStep, rawButton, toolButton });
+            detail.Controls.Add(actions, 0, 2);
+            var body = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            bodyBox.Margin = new Padding(0, 6, 0, 0);
+            rawBox.Visible = false;
+            rawBox.WordWrap = false;
+            body.Controls.Add(bodyBox);
+            body.Controls.Add(rawBox);
+            detail.Controls.Add(body, 0, 3);
+            return detail;
+        }
+
+        // ---- capture ----
+
+        private bool CanCapture()
+        {
+            return !String.IsNullOrWhiteSpace(adbPath) && !String.IsNullOrWhiteSpace(serial);
+        }
+
+        private void StartCapture()
+        {
+            if (reading || !CanCapture()) return;
+            try
+            {
+                // The first start also takes what the phone still keeps in its log buffer, so a page gone through
+                // before the window opened shows up too; going on after a pause starts from the newest line read.
+                skipUntil = null;
+                skipLines.Clear();
+                if (lastEpoch != null)
+                {
+                    skipUntil = lastEpochValue;
+                    foreach (string line in linesAtLastEpoch) skipLines.Add(line);
+                }
+                reader.Start(adbPath, serial, project.Package, lastEpoch);
+                reading = true;
+                statusShown = false;
+                timer.Start();
+                SetStatus("正在连接手机，读取「" + project.Name + "」的蓝牙和网络日志…", false);
+            }
+            catch (Exception error)
+            {
+                SetStatus("无法开始实时采集：" + error.Message, true);
+            }
+            UpdateCaptureControls();
+        }
+
+        private void PauseCapture()
+        {
+            reader.Stop();
+            reading = false;
+            timer.Stop();
+            DrainCapture();
+            SetStatus("已暂停。点「开始」从暂停的地方接着读。", false);
+            UpdateCaptureControls();
+        }
+
+        private void ReadCapture()
+        {
+            DrainCapture();
+            string error;
+            var problems = new List<string>();
+            for (int index = 0; index < 50 && reader.TryReadError(out error); index++)
+                if (!String.IsNullOrWhiteSpace(error) && !error.StartsWith("* daemon ", StringComparison.OrdinalIgnoreCase)) problems.Add(error);
+            if (problems.Count > 0) SetStatus("adb：" + String.Join(" ", problems).Trim(), true);
+            if (reading && !statusShown && reader.Ready)
+            {
+                statusShown = true;
+                if (reader.FilteredPackage != null)
+                    SetStatus("实时读取中 · 只读 " + reader.FilteredPackage + " 的蓝牙和网络日志（包括手机日志缓存里已有的）", false);
+                else if (!String.IsNullOrEmpty(project.Package))
+                    SetStatus("手机上没找到 " + project.Package + "，正在读取所有 App 的蓝牙和网络日志", false);
+            }
+            if (reading && reader.HasExited)
+            {
+                reading = false;
+                timer.Stop();
+                SetStatus("adb logcat 已结束（退出码 " + (reader.ExitCode.HasValue ? reader.ExitCode.Value.ToString() : "未知") + "）。请检查手机连接后重新开始。", true);
+                UpdateCaptureControls();
+            }
+        }
+
+        private static readonly Regex EpochPrefix = new Regex(@"^\s*(\d{9,12}\.\d+)\s", RegexOptions.Compiled);
+
+        private void DrainCapture()
+        {
+            var changed = new List<Step>();
+            string line;
+            for (int index = 0; index < 4000 && reader.TryRead(out line); index++)
+            {
+                Match epoch = EpochPrefix.Match(line);
+                if (epoch.Success)
+                {
+                    double value;
+                    if (Double.TryParse(epoch.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value))
+                    {
+                        // Lines up to where the last read stopped were already taken.
+                        if (skipUntil.HasValue && (value < skipUntil.Value || (value == skipUntil.Value && skipLines.Contains(line)))) continue;
+                        if (value != lastEpochValue || lastEpoch == null) linesAtLastEpoch.Clear();
+                        lastEpoch = epoch.Groups[1].Value;
+                        lastEpochValue = value;
+                        linesAtLastEpoch.Add(line);
+                    }
+                }
+                changed.AddRange(parser.Feed(line));
+            }
+            if (changed.Count > 0) AcceptChanges(changed);
+        }
+
+        private void ClearSteps()
+        {
+            steps.Clear();
+            known.Clear();
+            parser = new FlowParser(project, LiveSource);
+            selected = null;
+            followNewest = true;
+            RefreshList();
+            ShowStep(null);
+            SetStatus(reading ? "已清空，继续读取新的日志。" : "已清空。", false);
+        }
+
+        private void SwitchProject(BleProject picked, bool notify)
+        {
+            if (picked == null || picked == project) return;
+            project = picked;
+            switchingProject = true;
+            try { projectBox.SelectedItem = picked; } finally { switchingProject = false; }
+            if (notify && ProjectChanged != null)
+            {
+                try { ProjectChanged(picked.Key); } catch (Exception) { }
+            }
+            // Another app and another Bluetooth log format: the list is read again from the phone's log buffer.
+            bool wasReading = reading;
+            reader.Stop();
+            reading = false;
+            timer.Stop();
+            steps.Clear();
+            known.Clear();
+            parser = new FlowParser(project, LiveSource);
+            lastEpoch = null;
+            linesAtLastEpoch.Clear();
+            selected = null;
+            followNewest = true;
+            RefreshList();
+            ShowStep(null);
+            SetStatus("已切换到项目「" + picked.Name + "」（" + picked.Package + "）", false);
+            if (wasReading || CanCapture()) BeginInvoke(new Action(StartCapture));
+            UpdateCaptureControls();
+        }
+
+        private void UpdateCaptureControls()
+        {
+            start.Enabled = !reading && CanCapture();
+            pause.Enabled = reading;
+        }
+
+        // ---- import ----
+
+        private void ImportLines(IEnumerable<string> lines, string source)
+        {
+            // A parser of its own, so pasted or opened logs never mix with the live capture's open blocks.
+            var importer = new FlowParser(project, source);
+            var imported = new List<Step>();
+            var unique = new HashSet<Step>();
+            foreach (string line in lines)
+                foreach (var step in importer.Feed(line)) if (unique.Add(step)) imported.Add(step);
+            foreach (var step in importer.EndOfLog()) if (unique.Add(step)) imported.Add(step);
+            AcceptChanges(imported);
+            int ble = imported.Count(step => step.Kind == StepKind.Ble);
+            int net = imported.Count - ble;
+            SetStatus(imported.Count > 0
+                ? source + "：蓝牙 " + ble + " 组、网络 " + net + " 次（蓝牙按「" + project.Name + "」的日志格式）"
+                : source + "：没有找到蓝牙收发记录（「" + project.Name + "」的格式）或 HttpLog 网络日志；如果是另一个项目的日志，先在左上角换项目。", imported.Count == 0);
+        }
+
+        private void ImportFiles(IEnumerable<string> paths)
+        {
+            foreach (string path in paths)
+            {
+                try
+                {
+                    var file = new FileInfo(path);
+                    if (!file.Exists) continue;
+                    if (file.Length > 200L * 1024 * 1024) { SetStatus(file.Name + " 超过 200 MB，没有打开。", true); continue; }
+                    UseWaitCursor = true;
+                    ImportLines(File.ReadLines(path, Encoding.UTF8), file.Name);
+                }
+                catch (Exception error) { SetStatus("无法读取 " + Path.GetFileName(path) + "：" + error.Message, true); }
+                finally { UseWaitCursor = false; }
+            }
+        }
+
+        private void OpenLogFiles()
+        {
+            using (var dialog = new OpenFileDialog { Title = "打开日志文件（可以多选：手机上的蓝牙日志文件和 logcat 日志会按时间合在一起）", Filter = "日志文件 (*.log;*.txt)|*.log;*.txt|所有文件 (*.*)|*.*", Multiselect = true })
+            {
+                if (dialog.ShowDialog(this) == DialogResult.OK) ImportFiles(dialog.FileNames);
+            }
+        }
+
+        private void EnableFileDrop(Control control)
+        {
+            control.AllowDrop = true;
+            control.DragEnter += (sender, args) => args.Effect = args.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            control.DragDrop += (sender, args) =>
+            {
+                var files = args.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files != null) BeginInvoke(new Action(() => ImportFiles(files)));
+            };
+            foreach (Control child in control.Controls) EnableFileDrop(child);
+        }
+
+        private void PasteLogs()
+        {
+            using (var dialog = new Form { Text = "粘贴日志", StartPosition = FormStartPosition.CenterParent, Size = new Size(860, 540), Font = Body })
+            using (var box = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Both, WordWrap = false, Font = Mono, MaxLength = 0 })
+            {
+                var layout = Stack();
+                layout.Padding = new Padding(10);
+                Rows(layout, 48, 0, 42);
+                var hint = TextLabel("可以粘贴 adb logcat 的输出、Android Studio Logcat 里复制的行或日志文件内容。蓝牙收发（按「" + project.Name + "」的格式）和 HttpLog 网络日志都会认出来，按时间排好；其他行会跳过。", Body, Muted);
+                hint.TextAlign = ContentAlignment.TopLeft;
+                layout.Controls.Add(hint, 0, 0);
+                layout.Controls.Add(box, 0, 1);
+                var row = Flow();
+                var parseButton = ToolButton("解析日志", true);
+                parseButton.DialogResult = DialogResult.OK;
+                var cancelButton = ToolButton("取消");
+                cancelButton.DialogResult = DialogResult.Cancel;
+                row.Controls.AddRange(new Control[] { parseButton, cancelButton });
+                layout.Controls.Add(row, 0, 2);
+                dialog.Controls.Add(layout);
+                dialog.CancelButton = cancelButton;
+                if (Clipboard.ContainsText())
+                {
+                    string text = Clipboard.GetText();
+                    if (text.Split('\n').Take(5000).Any(FlowParser.Relevant)) box.Text = text;
+                }
+                if (dialog.ShowDialog(this) != DialogResult.OK || String.IsNullOrWhiteSpace(box.Text)) return;
+                ImportLines(box.Lines, "粘贴的日志");
+            }
+        }
+
+        // ---- list ----
+
+        private void AcceptChanges(IEnumerable<Step> changed)
+        {
+            bool reshow = false;
+            foreach (var step in changed)
+            {
+                if (step == selected) reshow = true;
+                if (known.Add(step)) steps.Add(step);
+            }
+            // Time first; steps of the same moment in the order their lines came.
+            steps.Sort((a, b) =>
+            {
+                int byTime = a.SortTime.CompareTo(b.SortTime);
+                return byTime != 0 ? byTime : a.Order.CompareTo(b.Order);
+            });
+            if (steps.Count > MaxSteps)
+            {
+                foreach (var old in steps.Take(steps.Count - MaxSteps)) known.Remove(old);
+                steps.RemoveRange(0, steps.Count - MaxSteps);
+            }
+            for (int index = 0; index < steps.Count; index++) steps[index].Number = index + 1;
+            RefreshList();
+            if (reshow) ShowStep(selected);
+        }
+
+        private string[] SearchTerms()
+        {
+            return search.Text.ToLowerInvariant().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        private void RefreshList()
+        {
+            string[] terms = SearchTerms();
+            // Newest on top: the list is the steps in reverse.
+            shown = steps.Where(step => (step.Kind == StepKind.Ble ? showBle.Checked : showNet.Checked) && (!failedOnly.Checked || step.Failed)
+                && terms.All(term => step.SearchText.Contains(term))).Reverse().ToArray();
+            int ble = steps.Count(step => step.Kind == StepKind.Ble);
+            string whole = steps.Count + " 步（蓝牙 " + ble + " · 网络 " + (steps.Count - ble) + "）";
+            count.Text = shown.Length == steps.Count ? whole : shown.Length + " / " + whole;
+            Step keep = followNewest ? (shown.Length > 0 ? shown[0] : null) : selected;
+            selecting = true;
+            try
+            {
+                // New steps come in above: the row that was at the top stays at the top while a step is being read.
+                Step topStep = list.TopIndex >= 0 && list.TopIndex < list.Items.Count ? list.Items[list.TopIndex] as Step : null;
+                list.BeginUpdate();
+                list.Items.Clear();
+                list.Items.AddRange(shown.Cast<object>().ToArray());
+                int index = keep == null ? -1 : Array.IndexOf(shown, keep);
+                list.SelectedIndex = index;
+                int top = topStep == null ? -1 : Array.IndexOf(shown, topStep);
+                list.TopIndex = followNewest || top < 0 ? 0 : top;
+                list.EndUpdate();
+            }
+            finally { selecting = false; }
+            if (keep != selected && (followNewest || keep == null)) ShowStep(keep);
+            UpdateFollowButton();
+            copyFlow.Enabled = exportFlow.Enabled = shown.Length > 0;
+        }
+
+        private void SelectStep(Step step)
+        {
+            int index = Array.IndexOf(shown, step);
+            selecting = true;
+            try { list.SelectedIndex = index; } finally { selecting = false; }
+            if (index >= 0) list.TopIndex = Math.Max(0, index - 2);
+            ShowStep(step);
+        }
+
+        /// <summary>The shown step just before this one in time (the row below it).</summary>
+        private Step Before(Step step)
+        {
+            int index = Array.IndexOf(shown, step);
+            return index >= 0 && index + 1 < shown.Length ? shown[index + 1] : null;
+        }
+
+        private void UpdateFollowButton()
+        {
+            followButton.Visible = !followNewest && shown.Length > 0;
+        }
+
+        private void DrawStepRow(object sender, DrawItemEventArgs args)
+        {
+            if (args.Index < 0 || args.Index >= list.Items.Count) return;
+            var step = (Step)list.Items[args.Index];
+            bool isSelected = (args.State & DrawItemState.Selected) != 0;
+            var g = args.Graphics;
+            var bounds = args.Bounds;
+            using (var back = new SolidBrush(isSelected ? Selected : Paper)) g.FillRectangle(back, bounds);
+            using (var line = new Pen(Border)) g.DrawLine(line, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
+            int left = bounds.Left + 6, top = bounds.Top + 8, right = bounds.Right - 8;
+            const TextFormatFlags oneLine = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+            // 序号: the step's place in the whole flow, in a column as wide as the biggest number.
+            int digits = Math.Max(2, steps.Count.ToString().Length);
+            int numberWidth = TextRenderer.MeasureText(g, new string('0', digits), Small, Size.Empty, TextFormatFlags.NoPadding).Width;
+            TextRenderer.DrawText(g, step.Number.ToString(), Small, new Rectangle(left, bounds.Top, numberWidth, bounds.Height - 1), isSelected ? Accent : Faint,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoClipping);
+            using (var line = new Pen(Border)) g.DrawLine(line, left + numberWidth + 7, bounds.Top + 10, left + numberWidth + 7, bounds.Bottom - 11);
+            left += numberWidth + 15;
+
+            // First line: time, 蓝牙 / 网络, the name; the gap since the step above at the right end.
+            int timeWidth = TextRenderer.MeasureText(g, "00:00:00.000", Small, Size.Empty, TextFormatFlags.NoPadding).Width + 10;
+            TextRenderer.DrawText(g, FlowText.TimeText(step.Time), Small, new Rectangle(left, top, timeWidth, 24), Faint, oneLine);
+            left += timeWidth;
+            bool isBle = step.Kind == StepKind.Ble;
+            Size pill = TextRenderer.MeasureText(g, step.KindName, SmallStrong, Size.Empty, TextFormatFlags.NoPadding);
+            var pillRect = new Rectangle(left, top + 2, pill.Width + 12, pill.Height + 4);
+            using (var brush = new SolidBrush(isBle ? BleBack : NetBack)) g.FillRectangle(brush, pillRect);
+            TextRenderer.DrawText(g, step.KindName, SmallStrong, pillRect, isBle ? BleInk : NetInk, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            int textLeft = pillRect.Right + 8;
+            Step before = Before(step);
+            string gap = before != null ? FlowText.Gap(before.Time, step.Time) : "";
+            int gapWidth = gap.Length > 0 ? TextRenderer.MeasureText(g, gap, Small, Size.Empty, TextFormatFlags.NoPadding).Width + 10 : 0;
+            if (gap.Length > 0) TextRenderer.DrawText(g, gap, Small, new Rectangle(right - gapWidth, top, gapWidth, 24), Faint, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            int titleRight = right - gapWidth;
+            Color titleInk = isSelected ? Accent : Ink;
+            if (!isBle && !String.IsNullOrEmpty(step.Net.Method))
+            {
+                string method = step.Net.Method.ToUpperInvariant();
+                int methodWidth = TextRenderer.MeasureText(g, method, SmallStrong, Size.Empty, TextFormatFlags.NoPadding).Width + 6;
+                TextRenderer.DrawText(g, method, SmallStrong, new Rectangle(textLeft, top, methodWidth, 24), Muted, oneLine);
+                textLeft += methodWidth;
+                string path = FitPath(g, step.Net.Path, Body, titleRight - textLeft);
+                TextRenderer.DrawText(g, path, Body, new Rectangle(textLeft, top - 1, Math.Max(0, titleRight - textLeft), 26), titleInk, oneLine | TextFormatFlags.EndEllipsis);
+            }
+            else
+                TextRenderer.DrawText(g, step.Title, Body, new Rectangle(textLeft, top - 1, Math.Max(0, titleRight - textLeft), 26), titleInk, oneLine | TextFormatFlags.EndEllipsis);
+
+            // Second line, under the name: the result in its colour, then round trip, sequence or host.
+            string state;
+            TextStyle style;
+            FlowText.State(step, out state, out style);
+            Color stateInk = style == TextStyle.Error ? ErrorInk : style == TextStyle.Good ? OkInk : Faint;
+            var second = new Rectangle(pillRect.Left, top + 27, right - pillRect.Left, 22);
+            Size stateSize = TextRenderer.MeasureText(g, state, Small, Size.Empty, TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, state, Small, second, stateInk, oneLine);
+            // The file a step came from is in the detail: on every row it would crowd out the round trip.
+            string extras = FlowText.Extras(step);
+            if (extras.Length > 0)
+                TextRenderer.DrawText(g, " · " + extras, Small, new Rectangle(second.Left + stateSize.Width, second.Top, Math.Max(0, second.Width - stateSize.Width), second.Height), Muted, oneLine | TextFormatFlags.EndEllipsis);
+        }
+
+        // A long path loses its leading folders first ("…/SN2026/ems?a=1"): the end names the call.
+        private static string FitPath(Graphics g, string path, Font font, int width)
+        {
+            if (width <= 0 || TextRenderer.MeasureText(g, path, font, Size.Empty, TextFormatFlags.NoPadding).Width <= width) return path;
+            string[] segments = path.Split('/');
+            for (int skip = 1; skip < segments.Length; skip++)
+            {
+                string shorter = "…/" + String.Join("/", segments.Skip(skip));
+                if (TextRenderer.MeasureText(g, shorter, font, Size.Empty, TextFormatFlags.NoPadding).Width <= width) return shorter;
+            }
+            return "…/" + segments[segments.Length - 1];
+        }
+
+        // ---- the picked step ----
+
+        private void ShowStep(Step step)
+        {
+            selected = step;
+            bool has = step != null;
+            copyStep.Enabled = rawButton.Enabled = toolButton.Enabled = has;
+            toolButton.Visible = OpenInTool != null;
+            rawButton.Text = rawMode ? "解析结果" : "原始日志";
+            if (!has)
+            {
+                title.Text = steps.Count == 0 ? "还没有日志" : "在左边选一步";
+                outcome.Visible = false;
+                info.Text = steps.Count == 0
+                    ? "实时采集会读手机上这个项目 App 的蓝牙和网络日志；也可以粘贴、打开或拖入日志文件。"
+                    : "左边每一步按时间先后排列，紫色是蓝牙，绿色是网络；右边是选中这一步的解析。";
+                bodyBox.Clear();
+                rawBox.Clear();
+                bodyBox.Visible = true;
+                rawBox.Visible = false;
+                return;
+            }
+            title.Text = step.Title;
+            string state;
+            TextStyle style;
+            FlowText.State(step, out state, out style);
+            outcome.Text = state;
+            outcome.ForeColor = style == TextStyle.Error ? ErrorInk : style == TextStyle.Good ? OkInk : Muted;
+            outcome.BackColor = style == TextStyle.Error ? FailBack : style == TextStyle.Good ? OkBack : Band;
+            outcome.Visible = true;
+            var parts = new List<string> { "第 " + step.Number + " 步", step.KindName, FlowText.TimeText(step.Time) };
+            Step before = Before(step);
+            if (before != null)
+            {
+                string gap = FlowText.Gap(before.Time, step.Time);
+                if (gap.Length > 0) parts.Add("距上一步 " + gap.Substring(1) + "（" + before.KindName + "：" + before.Title + "）");
+            }
+            if (step.Source.Length > 0 && step.Source != LiveSource) parts.Add(step.Source);
+            info.Text = String.Join("   ·   ", parts);
+            toolButton.Text = step.Kind == StepKind.Ble ? "在蓝牙日志解析里看" : "在网络日志解析里看";
+            rawBox.Visible = rawMode;
+            bodyBox.Visible = !rawMode;
+            if (rawMode)
+            {
+                rawBox.Text = String.Join(Environment.NewLine, FlowText.RawLines(step));
+                return;
+            }
+            bodyBox.Rtf = Rtf(FlowText.Detail(step));
+            Highlight(bodyBox, SearchTerms());
+        }
+
+        private void OpenSelectedInTool()
+        {
+            if (selected == null || OpenInTool == null) return;
+            string[] lines = FlowText.RawLines(selected);
+            if (lines.Length == 0) { SetStatus("这一步没有可交给工具的日志行。", true); return; }
+            try { OpenInTool(selected.Kind == StepKind.Ble ? "ble" : "net", lines, "综合日志第 " + selected.Number + " 步"); }
+            catch (Exception error) { SetStatus("打开失败：" + error.Message, true); }
+        }
+
+        private void CopyFlow()
+        {
+            if (shown.Length == 0) return;
+            CopyText(FlowText.FlowSummary(shown), "流程（" + shown.Length + " 步）");
+        }
+
+        private void ExportFlow()
+        {
+            if (shown.Length == 0) return;
+            using (var dialog = new SaveFileDialog
+            {
+                Title = "导出完整流程",
+                Filter = "文本文件 (*.txt)|*.txt",
+                FileName = "综合日志_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt",
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop)
+            })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    File.WriteAllText(dialog.FileName, FlowText.FlowDetail(shown), new UTF8Encoding(true));
+                    SetStatus("已导出 " + shown.Length + " 步到 " + dialog.FileName, false);
+                }
+                catch (Exception error) { SetStatus("导出失败：" + error.Message, true); }
+            }
+        }
+
+        private void CopyText(string text, string what)
+        {
+            if (String.IsNullOrEmpty(text)) return;
+            try
+            {
+                Clipboard.SetText(text);
+                SetStatus("已复制" + what, false);
+            }
+            catch (Exception error) { SetStatus("复制失败：" + error.Message, true); }
+        }
+
+        private void SetStatus(string message, bool error)
+        {
+            status.Text = message;
+            status.ForeColor = error ? ErrorInk : Muted;
+        }
+
+        private void UpdateSearchButton()
+        {
+            clearSearch.Visible = search.TextLength > 0;
+            // EM_SETMARGINS, right margin only: typed text stops before the clear button instead of running under it.
+            if (search.IsHandleCreated) SendMessage(search.Handle, 0xD3, (IntPtr)2, (IntPtr)(((clearSearch.Visible ? clearSearch.Width : 0) + 2) << 16));
+        }
+
+        // ---- text ----
+
+        private static RichTextBox TextArea()
+        {
+            return new RichTextBox { ReadOnly = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Paper, Font = Mono, WordWrap = true, DetectUrls = false, ScrollBars = RichTextBoxScrollBars.Both, HideSelection = false };
+        }
+
+        // The whole text as RTF in one go (as the network log window does): colouring through the control is too slow.
+        private static string Rtf(StyledText doc)
+        {
+            string value = doc.Text;
+            var spans = doc.Spans.OrderBy(span => span.Start).ToList();
+            // In the order of TextStyle.
+            Color[] colours = { Ink, Accent, Muted, Faint, ErrorInk, OkInk, BleInk, NetInk, KeyInk, StringInk, NumberInk, LiteralInk, Faint };
+            var rtf = new StringBuilder(value.Length * 2 + 256);
+            rtf.Append(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern\fcharset0 Consolas;}{\f1\fnil\fcharset134 ").Append(UiFamily).Append(@";}}{\colortbl ;");
+            foreach (Color colour in colours) rtf.Append(@"\red").Append(colour.R).Append(@"\green").Append(colour.G).Append(@"\blue").Append(colour.B).Append(';');
+            rtf.Append(@"}\f0\fs").Append((int)(MonoPoints * 2)).Append(@"\cf1 ");
+            int spaceTwips = (int)Math.Round(MonoPoints * 20 * 0.55);
+            int spanIndex = 0, current = 1, font = 0;
+            bool bold = false, lineStart = true;
+            for (int index = 0; index < value.Length; index++)
+            {
+                if (lineStart)
+                {
+                    // Leading spaces become the paragraph's indent, so a long line wraps under itself.
+                    int spaces = 0;
+                    while (index + spaces < value.Length && value[index + spaces] == ' ') spaces++;
+                    rtf.Append(@"\pard\li").Append(spaces * spaceTwips).Append(' ');
+                    index += spaces;
+                    lineStart = false;
+                    if (index >= value.Length) break;
+                }
+                TextStyle style = TextStyle.Plain;
+                while (spanIndex < spans.Count && spans[spanIndex].Start + spans[spanIndex].Length <= index) spanIndex++;
+                if (spanIndex < spans.Count && spans[spanIndex].Start <= index) style = spans[spanIndex].Style;
+                int wanted = (int)style + 1;
+                if (wanted != current) { rtf.Append(@"\cf").Append(wanted).Append(' '); current = wanted; }
+                bool wantBold = style == TextStyle.Section || style == TextStyle.Ble || style == TextStyle.Net;
+                if (wantBold != bold) { rtf.Append(wantBold ? @"\b " : @"\b0 "); bold = wantBold; }
+                char c = value[index];
+                int wantedFont = c >= 0x2E80 ? 1 : 0;
+                if (wantedFont != font && c != '\n' && c != '\r') { rtf.Append(@"\f").Append(wantedFont).Append(' '); font = wantedFont; }
+                switch (c)
+                {
+                    case '\\': rtf.Append(@"\\"); break;
+                    case '{': rtf.Append(@"\{"); break;
+                    case '}': rtf.Append(@"\}"); break;
+                    case '\r': break;
+                    case '\n': rtf.Append(@"\par").Append("\r\n"); lineStart = true; break;
+                    case '\t': rtf.Append(@"\tab "); break;
+                    default:
+                        if (c < 0x20) break;
+                        if (c > 0x7E) rtf.Append(@"\u").Append((int)(short)c).Append('?');
+                        else rtf.Append(c);
+                        break;
+                }
+            }
+            rtf.Append('}');
+            return rtf.ToString();
+        }
+
+        private static void Highlight(RichTextBox box, string[] terms)
+        {
+            if (terms == null || terms.Length == 0 || box.TextLength == 0) return;
+            int marked = 0;
+            foreach (string term in terms)
+            {
+                int at = 0;
+                while (marked < 500 && at < box.TextLength)
+                {
+                    int found = box.Find(term, at, RichTextBoxFinds.None);
+                    if (found < 0) break;
+                    box.SelectionBackColor = Match;
+                    at = found + Math.Max(1, term.Length);
+                    marked++;
+                }
+            }
+            box.Select(0, 0);
+            int first = terms.Select(term => box.Find(term, 0, RichTextBoxFinds.None)).Where(found => found >= 0).DefaultIfEmpty(-1).Min();
+            if (first >= 0) { box.Select(first, 0); box.ScrollToCaret(); }
+        }
+
+        // ---- controls ----
+
+        // The network log window's buttons, so the two windows look alike.
+        private static Button ToolButton(string text, bool primary = false)
+        {
+            var button = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, Font = ButtonFont,
+                ForeColor = primary ? Accent : Ink, BackColor = primary ? Selected : Paper, Padding = new Padding(5, 1, 5, 1), Margin = new Padding(0, 0, 6, 4) };
+            button.FlatAppearance.BorderColor = primary ? Accent : Border;
+            return button;
+        }
+
+        private static Button InnerButton(string glyph, string fallback)
+        {
+            var button = new Button { Text = HasIcons ? glyph : fallback, Font = IconFont, FlatStyle = FlatStyle.Flat, Dock = DockStyle.Right, Width = 28,
+                TabStop = false, Cursor = Cursors.Hand, ForeColor = Muted, BackColor = Paper, Margin = Padding.Empty, Padding = Padding.Empty, Visible = false };
+            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.MouseOverBackColor = Band;
+            button.FlatAppearance.MouseDownBackColor = Border;
+            return button;
+        }
+
+        private static TableLayoutPanel Stack()
+        {
+            var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Margin = Padding.Empty };
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            return table;
+        }
+
+        private static void Rows(TableLayoutPanel table, params int[] heights)
+        {
+            table.RowCount = heights.Length;
+            foreach (int height in heights)
+                table.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
+        }
+
+        private static FlowLayoutPanel Flow()
+        {
+            return new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty };
+        }
+
+        private static Label TextLabel(string text, Font font, Color color)
+        {
+            return new Label { Text = text, Font = font, ForeColor = color, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty };
+        }
+
+        private static bool HasFont(string family)
+        {
+            using (var fonts = new System.Drawing.Text.InstalledFontCollection())
+                return fonts.Families.Any(item => String.Equals(item.Name, family, StringComparison.OrdinalIgnoreCase));
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+        private static void SetCueBanner(TextBox box, string text)
+        {
+            // The grey hint inside an empty search box (EM_SETCUEBANNER); set again once the handle exists.
+            EventHandler apply = delegate { SendMessage(box.Handle, 0x1501, (IntPtr)1, text); };
+            if (box.IsHandleCreated) apply(box, EventArgs.Empty); else box.HandleCreated += apply;
+        }
+    }
+}

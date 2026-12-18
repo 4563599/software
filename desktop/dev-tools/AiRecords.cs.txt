@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -22,9 +23,48 @@ namespace Codex.AiRecords
         // Local time as ticks: the JSON serializer would turn DateTime values into UTC.
         public long QuestionTicks, AnswerTicks;
         public bool Handed;   // started by another session rather than typed by the user
+        // Drawings shown in the round (Claude's show_widget). The texts carry "[[widget:N]]" lines where they appeared.
+        public List<ChatWidget> Widgets = new List<ChatWidget>();
         [ScriptIgnore] public string SearchText;
+        // From favorites.json (ChatFavorites), not stored in the archive: favorites stay on this computer.
+        [ScriptIgnore] public bool Starred;
+        [ScriptIgnore] public List<string> Tags = new List<string>();
         [ScriptIgnore] public DateTime QuestionTime { get { return new DateTime(QuestionTicks); } }
         [ScriptIgnore] public DateTime AnswerTime { get { return new DateTime(AnswerTicks == 0 ? QuestionTicks : AnswerTicks); } }
+    }
+
+    // A drawing the assistant showed with Claude's show_widget tool: an SVG diagram or an HTML mockup.
+    public sealed class ChatWidget
+    {
+        // Name: the tool call's title (snake_case); Caption: what the drawing says it shows (its <title> or sr-only heading).
+        public string Name = "", Caption = "", Code = "";
+
+        [ScriptIgnore] public bool IsSvg { get { return (Code ?? "").TrimStart().StartsWith("<svg", StringComparison.OrdinalIgnoreCase); } }
+
+        [ScriptIgnore] public string Label { get { return !String.IsNullOrWhiteSpace(Caption) ? Caption : !String.IsNullOrWhiteSpace(Name) ? Name : (IsSvg ? "流程图" : "示意图"); } }
+
+        public const string MarkFormat = "[[widget:{0}]]";
+        public static readonly Regex Mark = new Regex(@"^[ \t]*\[\[widget:(\d+)\]\][ \t]*$", RegexOptions.Multiline);
+        private static readonly Regex OnlyMarks = new Regex(@"^\s*(\[\[widget:\d+\]\]\s*)+$");
+
+        /// <summary>True when a text is nothing but drawings (no words of its own).</summary>
+        public static bool OnlyWidgets(string text) { return OnlyMarks.IsMatch(text ?? ""); }
+
+        /// <summary>The words in the drawing (labels, title, description), for the search.</summary>
+        public string Words()
+        {
+            string code = Regex.Replace(Code ?? "", "<(style|script)[^>]*>.*?</\\1>", " ", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            code = Regex.Replace(code, "<[^>]+>", " ");
+            return Label + " " + Regex.Replace(WebUtility.HtmlDecode(code), "\\s+", " ").Trim();
+        }
+
+        /// <summary>What a drawing's code says it shows: an SVG's &lt;title&gt;, an HTML widget's first heading.</summary>
+        public static string CaptionOf(string code)
+        {
+            Match title = Regex.Match(code ?? "", "<title>(.*?)</title>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            if (!title.Success) title = Regex.Match(code ?? "", "<h[1-6][^>]*>(.*?)</h[1-6]>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            return title.Success ? Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(title.Groups[1].Value, "<[^>]+>", "")), "\\s+", " ").Trim() : "";
+        }
     }
 
     public sealed class ChatSessionArchive
@@ -34,6 +74,8 @@ namespace Codex.AiRecords
         public string Session = "", Project = "", Title = "", Cwd = "", Transcript = "", Machine = "", Source = "";
         public long Length;
         public long Written;
+        // How the transcript was read: an archive of an older format is read again while its transcript is still there.
+        public int Format;
         public List<ChatRecord> Records = new List<ChatRecord>();
     }
 
@@ -42,7 +84,8 @@ namespace Codex.AiRecords
     // searchable after Claude cleans up; an unchanged transcript is read from the archive instead of parsed again.
     public static class ChatArchive
     {
-        private const int Version = 1;
+        // 2: the drawings of a round are kept (ChatRecord.Widgets).
+        public const int ArchiveFormat = 2;
         private static readonly Dictionary<string, string> projectByFolder = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public static string TranscriptRoot
@@ -232,7 +275,7 @@ namespace Codex.AiRecords
                     var info = new FileInfo(transcript);
                     string session = Path.GetFileNameWithoutExtension(transcript);
                     ChatSessionArchive known;
-                    if (sessions.TryGetValue(session, out known) && known.Length == info.Length && known.Written == info.LastWriteTimeUtc.Ticks) continue;
+                    if (sessions.TryGetValue(session, out known) && known.Length == info.Length && known.Written == info.LastWriteTimeUtc.Ticks && known.Format >= ArchiveFormat) continue;
                     if (progress != null) progress("正在读取对话记录 " + index + "/" + transcripts.Count + "：" + Path.GetFileName(Path.GetDirectoryName(transcript)));
                     try
                     {
@@ -257,16 +300,32 @@ namespace Codex.AiRecords
                     record.Cwd = archive.Cwd;
                     record.Machine = archive.Machine ?? "";
                     record.Source = String.IsNullOrEmpty(archive.Source) ? "Claude" : archive.Source;
-                    record.SearchText = (record.Question + "\n" + String.Join("\n", record.Process) + "\n" + record.Answer + "\n" + archive.Title + "\n" + archive.Project + "\n" + record.Source).ToLowerInvariant();
+                    if (record.Widgets == null) record.Widgets = new List<ChatWidget>();
+                    if (record.Process == null) record.Process = new List<string>();
+                    record.SearchText = SearchTextOf(record, archive);
                     records.Add(record);
                 }
             return records.OrderByDescending(record => record.AnswerTime).ToList();
         }
 
+        /// <summary>Everything the search looks in: the texts (drawings by their words, not their code), title, project, source.</summary>
+        public static string SearchTextOf(ChatRecord record, ChatSessionArchive archive)
+        {
+            var text = new StringBuilder();
+            text.Append(record.Question).Append('\n');
+            foreach (string part in record.Process) text.Append(ChatWidget.Mark.Replace(part, "")).Append('\n');
+            text.Append(ChatWidget.Mark.Replace(record.Answer ?? "", "")).Append('\n');
+            foreach (ChatWidget widget in record.Widgets) text.Append(widget.Words()).Append('\n');
+            text.Append(archive.Title).Append('\n').Append(archive.Project).Append('\n').Append(String.IsNullOrEmpty(archive.Source) ? "Claude" : archive.Source);
+            return text.ToString().ToLowerInvariant();
+        }
+
         public static ChatSessionArchive ReadTranscript(string path, JavaScriptSerializer serializer)
         {
-            var archive = new ChatSessionArchive { Session = Path.GetFileNameWithoutExtension(path), Transcript = path, Machine = Environment.MachineName };
+            var archive = new ChatSessionArchive { Session = Path.GetFileNameWithoutExtension(path), Transcript = path, Machine = Environment.MachineName, Format = ArchiveFormat };
             ChatRecord current = null;
+            // A drawing written to the transcript twice (the same tool call id) is kept once.
+            var drawings = new HashSet<string>(StringComparer.Ordinal);
             using (var reader = new StreamReader(path, Encoding.UTF8))
             {
                 string line;
@@ -278,7 +337,8 @@ namespace Codex.AiRecords
                     bool title = !user && !assistant && line.Contains("\"type\":\"custom-title\"");
                     if (!user && !assistant && !title) continue;
                     if (user && line.Contains("\"tool_result\"") && !line.Contains("\"turnOrigin\"")) continue;
-                    if (assistant && !line.Contains("\"type\":\"text\"")) continue;
+                    // An assistant line counts for its text or for a drawing (show_widget) it shows.
+                    if (assistant && !line.Contains("\"type\":\"text\"") && line.IndexOf("show_widget", StringComparison.Ordinal) < 0) continue;
                     Dictionary<string, object> entry;
                     try { entry = serializer.Deserialize<Dictionary<string, object>>(line); }
                     catch (Exception) { continue; }
@@ -306,7 +366,8 @@ namespace Codex.AiRecords
                     }
                     else if (current != null)
                     {
-                        string text = MessageText(message, false).Trim();
+                        if (Text(entry, "type") != "assistant") continue;
+                        string text = AssistantText(message, current, drawings).Trim();
                         if (text.Length == 0) continue;
                         current.Process.Add(text);
                         current.AnswerTicks = time.Ticks;
@@ -320,13 +381,44 @@ namespace Codex.AiRecords
 
         private static void Close(ChatRecord record, ChatSessionArchive archive)
         {
-            // The last text of the round is the answer; the ones before it were written along the way.
+            // The last text of the round is the answer; the ones before it were written along the way. Drawings shown
+            // after that text belong to the answer too (a round that is only drawings answers with them).
+            int last = record.Process.FindLastIndex(part => !ChatWidget.OnlyWidgets(part));
+            if (last < 0) last = 0;
             if (record.Process.Count > 0)
             {
-                record.Answer = record.Process[record.Process.Count - 1];
-                record.Process.RemoveAt(record.Process.Count - 1);
+                record.Answer = String.Join("\n\n", record.Process.Skip(last));
+                record.Process.RemoveRange(last, record.Process.Count - last);
             }
             archive.Records.Add(record);
+        }
+
+        // An assistant message: its texts and, where they were shown, its drawings as "[[widget:N]]" lines.
+        private static string AssistantText(Dictionary<string, object> message, ChatRecord record, HashSet<string> drawings)
+        {
+            object content;
+            if (!message.TryGetValue("content", out content) || content == null) return "";
+            var text = content as string;
+            if (text != null) return text;
+            var blocks = content as System.Collections.ArrayList;
+            if (blocks == null) return "";
+            var parts = new List<string>();
+            foreach (var item in blocks)
+            {
+                var block = item as Dictionary<string, object>;
+                if (block == null) continue;
+                string type = Text(block, "type");
+                if (type == "text") { parts.Add(Text(block, "text")); continue; }
+                if (type != "tool_use" || !Text(block, "name").EndsWith("show_widget", StringComparison.Ordinal)) continue;
+                var input = block.ContainsKey("input") ? block["input"] as Dictionary<string, object> : null;
+                string code = input == null ? "" : Text(input, "widget_code");
+                if (code.Trim().Length == 0) continue;
+                string id = Text(block, "id");
+                if (id.Length > 0 && !drawings.Add(id)) continue;
+                record.Widgets.Add(new ChatWidget { Name = Text(input, "title"), Caption = ChatWidget.CaptionOf(code), Code = code });
+                parts.Add(String.Format(CultureInfo.InvariantCulture, ChatWidget.MarkFormat, record.Widgets.Count - 1));
+            }
+            return String.Join("\n\n", parts.Where(part => part.Trim().Length > 0));
         }
 
         private static string MessageText(Dictionary<string, object> message, bool user)
@@ -416,6 +508,141 @@ namespace Codex.AiRecords
             DateTime time;
             return DateTime.TryParse(Text(values, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time)
                 ? time.ToLocalTime() : DateTime.MinValue;
+        }
+    }
+
+    // A round kept as 重点收藏, with the tags it was given.
+    public sealed class ChatFavorite
+    {
+        public string Session = "";
+        public long QuestionTicks;
+        public long AddedTicks;
+        public List<string> Tags = new List<string>();
+        // The question's first line, so the file says what each favorite was.
+        public string Question = "";
+    }
+
+    public sealed class ChatFavoriteList
+    {
+        public int Version = 1;
+        public List<ChatFavorite> Items = new List<ChatFavorite>();
+    }
+
+    // Favorites live in <records>\favorites.json, beside the archives. They are not part of the synced archives
+    // (the notes backend syncs only sessions\*.json.gz), so they stay on this computer.
+    public static class ChatFavorites
+    {
+        public static string FilePath { get { return Path.Combine(ChatArchive.RecordsRoot, "favorites.json"); } }
+
+        private static JavaScriptSerializer NewSerializer()
+        {
+            return new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+        }
+
+        public static ChatFavoriteList Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return new ChatFavoriteList();
+                var list = NewSerializer().Deserialize<ChatFavoriteList>(File.ReadAllText(FilePath, Encoding.UTF8)) ?? new ChatFavoriteList();
+                if (list.Items == null) list.Items = new List<ChatFavorite>();
+                foreach (var item in list.Items) if (item.Tags == null) item.Tags = new List<string>();
+                list.Items.RemoveAll(item => String.IsNullOrEmpty(item.Session));
+                return list;
+            }
+            catch (Exception) { return new ChatFavoriteList(); }
+        }
+
+        public static void Save(ChatFavoriteList list)
+        {
+            Directory.CreateDirectory(ChatArchive.RecordsRoot);
+            string temp = FilePath + "." + System.Diagnostics.Process.GetCurrentProcess().Id + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, NewSerializer().Serialize(list), new UTF8Encoding(false));
+                if (File.Exists(FilePath)) File.Replace(temp, FilePath, null);
+                else File.Move(temp, FilePath);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
+        public static ChatFavorite Find(ChatFavoriteList list, ChatRecord record)
+        {
+            return record == null ? null : list.Items.FirstOrDefault(item => item.Session == record.Session && item.QuestionTicks == record.QuestionTicks);
+        }
+
+        /// <summary>Marks the loaded rounds that are favorites, with their tags.</summary>
+        public static void Apply(ChatFavoriteList list, IEnumerable<ChatRecord> records)
+        {
+            var byKey = new Dictionary<string, ChatFavorite>(StringComparer.Ordinal);
+            foreach (var item in list.Items) byKey[item.Session + "|" + item.QuestionTicks] = item;
+            foreach (var record in records)
+            {
+                ChatFavorite item;
+                record.Starred = byKey.TryGetValue(record.Session + "|" + record.QuestionTicks, out item);
+                record.Tags = item == null ? new List<string>() : item.Tags.ToList();
+            }
+        }
+
+        /// <summary>Stars or unstars a round; returns whether it is a favorite now.</summary>
+        public static bool Toggle(ChatFavoriteList list, ChatRecord record)
+        {
+            var item = Find(list, record);
+            if (item != null) list.Items.Remove(item);
+            else list.Items.Add(new ChatFavorite { Session = record.Session, QuestionTicks = record.QuestionTicks, AddedTicks = DateTime.Now.Ticks, Question = FirstLine(record.Question) });
+            record.Starred = item == null;
+            record.Tags = new List<string>();
+            return record.Starred;
+        }
+
+        /// <summary>Gives a round its tags; a round given tags becomes a favorite.</summary>
+        public static void SetTags(ChatFavoriteList list, ChatRecord record, IEnumerable<string> tags)
+        {
+            var item = Find(list, record);
+            if (item == null)
+            {
+                item = new ChatFavorite { Session = record.Session, QuestionTicks = record.QuestionTicks, AddedTicks = DateTime.Now.Ticks, Question = FirstLine(record.Question) };
+                list.Items.Add(item);
+            }
+            item.Tags = Clean(tags);
+            record.Starred = true;
+            record.Tags = item.Tags.ToList();
+        }
+
+        /// <summary>Every tag with how many favorites carry it, most used first.</summary>
+        public static List<KeyValuePair<string, int>> AllTags(ChatFavoriteList list)
+        {
+            return list.Items.SelectMany(item => item.Tags).GroupBy(tag => tag, StringComparer.OrdinalIgnoreCase)
+                .Select(group => new KeyValuePair<string, int>(group.First(), group.Count()))
+                .OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.CurrentCulture).ToList();
+        }
+
+        /// <summary>"蓝牙, 流程 #解绑" → 蓝牙 / 流程 / 解绑: split on spaces and commas, a leading # dropped, no repeats.</summary>
+        public static List<string> Parse(string text)
+        {
+            return Clean((text ?? "").Split(new[] { ' ', '\t', '　', ',', '，', '、', ';', '；' }, StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        private static List<string> Clean(IEnumerable<string> tags)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clean = new List<string>();
+            foreach (string raw in tags ?? new string[0])
+            {
+                string tag = (raw ?? "").Trim().TrimStart('#', '＃').Trim();
+                if (tag.Length > 24) tag = tag.Substring(0, 24);
+                if (tag.Length > 0 && seen.Add(tag)) clean.Add(tag);
+            }
+            return clean;
+        }
+
+        private static string FirstLine(string text)
+        {
+            string line = (text ?? "").Replace("\r", "").Split('\n').Select(item => item.Trim()).FirstOrDefault(item => item.Length > 0) ?? "";
+            return line.Length > 80 ? line.Substring(0, 80) : line;
         }
     }
 }

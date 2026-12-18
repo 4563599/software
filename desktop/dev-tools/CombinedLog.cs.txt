@@ -1,0 +1,624 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Codex.Combined
+{
+    // Inside the namespace: compiled together with the other log tools, these must not reach their files.
+    using Codex.Ble;
+    using Codex.NetLog;
+
+    // The Bluetooth log and the network log of one app in one timeline, so a page's flow reads in order: which charger
+    // command went out, which server call followed, what came back. Each part is parsed by its own tool's parser
+    // (BleLogParser, NetLogParser); this routes the lines, keeps the steps in time order and writes them out as text.
+
+    public enum StepKind { Ble, Net }
+
+    /// <summary>One step of the flow: a Bluetooth round trip (or a report, a connection event) or a network call.</summary>
+    public sealed class Step
+    {
+        private static long arrivals;
+        public readonly StepKind Kind;
+        public readonly Record Ble;
+        public readonly Exchange Net;
+        // Where the lines came from: the live capture, a pasted log or a file name.
+        public readonly string Source;
+        // Arrival order: keeps steps of the same moment (or without a time) in the order their lines came.
+        public readonly long Order;
+        // Place in the whole flow, oldest first, from 1 (set by the window as it orders the steps).
+        public int Number;
+        private string searchText;
+
+        internal Step(Record record, string source)
+        {
+            Kind = StepKind.Ble;
+            Ble = record;
+            Source = source ?? "";
+            Order = ++arrivals;
+        }
+
+        internal Step(Exchange call, string source)
+        {
+            Kind = StepKind.Net;
+            Net = call;
+            Source = source ?? "";
+            Order = ++arrivals;
+        }
+
+        /// <summary>When the step began (the command or the request went out), in this computer's local time.</summary>
+        public DateTime? Time
+        {
+            get { return Kind == StepKind.Ble ? FlowText.BleTime(Ble) : FlowText.Local(Net.Time); }
+        }
+
+        public DateTime SortTime { get { return Time ?? DateTime.MinValue; } }
+
+        public string KindName { get { return Kind == StepKind.Ble ? "蓝牙" : "网络"; } }
+
+        public string Title { get { return Kind == StepKind.Ble ? FlowText.BleTitle(Ble) : FlowText.NetTitle(Net); } }
+
+        public bool Failed { get { return Kind == StepKind.Ble ? FlowText.BleFailed(Ble) : Net.Failed; } }
+
+        /// <summary>Everything a search looks through, lower case.</summary>
+        public string SearchText
+        {
+            get
+            {
+                if (searchText != null) return searchText;
+                var text = new StringBuilder();
+                text.Append(KindName).Append(' ').Append(Title).Append(' ');
+                if (Kind == StepKind.Net) text.Append(Net.SearchText);
+                else
+                {
+                    string state;
+                    TextStyle style;
+                    FlowText.BleState(Ble, out state, out style);
+                    text.Append(state).Append(' ').Append(Ble.Error).Append(' ').Append(Ble.Device).Append(' ').Append(Ble.Caller);
+                    if (Ble.Command.HasValue) text.Append(" 0x").Append(Ble.Command.Value.ToString("X2", CultureInfo.InvariantCulture));
+                    foreach (Frame frame in new[] { Ble.Send, Ble.Receive })
+                    {
+                        if (frame == null) continue;
+                        text.Append('\n').Append(frame.Function).Append(' ').Append(frame.Result).Append(' ').Append(frame.Api).Append(' ').Append(frame.Callers);
+                        text.Append('\n').Append(BitConverter.ToString(frame.Bytes ?? new byte[0]).Replace("-", " "));
+                        foreach (Field field in frame.Fields) text.Append('\n').Append(field.Name).Append(' ').Append(field.Value);
+                    }
+                    text.Append('\n').Append(Ble.Raw);
+                }
+                searchText = text.ToString().ToLowerInvariant();
+                return searchText;
+            }
+        }
+
+        internal void Changed() { searchText = null; }
+    }
+
+    /// <summary>Feeds log lines to both parsers and hands back the steps they made or completed.</summary>
+    public sealed class FlowParser
+    {
+        // The Bluetooth SDKs' logcat tags (as BleLogcatCapture reads them); the network log goes by its HttpLog tags.
+        private static readonly Regex BleTag = new Regex(@"^\s*(?:\d{9,12}\.\d+|(?:\d{4}-)?\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+)\s+(?:\S+\s+)??\d+\s+\d+\s+[VDIWEFA]\s+(?:lib-log|BLE_[A-Z_]+)\s*:", RegexOptions.Compiled);
+        // logcat threadtime without a year ("12-04 10:54:39.204"): the BLE parser reads a time only with the year.
+        private static readonly Regex NoYear = new Regex(@"^(?<lead>\s*)(?<day>\d\d-\d\d)(?=\s+\d\d:\d\d:\d\d\.\d+\s)", RegexOptions.Compiled);
+        private readonly BleLogParser ble;
+        private readonly NetLogParser net;
+        private readonly string source;
+        private readonly Dictionary<Record, Step> bleSteps = new Dictionary<Record, Step>();
+        private readonly Dictionary<Exchange, Step> netSteps = new Dictionary<Exchange, Step>();
+
+        public FlowParser(BleProject project, string source)
+        {
+            this.source = source ?? "";
+            ble = new BleLogParser(project ?? BleProject.Octopus);
+            net = new NetLogParser(this.source);
+        }
+
+        public BleProject Project { get { return ble.Project; } }
+
+        /// <summary>Whether a logcat line belongs to either log (the live capture keeps only these).</summary>
+        public static bool Relevant(string line)
+        {
+            return LogLine.Relevant(line) || (line != null && BleTag.IsMatch(line));
+        }
+
+        public IList<Step> Feed(string line)
+        {
+            var changed = new List<Step>();
+            if (String.IsNullOrEmpty(line)) return changed;
+            // HttpLog lines go to the network parser only: their box corners would open a block in the BLE parser.
+            if (LogLine.Relevant(line)) AddCalls(net.Feed(line), changed);
+            else AddRecords(ble.Feed(WithYear(line)), changed);
+            return changed;
+        }
+
+        /// <summary>The log has ended (a file or a paste): open blocks are finished, and requests still waiting get
+        /// no reply in it.</summary>
+        public IList<Step> EndOfLog()
+        {
+            var changed = new List<Step>();
+            AddRecords(ble.Flush(), changed);
+            foreach (var pair in bleSteps)
+            {
+                if (pair.Key.State != "Waiting") continue;
+                pair.Key.State = "Interrupted";
+                pair.Value.Changed();
+                if (!changed.Contains(pair.Value)) changed.Add(pair.Value);
+            }
+            AddCalls(net.EndOfLog(), changed);
+            return changed;
+        }
+
+        private static string WithYear(string line)
+        {
+            Match match = NoYear.Match(line);
+            if (!match.Success) return line;
+            int year = DateTime.Now.Year;
+            // A December log read in January belongs to last year (as NetLog reads it).
+            DateTime day;
+            if (DateTime.TryParseExact(year + "-" + match.Groups["day"].Value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day) && day > DateTime.Now.AddDays(2)) year--;
+            return match.Groups["lead"].Value + year + "-" + match.Groups["day"].Value + line.Substring(match.Length);
+        }
+
+        private void AddRecords(IEnumerable<Record> records, List<Step> changed)
+        {
+            foreach (Record record in records)
+            {
+                Step step;
+                if (!bleSteps.TryGetValue(record, out step))
+                {
+                    step = new Step(record, source);
+                    bleSteps[record] = step;
+                }
+                step.Changed();
+                if (!changed.Contains(step)) changed.Add(step);
+            }
+        }
+
+        private void AddCalls(IEnumerable<Exchange> calls, List<Step> changed)
+        {
+            foreach (Exchange call in calls)
+            {
+                Step step;
+                if (!netSteps.TryGetValue(call, out step))
+                {
+                    step = new Step(call, source);
+                    netSteps[call] = step;
+                }
+                step.Changed();
+                if (!changed.Contains(step)) changed.Add(step);
+            }
+        }
+    }
+
+    public enum TextStyle { Plain, Section, Label, Muted, Error, Good, Ble, Net, Key, String, Number, Literal, Punctuation }
+
+    public struct StyledSpan
+    {
+        public int Start;
+        public int Length;
+        public TextStyle Style;
+    }
+
+    /// <summary>Text with styled stretches (the window turns it into coloured RTF; copying takes the plain text).</summary>
+    public sealed class StyledText
+    {
+        private readonly StringBuilder text = new StringBuilder();
+        public readonly List<StyledSpan> Spans = new List<StyledSpan>();
+
+        public string Text { get { return text.ToString(); } }
+
+        public StyledText Add(string value, TextStyle style = TextStyle.Plain)
+        {
+            if (String.IsNullOrEmpty(value)) return this;
+            if (style != TextStyle.Plain) Spans.Add(new StyledSpan { Start = text.Length, Length = value.Length, Style = style });
+            text.Append(value);
+            return this;
+        }
+
+        public StyledText Line(string value = "", TextStyle style = TextStyle.Plain)
+        {
+            Add(value, style);
+            text.Append('\n');
+            return this;
+        }
+
+        /// <summary>Formatted JSON with its token colours.</summary>
+        public StyledText Json(string pretty, List<JsonSpan> spans)
+        {
+            int offset = text.Length;
+            text.Append(pretty).Append('\n');
+            foreach (JsonSpan span in spans)
+            {
+                TextStyle style;
+                switch (span.Kind)
+                {
+                    case JsonTokenKind.Key: style = TextStyle.Key; break;
+                    case JsonTokenKind.String: style = TextStyle.String; break;
+                    case JsonTokenKind.Number: style = TextStyle.Number; break;
+                    case JsonTokenKind.Literal: style = TextStyle.Literal; break;
+                    case JsonTokenKind.Punctuation: style = TextStyle.Punctuation; break;
+                    default: continue;
+                }
+                Spans.Add(new StyledSpan { Start = offset + span.Start, Length = span.Length, Style = style });
+            }
+            return this;
+        }
+    }
+
+    /// <summary>How the flow reads as text: one line per step for the list and copying, and each step in full.</summary>
+    public static class FlowText
+    {
+        public static DateTime? Local(DateTime? time)
+        {
+            if (!time.HasValue) return null;
+            return time.Value.Kind == DateTimeKind.Utc ? time.Value.ToLocalTime() : time.Value;
+        }
+
+        public static DateTime? BleTime(Record record)
+        {
+            DateTimeOffset? start = record.SendTime ?? record.ReceiveTime ?? record.Time;
+            if (!start.HasValue) return null;
+            return start.Value.LocalDateTime;
+        }
+
+        public static string TimeText(DateTime? time)
+        {
+            return time.HasValue ? time.Value.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) : "—";
+        }
+
+        public static string Gap(DateTime? before, DateTime? now)
+        {
+            if (!before.HasValue || !now.HasValue) return "";
+            double ms = Math.Max(0, (now.Value - before.Value).TotalMilliseconds);
+            if (ms < 1000) return "+" + ms.ToString("0", CultureInfo.InvariantCulture) + " ms";
+            if (ms < 60000) return "+" + (ms / 1000).ToString("0.00", CultureInfo.InvariantCulture) + " s";
+            var span = TimeSpan.FromMilliseconds(ms);
+            return span.TotalHours >= 1 ? "+" + (int)span.TotalHours + " 小时 " + span.Minutes + " 分" : "+" + span.Minutes + " 分 " + span.Seconds + " 秒";
+        }
+
+        // ---- Bluetooth (the words of the BLE analyzer) ----
+
+        public static string StateLabel(Record record)
+        {
+            switch (record.State)
+            {
+                case "Waiting": return "等待应答";
+                case "Sent": return "已发送";
+                case "Received": return "已接收";
+                case "Success": return "成功";
+                case "Timeout": return "超时";
+                case "Failure": return "失败";
+                case "ParseError": return "解析异常";
+                case "Unpaired": return "未配对";
+                case "DeviceEvent": return "设备主动上报";
+                case "Handshake": return "连接／握手";
+                case "Truncated": return "报文截断";
+                case "Redacted": return "载荷已遮盖";
+                case "SecureEnvelope": return "加密外层";
+                case "Retry": return "正在重试";
+                case "CaptureError": return "ADB 异常";
+                case "Interrupted": return "未捕获应答";
+                default: return record.State ?? "已记录";
+            }
+        }
+
+        public static bool BleFailed(Record record)
+        {
+            return record.State == "Failure" || record.State == "Timeout" || record.State == "ParseError" || record.State == "CaptureError"
+                || (record.PinAuth != null && record.PinAuth.Failed);
+        }
+
+        public static void BleState(Record record, out string text, out TextStyle style)
+        {
+            text = StateLabel(record);
+            style = BleFailed(record) ? TextStyle.Error : record.State == "Success" ? TextStyle.Good : TextStyle.Muted;
+        }
+
+        public static string CommandText(int? command)
+        {
+            return command.HasValue ? "0x" + command.Value.ToString("X2", CultureInfo.InvariantCulture) : "";
+        }
+
+        public static string BleTitle(Record record)
+        {
+            if (record.PinAuth != null) return record.PinAuth.Name;
+            if (record.Event == "connection_failed") return "蓝牙连接失败";
+            if (record.Event == "connection_timeout") return "蓝牙连接超时";
+            // An encrypted request is named after its reply (the request's own command was not logged).
+            if (record.Send != null && record.Send.IsEnvelope && record.Receive != null && !String.IsNullOrEmpty(record.Receive.Function)) return record.Receive.Function;
+            Frame frame = record.Send ?? record.Receive;
+            if (frame != null && frame.IsRedacted && record.Command.HasValue)
+                return "敏感指令 " + CommandText(record.Command) + "（SDK 不记录内容）";
+            string title = frame == null ? null : frame.Function;
+            if (String.IsNullOrEmpty(title) && record.Receive != null) title = record.Receive.Function;
+            if (String.IsNullOrEmpty(title) && record.Command.HasValue) title = "指令 " + CommandText(record.Command);
+            if (String.IsNullOrEmpty(title) && !String.IsNullOrEmpty(record.Event)) title = record.Event;
+            return String.IsNullOrEmpty(title) ? StateLabel(record) : title;
+        }
+
+        private static string Milliseconds(double? value)
+        {
+            return value.HasValue ? value.Value.ToString("0.###", CultureInfo.InvariantCulture) + " ms" : "";
+        }
+
+        // ---- network ----
+
+        public static string NetTitle(Exchange call)
+        {
+            string method = String.IsNullOrEmpty(call.Method) ? "" : call.Method.ToUpperInvariant() + " ";
+            return method + call.Path;
+        }
+
+        public static void NetState(Exchange call, out string text, out TextStyle style)
+        {
+            switch (call.State)
+            {
+                case CallState.Success:
+                    text = (call.StatusCode.HasValue ? call.StatusCode.Value + " · " : "") + "成功";
+                    style = TextStyle.Good;
+                    return;
+                case CallState.HttpFailure:
+                    text = (call.StatusCode.HasValue ? call.StatusCode.Value + " · " : "") + "失败";
+                    style = TextStyle.Error;
+                    return;
+                case CallState.Error:
+                    text = "请求出错";
+                    style = TextStyle.Error;
+                    return;
+                case CallState.NoResponse:
+                    text = "没有响应记录";
+                    style = TextStyle.Muted;
+                    return;
+                default:
+                    text = "等待响应…";
+                    style = TextStyle.Muted;
+                    return;
+            }
+        }
+
+        // ---- one step ----
+
+        public static void State(Step step, out string text, out TextStyle style)
+        {
+            if (step.Kind == StepKind.Ble) BleState(step.Ble, out text, out style);
+            else NetState(step.Net, out text, out style);
+        }
+
+        /// <summary>What the second line of a list row says after the state: round trip, sequence, host.</summary>
+        public static string Extras(Step step)
+        {
+            var parts = new List<string>();
+            if (step.Kind == StepKind.Ble)
+            {
+                Record record = step.Ble;
+                string command = CommandText(record.Command);
+                if (command.Length > 0) parts.Add(command);
+                if (record.ElapsedMs.HasValue) parts.Add("往返 " + Milliseconds(record.ElapsedMs));
+                if (record.Sequence.HasValue) parts.Add("序号 #" + record.Sequence.Value);
+                if (record.PinAuth != null && !String.IsNullOrEmpty(record.PinAuth.Meaning)) parts.Add(record.PinAuth.Meaning);
+                else if (!String.IsNullOrWhiteSpace(record.Error)) parts.Add(OneLine(record.Error));
+            }
+            else
+            {
+                Exchange call = step.Net;
+                if (call.ElapsedMs.HasValue) parts.Add(call.ElapsedMs.Value + " ms");
+                if (call.Error != null) parts.Add(OneLine(call.Error));
+                if (call.Host.Length > 0) parts.Add(call.Host);
+            }
+            return String.Join(" · ", parts);
+        }
+
+        /// <summary>The step on one line, e.g. "#3  10:00:01.544  蓝牙  设置ATE模式  成功 · 0xAA · 往返 330 ms".</summary>
+        public static string Summary(Step step)
+        {
+            string state;
+            TextStyle style;
+            State(step, out state, out style);
+            string extras = Extras(step);
+            return "#" + step.Number + "  " + TimeText(step.Time) + "  " + step.KindName + "  " + step.Title + "  " + state + (extras.Length > 0 ? " · " + extras : "");
+        }
+
+        /// <summary>The steps one per line, in the order given (the flow as the list shows it).</summary>
+        public static string FlowSummary(IEnumerable<Step> steps)
+        {
+            return String.Join(Environment.NewLine, steps.Select(Summary));
+        }
+
+        /// <summary>Every step in full, one after another: its line, then what was sent and what came back.</summary>
+        public static string FlowDetail(IEnumerable<Step> steps)
+        {
+            var text = new StringBuilder();
+            foreach (Step step in steps)
+            {
+                if (text.Length > 0) text.Append(Environment.NewLine).Append(new string('─', 60)).Append(Environment.NewLine);
+                text.Append(Summary(step)).Append(Environment.NewLine).Append(Environment.NewLine);
+                text.Append(Detail(step).Text.Replace("\n", Environment.NewLine));
+            }
+            return text.ToString();
+        }
+
+        /// <summary>The log lines the step was read from.</summary>
+        public static string[] RawLines(Step step)
+        {
+            if (step.Kind == StepKind.Ble)
+                return String.IsNullOrEmpty(step.Ble.Raw) ? new string[0] : step.Ble.Raw.Split('\n');
+            var lines = new List<string>();
+            if (step.Net.Request != null) lines.AddRange(step.Net.Request.Raw);
+            if (step.Net.Response != null) lines.AddRange(step.Net.Response.Raw);
+            return lines.ToArray();
+        }
+
+        public static StyledText Detail(Step step)
+        {
+            var doc = new StyledText();
+            if (step.Kind == StepKind.Ble) BleDetail(step.Ble, doc);
+            else NetDetail(step.Net, doc);
+            return doc;
+        }
+
+        private static void BleDetail(Record record, StyledText doc)
+        {
+            string state;
+            TextStyle style;
+            BleState(record, out state, out style);
+            doc.Add("状态：", TextStyle.Label).Add(state, style);
+            if (record.ElapsedMs.HasValue) doc.Add("  ·  往返耗时 " + Milliseconds(record.ElapsedMs));
+            if (record.Sequence.HasValue) doc.Add("  ·  序号 #" + record.Sequence.Value);
+            if (record.SdkElapsedMs.HasValue) doc.Add("  ·  SDK 记录 " + Milliseconds(record.SdkElapsedMs));
+            doc.Line();
+            if (!String.IsNullOrWhiteSpace(record.Device)) doc.Add("设备：", TextStyle.Label).Line(record.Device);
+            if (!String.IsNullOrWhiteSpace(record.Caller)) doc.Add("调用来源：", TextStyle.Label).Line(record.Caller);
+            // An encrypted request has no call site of its own: its reply names the command (evchargo).
+            Frame named = new[] { record.Send, record.Receive }.FirstOrDefault(frame => frame != null && (!String.IsNullOrWhiteSpace(frame.Api) || !String.IsNullOrWhiteSpace(frame.Callers)));
+            if (named != null && !String.IsNullOrWhiteSpace(named.Api)) doc.Add("SDK 接口：", TextStyle.Label).Line(named.Api);
+            if (named != null && !String.IsNullOrWhiteSpace(named.Callers)) doc.Add("App 调用位置：", TextStyle.Label).Line(named.Callers);
+            if (record.PinAuth != null)
+                doc.Add("PIN 鉴权：", TextStyle.Label).Add(record.PinAuth.Meaning, record.PinAuth.Failed ? TextStyle.Error : TextStyle.Good).Line("（" + record.PinAuth.Raw + "）", TextStyle.Muted);
+            if (record.Send == null && record.Receive == null)
+            {
+                if (!String.IsNullOrWhiteSpace(record.Error)) doc.Add("注意：", TextStyle.Label).Line(record.Error, TextStyle.Error);
+                if (!String.IsNullOrWhiteSpace(record.Event)) doc.Add("事件：", TextStyle.Label).Line(record.Event);
+                return;
+            }
+            if (record.Send != null) FrameDetail(record, record.Send, false, doc, true);
+            if (record.Receive != null) FrameDetail(record, record.Receive, true, doc, record.Send == null);
+        }
+
+        /// <summary>
+        /// One frame: its line, its bytes, then the 解析过程 exactly as the Bluetooth log tool writes it
+        /// (AnalyzerWindow.ParseSteps), coloured line by line.
+        /// </summary>
+        private static void FrameDetail(Record record, Frame frame, bool receive, StyledText doc, bool first)
+        {
+            string[] lines = AnalyzerWindow.ParseSteps(record, frame, receive, null).Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            doc.Line();
+            DateTimeOffset? at = receive ? record.ReceiveTime : record.SendTime;
+            doc.Add(lines[0], TextStyle.Ble);
+            if (at.HasValue) doc.Add("   " + TimeText(at.Value.LocalDateTime), TextStyle.Muted);
+            doc.Line();
+            if (frame.Bytes != null && frame.Bytes.Length > 0)
+                doc.Add("报文：", TextStyle.Label).Line(BitConverter.ToString(frame.Bytes).Replace("-", " "), TextStyle.Muted);
+            if (!String.IsNullOrWhiteSpace(frame.Rejection) && frame.Rejection != record.Error) doc.Add("设备拒绝：", TextStyle.Label).Line(frame.Rejection, TextStyle.Error);
+            doc.Line("解析过程", TextStyle.Section);
+            foreach (string line in lines.Skip(1))
+            {
+                // The round trip and the record's warning are the same for both frames: they are said once.
+                if (!first && (line.StartsWith("往返耗时：", StringComparison.Ordinal) || line == "注意：" + record.Error)) continue;
+                StepLine(line, doc);
+            }
+        }
+
+        private static readonly Regex FieldLine = new Regex(@"^(\[[^\]]+\]  )(.*?：)(.*?)(  →  )(.*)$", RegexOptions.Compiled);
+        private static readonly Regex LabelLine = new Regex(@"^(往返耗时|指令间隔|注意|结论)：(.*)$", RegexOptions.Compiled);
+
+        private static void StepLine(string line, StyledText doc)
+        {
+            if (line.Length == 0) { doc.Line(); return; }
+            if (line.StartsWith("一、", StringComparison.Ordinal) || line.StartsWith("二、", StringComparison.Ordinal) || line == "加密外层：")
+            {
+                doc.Line(line, TextStyle.Section);
+                return;
+            }
+            if (line.StartsWith("    ", StringComparison.Ordinal)) { doc.Line(line, TextStyle.Muted); return; }
+            Match field = FieldLine.Match(line);
+            if (field.Success)
+            {
+                doc.Add(field.Groups[1].Value, TextStyle.Muted).Add(field.Groups[2].Value).Add(field.Groups[3].Value, TextStyle.Number)
+                    .Add(field.Groups[4].Value).Line(field.Groups[5].Value, TextStyle.String);
+                return;
+            }
+            Match label = LabelLine.Match(line);
+            if (label.Success)
+            {
+                doc.Add(label.Groups[1].Value + "：", TextStyle.Label).Line(label.Groups[2].Value, label.Groups[1].Value == "注意" ? TextStyle.Error : TextStyle.Plain);
+                return;
+            }
+            doc.Line(line);
+        }
+
+        private static void NetDetail(Exchange call, StyledText doc)
+        {
+            string state;
+            TextStyle style;
+            NetState(call, out state, out style);
+            doc.Add("状态：", TextStyle.Label).Add(state, style);
+            if (!String.IsNullOrEmpty(call.StatusMessage)) doc.Add(" " + call.StatusMessage);
+            if (call.ElapsedMs.HasValue) doc.Add("  ·  耗时 " + call.ElapsedMs.Value + " ms");
+            doc.Line();
+            doc.Add("URL：", TextStyle.Label).Line(call.Url);
+            if (call.Error != null) doc.Add("请求出错：", TextStyle.Label).Line(call.Error, TextStyle.Error);
+
+            doc.Line();
+            doc.Add("请求", TextStyle.Net).Add("   APP → 服务器", TextStyle.Net);
+            if (!String.IsNullOrEmpty(call.Method)) doc.Add("   " + call.Method.ToUpperInvariant(), TextStyle.Net);
+            if (call.Request != null && call.Request.Time.HasValue) doc.Add("   " + TimeText(Local(call.Request.Time)), TextStyle.Muted);
+            doc.Line();
+            var query = FormBody.Query(call.Url);
+            if (query.Count > 0)
+            {
+                doc.Line("URL 参数", TextStyle.Section);
+                foreach (HttpHeader item in query) doc.Add(item.Name, TextStyle.Key).Add(" = ").Line(item.Value, TextStyle.String);
+            }
+            if (call.Request == null) doc.Line("日志里没有这次请求的请求部分（读取从中间开始）。", TextStyle.Muted);
+            else
+            {
+                doc.Line("请求内容", TextStyle.Section);
+                string method = (call.Method ?? "").ToUpperInvariant();
+                bool bodiless = method == "GET" || method == "HEAD" || method == "DELETE" || method == "OPTIONS";
+                if (bodiless && (call.Request.BodyOmitted || String.IsNullOrEmpty(call.Request.Body)))
+                    doc.Line(method + " 请求没有请求体" + (query.Count > 0 ? "，参数在上面的 URL 参数里。" : "。"), TextStyle.Muted);
+                else Body(call.Request, "请求体", doc);
+            }
+
+            doc.Line();
+            doc.Add("响应", TextStyle.Net).Add("   服务器 → APP", TextStyle.Net);
+            if (call.StatusCode.HasValue) doc.Add("   " + call.StatusCode.Value, TextStyle.Net);
+            if (call.Response != null && call.Response.Time.HasValue) doc.Add("   " + TimeText(Local(call.Response.Time)), TextStyle.Muted);
+            doc.Line();
+            if (call.Response == null)
+                doc.Line(call.Error != null ? "请求出错，没有响应。" : call.NoResponse ? "日志里没有这次请求的响应。" : "还在等待响应…", TextStyle.Muted);
+            else
+            {
+                doc.Line("响应内容", TextStyle.Section);
+                Body(call.Response, "响应内容", doc);
+            }
+
+            // Headers last: long and the same on most calls.
+            Headers(call.Request, "请求头", doc);
+            Headers(call.Response, "响应头", doc);
+        }
+
+        private static void Body(HttpPart part, string what, StyledText doc)
+        {
+            if (part.Partial) doc.Line("（只读到一部分）", TextStyle.Muted);
+            if (part.BodyOmitted) { doc.Line("日志里省略了" + what + "（不是文本，例如文件、图片）。", TextStyle.Muted); return; }
+            if (String.IsNullOrEmpty(part.Body)) { doc.Line("（没有内容）", TextStyle.Muted); return; }
+            List<JsonSpan> spans;
+            string pretty = JsonText.Pretty(part.Body, out spans);
+            if (pretty != null) { doc.Json(pretty, spans); return; }
+            string form = FormBody.Lines(part.Body);
+            if (form == null) { doc.Line(part.Body); return; }
+            foreach (string line in form.Split('\n'))
+            {
+                int equals = line.IndexOf(" = ", StringComparison.Ordinal);
+                doc.Add(line.Substring(0, equals), TextStyle.Key).Add(" = ").Line(line.Substring(equals + 3), TextStyle.String);
+            }
+        }
+
+        private static void Headers(HttpPart part, string title, StyledText doc)
+        {
+            if (part == null || part.Headers.Count == 0) return;
+            doc.Line();
+            doc.Line(title, TextStyle.Section);
+            foreach (HttpHeader header in part.Headers) doc.Add(header.Name, TextStyle.Key).Add(": ").Line(header.Value);
+        }
+
+        private static string OneLine(string text)
+        {
+            string line = (text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return line.Length > 60 ? line.Substring(0, 57) + "…" : line;
+        }
+    }
+}

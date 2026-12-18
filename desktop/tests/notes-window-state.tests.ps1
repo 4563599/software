@@ -1,7 +1,8 @@
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 't-notes\window.ps1')
-Add-Type -TypeDefinition @'
+. (Join-Path $PSScriptRoot 'test-types.ps1')
+Add-TestType -Name 'TNotesPlacementTestApi' -Definition @'
 public static class TNotesPlacementTestApi {
     public static int[] Rectangle;
     public static int[] RestoredRectangle;

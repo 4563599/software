@@ -1089,15 +1089,16 @@ try {
     # Recovery must also start when Shown is missed during desktop initialization.
     $topMostTimer.Start()
     Write-ToolbarDiagnostic ('Toolbar initialized; recovery timer enabled=' + $topMostTimer.Enabled + '.')
-    # T Notes' close button minimizes the window instead of closing it (t-notes\CloseGuard.cs.txt). It is compiled
-    # once, a moment after the bar is up, so the bar never waits for it; without it, the button closes as before.
+    # T Notes' close button minimizes the window instead of closing it (t-notes\CloseGuard.cs.txt). It is loaded a
+    # moment after the bar is up, so the bar never waits for it; without it, the button closes as before.
     $closeGuardTimer = New-Object System.Windows.Forms.Timer
     $closeGuardTimer.Interval = 1500
     $closeGuardTimer.Add_Tick({
         $closeGuardTimer.Stop()
         try {
             if ($null -eq ('Codex.Toolbar.CloseGuard' -as [Type])) {
-                Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $projectRoot 't-notes\CloseGuard.cs.txt'))) -Language CSharp
+                . (Join-Path $projectRoot 'csharp-loader.ps1')
+                Import-CSharp -Name 'Codex.CloseGuard' -Path (Join-Path $projectRoot 't-notes\CloseGuard.cs.txt') -Reference @('System.dll')
             }
             $guard = 'Codex.Toolbar.CloseGuard' -as [Type]
             $guard::Start()

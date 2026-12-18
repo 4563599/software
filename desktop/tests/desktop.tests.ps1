@@ -34,6 +34,7 @@ foreach($case in $fitCases){
  if(((Get-TNotesAnchoredBounds -Anchor $case[0] -Width $case[1] -Height $case[2] -WorkingArea $case[3]) -join ',') -ne $case[4]){throw 'Notes bounds do not fit above T on its monitor.'}
 }
 if((@(ConvertFrom-TNotesAnchor -Anchor 'p-1500,900,52,52') -join ',') -ne '-1500,900,52,52' -or @(ConvertFrom-TNotesAnchor -Anchor 'not a rectangle').Count -ne 0){throw 'Notes window anchor parsing regressed.'}
+& (Join-Path $PSScriptRoot 'csharp-loader.tests.ps1')
 & (Join-Path $PSScriptRoot 'ai-process-cleanup.tests.ps1')
 & (Join-Path $PSScriptRoot 'configure-notes.tests.ps1')
 & (Join-Path $PSScriptRoot 'notes-window-state.tests.ps1')

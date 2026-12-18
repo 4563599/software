@@ -5,6 +5,8 @@ param(
     [switch]$Archive
 )
 
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'csharp-loader.ps1')
+
 function Initialize-AiRecords {
     if (-not ('Codex.AiRecords.AiRecordsWindow' -as [type])) { Add-AiRecordsTypes }
     # Codex conversations are exported from its SQLite databases by Node before each load.
@@ -12,19 +14,7 @@ function Initialize-AiRecords {
 }
 
 function Add-AiRecordsTypes {
-
-    # The two C# sources are compiled together once per process (the usings of both files merged at the top).
-    $usingLines = [System.Collections.Generic.List[string]]::new()
-    $bodies = [System.Collections.Generic.List[string]]::new()
-    foreach ($name in 'AiRecords.cs.txt', 'AiRecordsWindow.cs.txt') {
-        $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $name), [Text.Encoding]::UTF8)
-        $parts = $source -split '(?m)(?=^namespace Codex\.AiRecords\b)', 2
-        if ($parts.Count -ne 2) { throw "Invalid AI records source: $name" }
-        foreach ($usingLine in [regex]::Matches($parts[0], '(?m)^using [^;]+;')) { $usingLines.Add($usingLine.Value) }
-        $bodies.Add($parts[1])
-    }
-    $definition = (($usingLines | Select-Object -Unique) -join "`n") + "`n" + ($bodies -join "`n")
-    Add-Type -TypeDefinition $definition -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll')
+    Import-CSharp -Name 'Codex.AiRecords' -Path @('AiRecords.cs.txt', 'AiRecordsWindow.cs.txt' | ForEach-Object { Join-Path $PSScriptRoot $_ }) -Reference @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll')
 }
 
 function Show-AiRecords {

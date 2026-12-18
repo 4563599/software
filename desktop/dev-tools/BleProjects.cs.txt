@@ -1,0 +1,178 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Codex.Ble
+{
+    // A project whose app talks to the chargers: which SDK log format it writes, where its log files are, which
+    // protocol document it follows, and (for evchargo) where the app calls each command.
+    public sealed class BleProject
+    {
+        public readonly string Key, Name, DefaultPackage, DefaultLogFolder, ProtocolLabel, CallerTitle;
+        // evchargo: the Caro SDK (com.enplus.mesh:caro) logs "[SEND] [<name>] 0x..." plus "decryptData=...", often
+        // inside the AC DC secure layer. Octopus: the ENBLE SDK logs command_start / send_frame / receive_frame.
+        public readonly bool CaroLog;
+        // The app's package as set in the dev tools (live capture of evchargo reads only this app's log).
+        public string Package;
+
+        public static readonly BleProject Octopus = new BleProject("octopus", "大章鱼", "energy.octopus.installer",
+            "/sdcard/Android/data/com.enplus.caro_sdk/files/BLEBluetoothLog", "EN+ 三代欧标蓝牙通讯协议  V1.11", "Octopus 调用来源", false);
+        public static readonly BleProject Evchargo = new BleProject("evchargo", "evchargo", "cn.enplus.chargein",
+            "/sdcard/Android/data/cn.enplus.chargein/files/BLEBluetoothLog", "欧标-交流-蓝牙模式协议", "evchargo 调用位置", true);
+        public static readonly BleProject[] All = { Octopus, Evchargo };
+
+        private BleProject(string key, string name, string package, string folder, string label, string callers, bool caro)
+        {
+            Key = key; Name = name; DefaultPackage = package; Package = package; DefaultLogFolder = folder; ProtocolLabel = label; CallerTitle = callers; CaroLog = caro;
+        }
+
+        public static BleProject Find(string key)
+        {
+            return All.FirstOrDefault(item => String.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase)) ?? Octopus;
+        }
+
+        public override string ToString() { return Name; }
+
+        /// <summary>Puts the project's own SDK calls and app call sites on a decoded frame.</summary>
+        public void Annotate(Frame frame)
+        {
+            if (frame == null || !CaroLog) return;
+            // The shared decoders name the Octopus SDK; evchargo calls the Caro SDK instead.
+            frame.Api = "";
+            frame.Decoder = "";
+            frame.Callers = "";
+            EvchargoCall call = EvchargoCalls.Find(frame);
+            if (call == null) return;
+            frame.Api = call.Api;
+            frame.Callers = call.Callers;
+        }
+    }
+
+    public sealed class EvchargoCall
+    {
+        public string Api, Callers;
+        // Result callbacks that only go through ResultCallBack (not an "on...:" parameter of the action).
+        public string Callbacks = "";
+    }
+
+    // Which Caro SDK call (CaroDeviceAction → BleAction → CommandSetProduce) builds each frame, and where evchargo
+    // (E:\code\encode\evchargo, read on 2026-12-01) calls it. The log has no call stack, so this comes from the source.
+    public static class EvchargoCalls
+    {
+        private static readonly Dictionary<string, EvchargoCall> Calls = new Dictionary<string, EvchargoCall>(StringComparer.OrdinalIgnoreCase);
+        private const string Connect = "连接加密桩时 SDK 自动执行；页面上由 BaseEncryptActivity.encryptContinue、BaseEncryptFragment.encryptContinue（actionConnectDevice）和 LbcInfoActivity.onPINCodeAuthResult（actionDHParams）触发";
+
+        static EvchargoCalls()
+        {
+            Add("env:1", "BleAction.getDHParams → CommandSetProduce.getDHParams", Connect);
+            Add("env:2", "BleAction.getServerPublicKey → CommandSetProduce.getServicePublicKey", Connect);
+            Add("env:3", "BleAction.sendPublicKey → CommandSetProduce.sendPublicKey", Connect, "onPubKeyResult");
+            Add("env:5", "BleAction.sendPinCode → CommandSetProduce.authPIN（连接后用保存的 PIN 自动鉴权）", "BaseEncryptActivity.showVerifyPinCodeDialog、BaseEncryptFragment.showVerifyPinCodeDialog（输入 PIN 后 actionConnectDevice）", "onPINCodeAuthResult");
+            Add("env:6", Chain("actionModifyPinCode", "modifyPIN", "modifyPIN"), "BaseEncryptActivity.onInitPINCodeModifyStart、BaseEncryptFragment.onInitPINCodeModifyStart、ModifyPinCodeActivity.loadingButton", "onPINCodeModifyResult");
+            Add("env:7", Chain("actionResetPinCode", "resetPIN", "resetPINCode"), "ChargeFragment.unBind", "onPINCodeReset");
+
+            Add("v6:A8", Chain("actionGetChargeInfo", "getChargeInfo", "requestChargingData"), "ActivityBleExt.getChargeInfoAction、Ext.getChargeInfoAction、RfidCardFragment.actionGetCardList、RfidCardFragment.removeCard、RfidCardFragment.syncCard");
+            Add("a6:3", Chain("actionEnableCharge", "enableCharge", "remoteOperation"), "DeviceChargeFragment.startOrStopChargeAction（开始充电 0x30）");
+            Add("a6:4", Chain("actionEnableCharge", "enableCharge", "remoteOperation"), "DeviceChargeFragment.startOrStopChargeAction（停止充电 0x40）");
+            Add("a6:1", Chain("actionSetGunLockState", "setGunLockState", "setGunLockState"), "ActivityBleExt.actionSetGunLockStatus、DeviceChargeFragment.actionSetGunLockStatus（开锁 0x10）");
+            Add("a6:2", Chain("actionSetGunLockState", "setGunLockState", "setGunLockState"), "ActivityBleExt.actionSetGunLockStatus、DeviceChargeFragment.actionSetGunLockStatus（关锁 0x20）");
+            Add("v6:A7", "BleAction.parseData → CommandSetProduce.reportMsg（收到 07 开始/结束充电上报后 SDK 自动应答）", "SDK 自动发送，App 没有直接调用", "onStartOrEndChargeResult");
+            Add("v6:A9", Chain("actionSetTleReplyMsg", "setTleReplyMsg", "settlementReplyMsg"), "DeviceChargeFragment.setTleReplyMsg");
+            Add("v6:B4", "CaroDeviceAction.actionSetAppointment / CaroDeviceAction.actionCancelAppointment / CaroDeviceAction.actionGetAppointmentInfo → BleAction.setAppointment / BleAction.cancelAppointment / BleAction.getAppointmentInfo → CommandSetProduce.appointment",
+                "DeviceChargeFragment.actionSetSchedule、DeviceChargeFragment.actionDelSchedule、DeviceChargeFragment.actionGetSchedule");
+
+            Add("v6:C1", Chain("actionSendCertificatePacket", "sendCertificatePacket", "sendCertificatePacket") + "；删除证书：" + Chain("actionDeleteCertificate", "deleteCertificate", "deleteCertificate"), "见源码扫描");
+            Add("v6:C2", Chain("actionGetCertificateList", "getCertificateList", "getCertificateList"), "见源码扫描");
+            Add("v6:C3", Chain("actionGetDeviceCapabilities", "getDeviceCapabilities", "getDeviceCapabilities"), "见源码扫描");
+            Add("aa:02:s", Chain("actionSetPileDateConfig", "setPileDateInfo", "setPileDateInfo"), "Ext.configPileDate");
+            Add("aa:02:q", Chain("actionGetPileDateInfo", "getPileDateInfo", "getPileDateInfo"), "evchargo 没有直接调用");
+            Add("aa:0B:q", Chain("actionGetPileMaxLimitCurrentInfo", "getPileMaxLimitCurrent", "getPileMaxLimitCurrentInfo"), "ActivityBleExt.getChargeMaxLimitCurrentAction、DeviceChargeFragment.getChargeMaxLimitCurrentAction、Ext.getChargeMaxLimitCurrentAction");
+            Add("aa:0B:s", Chain("actionSetPileMaxLimitCurrentConfig", "setPileMaxLimitCurrentInfo", "setPileMaxLimitCurrent"), "DeviceChargeFragment.setChargeMaxLimitCurrentAction");
+            Add("aa:0D:q", Chain("actionGetPileModeInfo", "getPileMode", "getPileModeInfo"), "ActivityBleExt.getChargeModeAction、Ext.getChargeModeAction");
+            Add("aa:0D:s", Chain("actionSetPileModeConfig", "setPileModeInfo", "setPileModeInfo"), "ActivityBleExt.confirmMode、Ext.confirmMode");
+            Add("aa:0E:s:11", Chain("actionGetTleReplyMsg", "getTleReplyMsg", "getChargeRecord"), "DeviceChargeFragment.getTleReplyMsg", "onGetChargeRecordResult");
+            Add("aa:0E:s:33", Chain("actionResetBoot", "resetBoot", "resetBoot"), "ActivityBleExt.resetBootAction、Ext.resetBootAction");
+            Add("aa:0E:s", "请求充电记录 0x11：" + Chain("actionGetTleReplyMsg", "getTleReplyMsg", "getChargeRecord") + "；恢复出厂 0x33：" + Chain("actionResetBoot", "resetBoot", "resetBoot") + "（应答里没有操作字节，看对应的请求）",
+                "DeviceChargeFragment.getTleReplyMsg（充电记录）；ActivityBleExt.resetBootAction、Ext.resetBootAction（恢复出厂）");
+            Add("aa:10:q", Chain("actionGetPileCardInfo", "getPileCardInfo", "getPileCardNumInfo"), "RfidCardFragment.actionGetCardList");
+            Add("aa:10:s", Chain("actionSetPileCardsConfig", "setPileCardInfo", "setPileCardNumInfo"), "RfidCardDetailActivity.removeCard、RfidCardFragment.removeCard、RfidCardFragment.syncCard、RfidInputActivity.addCard、ScanActivity.addCard");
+            Add("aa:1F:s", "BleAction.isSetATE → BleAction.setPileATEMode → CommandSetProduce.setPileATEMode", "SDK 自动发送：每条指令执行前，ATE 还没设置成功时先发这一条", "onSetATEModeResult");
+            Add("aa:C0:s", Chain("actionSetLocalListCard", "setLocalListCard", "setLocalListCard"), "BleExt.bleAddCard、RfidCardDetailActivity.removeCard、RfidCardFragment.removeCard、RfidCardFragment.syncCard、RfidInputActivity.addCard、ScanActivity.addCard");
+            Add("aa:C1:q", Chain("actionGetLocalListCard", "getLocalListCard", "getLocalListCard"), "RfidCardFragment.actionGetCardList");
+            Add("aa:C7:q", Chain("actionGetEmsConfig", "getEmsConfig", "getEmsConfig"), "EMSConfigActivity.getEMSConfigInfo、ThirdPartyEMSActivity.getEMSConfigInfo");
+            Add("aa:C7:s", Chain("actionSetEmsConfig", "setEmsConfig", "setEmsConfig"), "EMSConfigActivity.loadingButton");
+            Add("aa:CA:q", Chain("actionGetEthernetConfig", "getEthernetConfig", "getEthernetConfig"), "EMSConfigActivity.onGetWifiInfoResult");
+            Add("aa:CA:s", Chain("actionSetEthernetConfig", "setEthernetConfig", "setEthernetConfig"), "ActivityBleExt.actionSetEthernetConfig（封装函数，未找到页面调用）");
+            Add("aa:BF:q:CurrentOfDoubleGun", Chain("actionGetCurrentOfDoubleGun", "getCurrentOfDoubleGun", "getCurrentOfDoubleGun"), "BasicSettingsActivity.getNumberFormat、ChargeFragment.syncModeAndCurrent、DeviceChargeFragment.getCurrentOfDoubleGun、DeviceChargeFragment.loadingButton、MoreSettingsActivity.showMaxCurrentDialog、MoreSettingsActivity.syncModeAndCurrent");
+            Add("aa:BF:s:CurrentOfDoubleGun", Chain("actionSetCurrentOfDoubleGun", "setCurrentOfDoubleGun", "setCurrentOfDoubleGun"), "BasicSettingsActivity.getNumberFormat、DeviceChargeFragment.setChargeMaxLimitCurrentOfDoubleGunAction、MoreSettingsActivity.showMaxCurrentDialog");
+            Add("aa:BF:q:LightIntensity", Chain("actionGetLightIntensity", "getLightIntensity", "getLightIntensity"), "BasicSettingsActivity.getIndicatorLightBrightness、MoreSettingsActivity.getIndicatorLightBrightness");
+            Add("aa:BF:s:LightIntensity", Chain("actionSetLightIntensity", "setLightIntensity", "setLightIntensity"), "BasicSettingsActivity.setIndicatorLightBrightness、MoreSettingsActivity.setIndicatorLightBrightness");
+            Add("aa:BF:s:plugAndChargeMsg", Chain("actionSetPlugAndPlayState", "setPlugAndPlayState", "setPlugAndPlayLockState"), "DeviceChargeFragment.actionSetPlugToChargeStatus");
+            Add("aa:BF:q:plugAndChargeMsg", Chain("actionGetPlugAndPlayState", "getPlugAndPlayState", "getPlugAndPlayLockState"), "evchargo 没有直接调用");
+            Add("aa:BF:s:ocppKeyMsg", Chain("actionSetOcppKeyMsg", "setOcppKeyMsg", "setOcppKeyMsg"), "BasicSettingsActivity.initView、MoreSettingsActivity.initSafetyData");
+            Add("aa:BF:q:ocppKeyMsg", Chain("actionGetOcppKeyMsg", "getOcppKeyMsg", "getOcppKeyMsg"), "evchargo 没有直接调用");
+
+            Add("v3:03:q", Chain("actionGetServerIP", "getServerIP", "getServerIP"), "EMSConfigActivity.loadingButton", "onGetServerIpResult");
+            Add("v3:04:q", Chain("actionGetServerPort", "getServerPort", "getServerPort"), "EMSConfigActivity.loadingButton", "onGetServerPortResult");
+            Add("v3:08:q", Chain("actionGetConfigInfo", "getDeviceInfo", "getNetworkType"), "DeviceCaroActivity.getConfigInfo", "onGetCommunicationMethodResult");
+            Add("v3:08:s", Chain("actionSetConfig", "setDeviceInfo", "setNetworkType"), "DeviceCaroActivity.onDestroy", "onSetCommunicationMethodResult");
+            Add("v3:09:q", Chain("actionGetWifiInfo", "getWifiInfo", "getWifiInfo") + "；也在 " + Chain("actionGetConfigInfo", "getDeviceInfo", "getWifiInfo") + " 里发送", "EMSConfigActivity.getWifiInfo、LbcBleRequestExt.getWifiInfo、DeviceCaroActivity.getConfigInfo", "onGetWifiInfoResult");
+            Add("v3:09:s", Chain("actionSetConfig", "setDeviceInfo", "setWifiInfo") + "；或 " + Chain("actionSetLbcConfig", "setLbcDeviceInfo", "setWifiInfo"), "DeviceCaroActivity.onDestroy、LbcSetWifiActivity.bleLbcBind", "onSetWifiInfoResult");
+            Add("v3:0E:q", Chain("actionGetConfigInfo", "getDeviceInfo", "getServerUrl"), "DeviceCaroActivity.getConfigInfo", "onGetServerUrlResult");
+            Add("v3:0E:s", Chain("actionSetConfig", "setDeviceInfo", "setServerUrl"), "DeviceCaroActivity.onDestroy", "onSetServerUrlResult");
+            Add("v3:12:s", Chain("actionV3Reboot", "setDeviceReboot", "setReboot") + "；actionSetConfig、actionSetLbcConfig 设置完也会发送", "MoreSettingsActivity.initAdvancedData", "onSetDeviceReBootResult");
+            Add("v3:14:q", Chain("actionGetConfigInfo", "getDeviceInfo", "getDeviceType"), "DeviceCaroActivity.getConfigInfo", "onGetDeviceNetworkTypeResult");
+            Add("v3:7F:q", Chain("actionLbcConfig", "lbcConfig", "lbcConfig"), "LbcDeviceFragment.getBindInfo、LbcDeviceFragment.loopDiagnosticInfo、LbcDiagnosticActivity.loopDiagnosticInfo、LbcSelectMeterActivity.showEmpty、LbcSetWifiActivity.lazyLoadData、LbcSetWifiActivity.loopDiagnosticInfo");
+            Add("v3:7F:s", Chain("actionLbcConfig", "lbcConfig", "lbcConfig") + "；或 " + Chain("actionSetLbcConfig", "setLbcDeviceInfo", "lbcConfig"), "LbcSetWifiActivity.bleLbcBind");
+            Add("v3:1F:s", "BleAction.setDeviceDate / BleAction.setDeviceServerUrl → CommandSetProduce.setATEMode", "SDK 在设置时间、服务器地址的流程里自动发送", "onSetATEModeResult");
+        }
+
+        private static string Chain(string action, string ble, string produce)
+        {
+            return "CaroDeviceAction." + action + " → BleAction." + ble + " → CommandSetProduce." + produce;
+        }
+
+        private static void Add(string key, string api, string callers, string callbacks = "")
+        {
+            Calls[key] = new EvchargoCall { Api = api, Callers = callers, Callbacks = callbacks };
+        }
+
+        public static EvchargoCall Find(Frame f)
+        {
+            EvchargoCall call;
+            foreach (string key in Keys(f))
+                if (Calls.TryGetValue(key, out call)) return call;
+            return null;
+        }
+
+        private static IEnumerable<string> Keys(Frame f)
+        {
+            if (f.IsEnvelope)
+            {
+                if (f.EnvelopeFlags.HasValue) yield return "env:" + f.EnvelopeFlags.Value;
+                yield break;
+            }
+            if (!f.Command.HasValue || f.Bytes == null || f.Bytes.Length < 7) yield break;
+            byte[] b = f.Bytes;
+            int command = f.Command.Value;
+            if (f.Version == 3)
+            {
+                yield return "v3:" + command.ToString("X2") + (b[3] == 1 ? ":s" : ":q");
+                yield break;
+            }
+            if (f.Version != 6) yield break;
+            int request = command < 0xA0 ? command + 0xA0 : command;
+            if (request == 0xAA && b.Length > 8)
+            {
+                bool set = command == 0xAA ? (b[7] & 8) != 0 : (b[7] & 4) != 0;
+                string head = "aa:" + b[8].ToString("X2") + (set ? ":s" : ":q");
+                if (b[8] == 0x0E && b.Length > 11 + 2 && (b[9] | b[10] << 8) == 1) yield return head + ":" + b[11].ToString("X2");
+                if (f.Key.Length > 0) yield return head + ":" + f.Key;
+                yield return head;
+                yield break;
+            }
+            if (request == 0xA6 && b.Length > 39) yield return "a6:" + (b[39] >> 4);
+            yield return "v6:" + request.ToString("X2");
+        }
+    }
+}

@@ -1,17 +1,9 @@
-function Initialize-BleAnalyzer {
-    if ('Codex.Ble.AnalyzerWindow' -as [type]) { return }
+. (Join-Path $PSScriptRoot 'log-tools.ps1')
 
-    $usingLines = [System.Collections.Generic.List[string]]::new()
-    $bodies = [System.Collections.Generic.List[string]]::new()
-    foreach ($name in 'BleAnalyzerWindow.cs.txt', 'BleLogParser.cs.txt', 'BleProtocol.cs.txt', 'BleLogcatCapture.cs.txt', 'BleProtocolDoc.cs.txt') {
-        $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $name), [Text.Encoding]::UTF8)
-        $parts = $source -split '(?m)(?=^namespace Codex\.Ble\b)', 2
-        if ($parts.Count -ne 2) { throw "Invalid BLE Analyzer source: $name" }
-        foreach ($usingLine in [regex]::Matches($parts[0], '(?m)^using [^;]+;')) { $usingLines.Add($usingLine.Value) }
-        $bodies.Add($parts[1])
-    }
-    $definition = (($usingLines | Select-Object -Unique) -join "`n") + "`n" + ($bodies -join "`n")
-    Add-Type -TypeDefinition $definition -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xml.dll', 'System.IO.Compression.dll')
+function Initialize-BleAnalyzer {
+    # Compiled together with the network log and the combined log (log-tools.ps1 lists the sources).
+    if ('Codex.Ble.AnalyzerWindow' -as [type]) { return }
+    Initialize-LogTools
 }
 
 function Show-BleAnalyzer {
@@ -22,10 +14,12 @@ function Show-BleAnalyzer {
         [string]$DeviceName = '',
         # Log lines to parse right away (the file open in the log viewer), and where they came from.
         [string[]]$Lines = @(),
-        [string]$Source = ''
+        [string]$Source = '',
+        # 'octopus' or 'evchargo': whose log format, protocol document and call sites to use.
+        [string]$Project = 'octopus'
     )
 
     Initialize-BleAnalyzer
-    $window = [Codex.Ble.AnalyzerWindow]::Open($Owner, $AdbPath, $Serial, $DeviceName)
+    $window = [Codex.Ble.AnalyzerWindow]::Open($Owner, $AdbPath, $Serial, $DeviceName, $Project)
     if ($Lines.Count -gt 0) { $window.ImportLog($Lines, $Source) }
 }

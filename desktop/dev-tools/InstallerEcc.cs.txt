@@ -1,0 +1,164 @@
+using System;
+using System.Security.Cryptography;
+using System.Text;
+
+public static class InstallerEcc
+{
+    public static string Encrypt(string data, byte[] serverPoint)
+    {
+        byte[] plain = Encoding.UTF8.GetBytes(data);
+        using (ECDiffieHellmanCng eph = new ECDiffieHellmanCng(256))
+        {
+            // CNG's HMAC KDF computes HMAC(zero salt, shared secret), which is exactly HKDF-Extract.
+            eph.KeyDerivationFunction = ECDiffieHellmanKeyDerivationFunction.Hmac;
+            eph.HashAlgorithm = CngAlgorithm.Sha256;
+            eph.HmacKey = new byte[32];
+
+            byte[] blob = eph.PublicKey.ToByteArray();
+            byte[] ephPoint = new byte[65];
+            ephPoint[0] = 4;
+            Buffer.BlockCopy(blob, 8, ephPoint, 1, 64);
+
+            byte[] serverBlob = new byte[72];
+            BitConverter.GetBytes(0x314B4345).CopyTo(serverBlob, 0);
+            BitConverter.GetBytes(32).CopyTo(serverBlob, 4);
+            Buffer.BlockCopy(serverPoint, 1, serverBlob, 8, 64);
+
+            byte[] prk;
+            using (ECDiffieHellmanPublicKey serverKey = ECDiffieHellmanCngPublicKey.FromByteArray(serverBlob, CngKeyBlobFormat.EccPublicBlob))
+            {
+                prk = eph.DeriveKeyMaterial(serverKey);
+            }
+
+            // HKDF-Expand for one block: info is the ephemeral point.
+            byte[] key;
+            using (HMACSHA256 hmac = new HMACSHA256(prk))
+            {
+                byte[] info = new byte[66];
+                Buffer.BlockCopy(ephPoint, 0, info, 0, 65);
+                info[65] = 1;
+                key = hmac.ComputeHash(info);
+            }
+
+            byte[] iv = new byte[12];
+            using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(iv);
+            }
+            byte[] sealedData = GcmEncrypt(key, iv, plain, ephPoint);
+
+            byte[] output = new byte[65 + 12 + sealedData.Length];
+            Buffer.BlockCopy(ephPoint, 0, output, 0, 65);
+            Buffer.BlockCopy(iv, 0, output, 65, 12);
+            Buffer.BlockCopy(sealedData, 0, output, 77, sealedData.Length);
+            return Convert.ToBase64String(output);
+        }
+    }
+
+    // Returns ciphertext followed by the 16-byte tag.
+    public static byte[] GcmEncrypt(byte[] key, byte[] iv, byte[] plain, byte[] aad)
+    {
+        using (AesManaged aes = new AesManaged())
+        {
+            aes.Mode = CipherMode.ECB;
+            aes.Padding = PaddingMode.None;
+            aes.Key = key;
+            using (ICryptoTransform enc = aes.CreateEncryptor())
+            {
+                byte[] h = Block(enc, new byte[16]);
+                byte[] j0 = new byte[16];
+                Buffer.BlockCopy(iv, 0, j0, 0, 12);
+                j0[15] = 1;
+
+                byte[] counter = (byte[])j0.Clone();
+                byte[] cipher = new byte[plain.Length];
+                for (int i = 0; i < plain.Length; i += 16)
+                {
+                    Inc32(counter);
+                    byte[] stream = Block(enc, counter);
+                    for (int j = 0; j < 16 && i + j < plain.Length; j++)
+                    {
+                        cipher[i + j] = (byte)(plain[i + j] ^ stream[j]);
+                    }
+                }
+
+                byte[] s = new byte[16];
+                Absorb(s, h, aad);
+                Absorb(s, h, cipher);
+                byte[] lengths = new byte[16];
+                WriteBits(lengths, 0, aad.Length);
+                WriteBits(lengths, 8, cipher.Length);
+                Absorb(s, h, lengths);
+
+                byte[] tagMask = Block(enc, j0);
+                byte[] result = new byte[cipher.Length + 16];
+                Buffer.BlockCopy(cipher, 0, result, 0, cipher.Length);
+                for (int j = 0; j < 16; j++)
+                {
+                    result[cipher.Length + j] = (byte)(s[j] ^ tagMask[j]);
+                }
+                return result;
+            }
+        }
+    }
+
+    static byte[] Block(ICryptoTransform enc, byte[] input)
+    {
+        byte[] output = new byte[16];
+        enc.TransformBlock(input, 0, 16, output, 0);
+        return output;
+    }
+
+    static void Inc32(byte[] counter)
+    {
+        for (int i = 15; i >= 12; i--)
+        {
+            if (++counter[i] != 0) break;
+        }
+    }
+
+    static void WriteBits(byte[] buffer, int offset, int byteLength)
+    {
+        ulong bits = (ulong)byteLength * 8;
+        for (int i = 7; i >= 0; i--)
+        {
+            buffer[offset + i] = (byte)bits;
+            bits >>= 8;
+        }
+    }
+
+    // GHASH: 16-byte blocks, the last one padded with zeros; each block is XORed in, then multiplied by H.
+    static void Absorb(byte[] s, byte[] h, byte[] data)
+    {
+        for (int i = 0; i < data.Length; i += 16)
+        {
+            for (int j = 0; j < 16 && i + j < data.Length; j++)
+            {
+                s[j] ^= data[i + j];
+            }
+            byte[] product = Multiply(s, h);
+            Buffer.BlockCopy(product, 0, s, 0, 16);
+        }
+    }
+
+    static byte[] Multiply(byte[] x, byte[] y)
+    {
+        byte[] z = new byte[16];
+        byte[] v = (byte[])y.Clone();
+        for (int i = 0; i < 128; i++)
+        {
+            if ((x[i >> 3] & (0x80 >> (i & 7))) != 0)
+            {
+                for (int j = 0; j < 16; j++) z[j] ^= v[j];
+            }
+            bool lsb = (v[15] & 1) != 0;
+            for (int j = 15; j > 0; j--)
+            {
+                v[j] = (byte)((v[j] >> 1) | (v[j - 1] << 7));
+            }
+            v[0] = (byte)(v[0] >> 1);
+            if (lsb) v[0] ^= 0xE1;
+        }
+        return z;
+    }
+}

@@ -36,10 +36,20 @@ namespace Codex.Ble
         private static readonly Font Mono = new Font("Consolas", 10.5F);
         private static readonly Font MonoStrong = new Font("Consolas", 10.5F, FontStyle.Bold);
         private static readonly string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TNotes", "ble-protocol-folder.txt");
-        // The protocol saved as HTML: read once, shared by every analyzer window; page pictures are the fallback.
+        // The protocol document chosen per project (Octopus: HTML saved from the PDF; evchargo: the Word original).
+        // Each file is read once and shared by every analyzer window; Octopus page pictures are the fallback.
         private static readonly string HtmlSettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TNotes", "ble-protocol-html.txt");
-        private static ProtocolDocument protocol;
-        private static string protocolSource;
+        private static readonly string EvchargoSettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TNotes", "ble-protocol-evchargo.txt");
+        private static readonly Dictionary<string, ProtocolDocument> LoadedDocuments = new Dictionary<string, ProtocolDocument>(StringComparer.OrdinalIgnoreCase);
+        private ProtocolDocument protocol;
+        private string protocolSource;
+        private string expectedProtocol;
+        // Why the project's protocol document could not be read (shown instead of the sections).
+        private string protocolFailure;
+        private BleProject project;
+        private readonly ComboBox projectBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Body, Width = 120, Margin = new Padding(0, 4, 10, 0) };
+        private readonly Label protocolLabel = TextLabel("", Body, Muted);
+        private bool switchingProject;
         private Frame documentsFrame;
         // The protocol table row (序号 and its name) of each field of the frame shown.
         private Dictionary<Field, ProtocolRow> documentRows = new Dictionary<Field, ProtocolRow>();
@@ -59,7 +69,7 @@ namespace Codex.Ble
         private readonly string adbPath;
         private readonly string serial;
         private readonly LogcatCapture capture = new LogcatCapture();
-        private readonly BleLogParser parser = new BleLogParser();
+        private BleLogParser parser;
         private readonly List<Record> records = new List<Record>();
         private readonly Dictionary<Record, DateTimeOffset?> sortTimes = new Dictionary<Record, DateTimeOffset?>();
         private readonly Timer timer = new Timer { Interval = 80 };
@@ -96,6 +106,48 @@ namespace Codex.Ble
         private readonly RichTextBox api = DetailBox();
         private readonly RichTextBox raw = DetailBox();
         private readonly Button fieldDocument = ToolButton("查看协议章节");
+        // The appendix a field's value is looked up in (附录 5.x), with the row of that value framed.
+        private readonly Button appendixDocument = ToolButton("查看附录");
+        // Byte positions written in 解析过程 and the field text ("[9–10]", "位置 14–29") are links to the bytes above.
+        private static readonly Font BodyLink = new Font(UiFamily, 10F, FontStyle.Underline);
+        private static readonly Font StrongLink = new Font(StrongFamily, 10F, StrongStyle | FontStyle.Underline);
+        private static readonly System.Text.RegularExpressions.Regex PositionText =
+            new System.Text.RegularExpressions.Regex(@"\[(\d+)(?:–(\d+))?\]|位置 (\d+)(?:–(\d+))?", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        // The links of a text box, by character: start, length, first byte, last byte.
+        private sealed class PositionLinks
+        {
+            public readonly List<int[]> Items = new List<int[]>();
+        }
+        // 结果: the verdict, every check the frames carry (bytes, raw value, meaning, outcome, where the protocol says
+        // so), and the protocol's own words for the check picked.
+        private static readonly Font VerdictFont = new Font(StrongFamily, 12F, StrongStyle);
+        private static readonly Color FailBack = Color.FromArgb(254, 226, 226);
+        private readonly TabPage resultTab = new TabPage("结果");
+        private readonly Label verdict = TextLabel("", VerdictFont, Ink);
+        private readonly DataGridView checkGrid = new DataGridView();
+        private readonly RichTextBox checkDoc = DetailBox();
+        private readonly Button checkDocument = ToolButton("在协议里查看这一行");
+        private CheckRow selectedCheck;
+        // 调用与参数: the send chain and the callback chain, one step a row with its file and line.
+        private readonly DataGridView callGrid = new DataGridView();
+        private TableLayoutPanel workbench;
+        // A byte holding several values, drawn as bits plus the protocol's masks (载荷字段, 解析过程, 结果).
+        private readonly BitFieldView fieldBits = new BitFieldView { Dock = DockStyle.Top };
+        private readonly BitFieldView stepBits = new BitFieldView { Dock = DockStyle.Top };
+        private readonly BitFieldView checkBits = new BitFieldView { Dock = DockStyle.Top };
+        private TableLayoutPanel fieldLayout, resultLayout;
+        private List<ChainLine> callLines = new List<ChainLine>();
+        private List<string> callKeywords = new List<string>();
+
+        private sealed class CheckRow
+        {
+            public Check Check;
+            public Frame Frame;
+            public string Name = "", Where = "", Doc = "";
+            public ProtocolSection Section;
+            public ProtocolRow Row;
+        }
         private readonly FlowLayoutPanel documents = new FlowLayoutPanel();
         private readonly Panel hexArea = new Panel();
         private bool reading;
@@ -112,17 +164,27 @@ namespace Codex.Ble
         /// <summary>Set by the dev tools: the icon and taskbar button of each new window, before it shows.</summary>
         public static Action<Form> Prepare;
 
+        /// <summary>Set by the dev tools: told the project key when it is picked here, so the tool window and its
+        /// settings follow (one current project for both).</summary>
+        public static Action<string> ProjectChanged;
+
         public static AnalyzerWindow Open(Form owner, string adbPath, string serial, string deviceName)
+        {
+            return Open(owner, adbPath, serial, deviceName, BleProject.Octopus.Key);
+        }
+
+        public static AnalyzerWindow Open(Form owner, string adbPath, string serial, string deviceName, string projectKey)
         {
             string key = serial ?? "";
             AnalyzerWindow existing;
             if (Windows.TryGetValue(key, out existing) && !existing.IsDisposed)
             {
+                existing.SwitchProject(BleProject.Find(projectKey), false);
                 if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
                 existing.Activate();
                 return existing;
             }
-            var window = new AnalyzerWindow(adbPath, key, deviceName);
+            var window = new AnalyzerWindow(adbPath, key, deviceName, BleProject.Find(projectKey));
             window.Icon = owner.Icon;
             if (Prepare != null) Prepare(window);
             // Sized for and centred on the screen the tool window is on (Show ignores CenterParent).
@@ -143,12 +205,23 @@ namespace Codex.Ble
             if (lines != null && lines.Length > 0) ImportLines(lines, String.IsNullOrEmpty(source) ? "日志" : source);
         }
 
-        private AnalyzerWindow(string sdkAdbPath, string deviceSerial, string deviceName)
+        /// <summary>Switches every open analyzer window to the project (picked in the tool window).</summary>
+        public static void ApplyProject(string projectKey)
+        {
+            foreach (var window in Windows.Values.ToArray())
+                if (!window.IsDisposed) window.SwitchProject(BleProject.Find(projectKey), false);
+        }
+
+        private AnalyzerWindow(string sdkAdbPath, string deviceSerial, string deviceName, BleProject startProject)
         {
             adbPath = sdkAdbPath;
             serial = deviceSerial;
+            project = startProject ?? BleProject.Octopus;
+            parser = new BleLogParser(project);
             documentFolder = FindDocumentFolder();
-            LoadProtocol(FindProtocolHtml());
+            protocolLabel.Text = project.ProtocolLabel;
+            LoadProtocol(FindProtocol(project));
+            RefreshSources();
             Text = "蓝牙日志解析 · 开发工具";
             Font = Body;
             BackColor = Page;
@@ -165,7 +238,16 @@ namespace Codex.Ble
             var opened = ToolButton("打开日志文件");
             opened.Click += delegate { OpenLogFiles(); };
             var phoneLabel = new Label { AutoSize = true, Text = "实时采集：" + phone, Font = Body, ForeColor = Muted, Margin = new Padding(10, 7, 0, 0) };
-            tools.Controls.AddRange(new Control[] { start, pause, clear, pasted, opened, phoneLabel });
+            // Which app's logs these are: its log format, protocol document and call sites differ.
+            var projectLabel = new Label { AutoSize = true, Text = "项目", Font = Body, ForeColor = Muted, Margin = new Padding(0, 7, 6, 0) };
+            projectBox.Items.AddRange(BleProject.All.Cast<object>().ToArray());
+            projectBox.SelectedItem = project;
+            projectBox.SelectedIndexChanged += delegate
+            {
+                var picked = projectBox.SelectedItem as BleProject;
+                if (!switchingProject && picked != null) SwitchProject(picked, true);
+            };
+            tools.Controls.AddRange(new Control[] { projectLabel, projectBox, start, pause, clear, pasted, opened, phoneLabel });
             root.Controls.Add(tools, 0, 0);
             status.Padding = new Padding(14, 0, 0, 0);
             root.Controls.Add(status, 0, 1);
@@ -257,6 +339,7 @@ namespace Codex.Ble
             layout.Padding = new Padding(10, 9, 10, 9);
             layout.BackColor = Paper;
             Rows(layout, 36, 48, 52, 28, 176, 0);
+            workbench = layout;
             summary.AutoEllipsis = true;
             var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -293,9 +376,13 @@ namespace Codex.Ble
             hexArea.Resize += delegate { UpdateHexWidth(); };
             layout.Controls.Add(hexArea, 0, 4);
 
+            BuildResultTab();
             BuildFieldTab();
-            AddDetailTab("解析过程", steps);
-            AddDetailTab("调用与参数", api);
+            var stepTab = new TabPage("解析过程") { Padding = new Padding(6) };
+            stepTab.Controls.Add(Above(stepBits, steps));
+            tabs.TabPages.Add(stepTab);
+            LinkPositions(steps);
+            BuildCallTab();
             AddDetailTab("原始日志", raw);
             tabs.Margin = new Padding(0, 8, 0, 0);
             layout.Controls.Add(tabs, 0, 5);
@@ -359,10 +446,15 @@ namespace Codex.Ble
             };
             layout.Controls.Add(fieldGrid, 0, 1);
             explanation.BackColor = Page;
-            layout.Controls.Add(explanation, 0, 2);
+            layout.Controls.Add(Above(fieldBits, explanation), 0, 2);
+            fieldLayout = layout;
             var links = Flow();
             fieldDocument.Click += delegate { if (selectedField != null) OpenFieldSection(selectedField); };
             links.Controls.Add(fieldDocument);
+            appendixDocument.Enabled = false;
+            appendixDocument.Click += delegate { OpenAppendix(selectedField); };
+            links.Controls.Add(appendixDocument);
+            LinkPositions(explanation);
             layout.Controls.Add(links, 0, 3);
             fieldTab.Controls.Add(layout);
             tabs.TabPages.Add(fieldTab);
@@ -380,6 +472,206 @@ namespace Codex.Ble
             tabs.TabPages.Add(tab);
         }
 
+        private static Panel Above(Control top, RichTextBox text)
+        {
+            // One scrolling page: the bit view, then the text at its full height, so neither squeezes the other.
+            var page = new ScrollStack();
+            page.Add(top);
+            page.Add(text);
+            return page;
+        }
+
+        private sealed class ScrollStack : Panel
+        {
+            // Stacks its controls top to bottom at their own heights, full width, and scrolls them as one page. A
+            // text box grows to its content (no scroll bars of its own); the wheel over it scrolls the page.
+            private readonly List<Control> stacked = new List<Control>();
+            private bool laying;
+
+            public ScrollStack()
+            {
+                Dock = DockStyle.Fill;
+                Margin = Padding.Empty;
+                AutoScroll = true;
+                BackColor = Paper;
+            }
+
+            public void Add(Control control)
+            {
+                control.Dock = DockStyle.None;
+                stacked.Add(control);
+                Controls.Add(control);
+                control.SizeChanged += delegate { Restack(); };
+                control.VisibleChanged += delegate { Restack(); };
+                control.MouseWheel += (sender, args) =>
+                {
+                    Point at = AutoScrollPosition;
+                    AutoScrollPosition = new Point(-at.X, Math.Max(0, -at.Y - args.Delta / 2));
+                };
+                var box = control as RichTextBox;
+                if (box != null)
+                {
+                    box.ScrollBars = RichTextBoxScrollBars.None;
+                    box.WordWrap = true;
+                    box.ContentsResized += (sender, args) =>
+                    {
+                        int height = Math.Max(60, args.NewRectangle.Height + 12);
+                        if (box.Height != height) box.Height = height;
+                    };
+                }
+                Restack();
+            }
+
+            protected override void OnLayout(LayoutEventArgs args)
+            {
+                base.OnLayout(args);
+                Restack();
+            }
+
+            private void Restack()
+            {
+                if (laying) return;
+                laying = true;
+                try
+                {
+                    int y = AutoScrollPosition.Y, width = Math.Max(100, ClientSize.Width);
+                    foreach (Control control in stacked)
+                    {
+                        if (!control.Visible) continue;
+                        if (control.Left != 0 || control.Top != y || control.Width != width) control.SetBounds(0, y, width, control.Height);
+                        y += control.Height;
+                    }
+                }
+                finally { laying = false; }
+            }
+        }
+
+        private string DocumentRowText(Field field)
+        {
+            ProtocolRow row;
+            return field != null && documentRowsSection != null && documentRows.TryGetValue(field, out row)
+                ? "「" + documentRowsSection.Title + "」表格序号 " + row.Number + "（" + row.Name + "）" : "";
+        }
+
+        private void ShowBits(Field field)
+        {
+            // The bit view over the field explanation and over the steps; the explanation row grows to hold it.
+            Frame frame = ActiveFrame;
+            byte[] bytes = frame == null ? null : frame.Bytes;
+            string row = DocumentRowText(field);
+            bool shown = fieldBits.ShowField(field, bytes, row);
+            stepBits.ShowField(field, bytes, row);
+            // Another field starts at the top of its page.
+            foreach (var page in new[] { fieldBits.Parent, stepBits.Parent }.OfType<ScrollableControl>()) page.AutoScrollPosition = Point.Empty;
+            // Taller while a bit field is shown (the page scrolls for the rest), so the field table keeps its room.
+            if (fieldLayout != null) fieldLayout.RowStyles[2].Height = shown ? 270 : 150;
+        }
+
+        private static void StyleGrid(DataGridView grid)
+        {
+            // The look of the field table: light header, blue selection, rows grow with wrapped text.
+            grid.Dock = DockStyle.Fill;
+            grid.BackgroundColor = Paper;
+            grid.BorderStyle = BorderStyle.None;
+            grid.GridColor = Border;
+            grid.RowHeadersVisible = false;
+            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+            grid.EnableHeadersVisualStyles = false;
+            grid.ColumnHeadersDefaultCellStyle.Font = Strong;
+            grid.ColumnHeadersDefaultCellStyle.BackColor = Page;
+            grid.ColumnHeadersDefaultCellStyle.ForeColor = Ink;
+            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Page;
+            grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(4, 5, 4, 5);
+            grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            grid.DefaultCellStyle.Font = Body;
+            grid.DefaultCellStyle.ForeColor = Ink;
+            grid.DefaultCellStyle.Padding = new Padding(4, 3, 4, 3);
+            grid.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+            grid.DefaultCellStyle.SelectionBackColor = Selected;
+            grid.DefaultCellStyle.SelectionForeColor = Accent;
+            grid.RowTemplate.Height = 28;
+            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
+            grid.MultiSelect = false;
+            grid.ReadOnly = true;
+            grid.AllowUserToAddRows = false;
+            grid.AllowUserToDeleteRows = false;
+            grid.AllowUserToResizeRows = false;
+            grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        }
+
+        private static void GridColumn(DataGridView grid, string title, float weight)
+        {
+            grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = title, FillWeight = weight, SortMode = DataGridViewColumnSortMode.NotSortable });
+        }
+
+        private void BuildResultTab()
+        {
+            var layout = Stack();
+            layout.Padding = new Padding(5);
+            Rows(layout, 36, 0, 116, 34);
+            verdict.Padding = new Padding(10, 0, 8, 0);
+            verdict.AutoEllipsis = true;
+            layout.Controls.Add(verdict, 0, 0);
+            StyleGrid(checkGrid);
+            GridColumn(checkGrid, "判定项", 17);
+            GridColumn(checkGrid, "位置", 12);
+            GridColumn(checkGrid, "原始值", 11);
+            GridColumn(checkGrid, "含义", 32);
+            GridColumn(checkGrid, "结论", 9);
+            GridColumn(checkGrid, "文档出处", 25);
+            checkGrid.Columns[2].DefaultCellStyle.Font = Mono;
+            checkGrid.SelectionChanged += delegate
+            {
+                if (!changingSelection && checkGrid.SelectedRows.Count > 0) ShowCheck(checkGrid.SelectedRows[0].Tag as CheckRow);
+            };
+            layout.Controls.Add(checkGrid, 0, 1);
+            checkDoc.BackColor = Page;
+            layout.Controls.Add(Above(checkBits, checkDoc), 0, 2);
+            resultLayout = layout;
+            var links = Flow();
+            checkDocument.Click += delegate { OpenCheckSection(); };
+            links.Controls.Add(checkDocument);
+            layout.Controls.Add(links, 0, 3);
+            resultTab.Controls.Add(layout);
+            tabs.TabPages.Add(resultTab);
+        }
+
+        private void BuildCallTab()
+        {
+            var tab = new TabPage("调用与参数") { Padding = new Padding(6) };
+            var layout = Stack();
+            Rows(layout, 0, 72, 34);
+            StyleGrid(callGrid);
+            GridColumn(callGrid, "", 5);
+            GridColumn(callGrid, "环节", 10);
+            GridColumn(callGrid, "类.方法", 55);
+            GridColumn(callGrid, "文件:行号", 30);
+            // The file and line are what gets copied: always whole; a long method name ends in "…" (full on hover).
+            callGrid.Columns[0].AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
+            callGrid.Columns[1].AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
+            callGrid.Columns[3].AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
+            callGrid.Columns[2].DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            callGrid.Columns[3].DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            callGrid.Columns[0].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            callGrid.Columns[1].DefaultCellStyle.ForeColor = Muted;
+            callGrid.Columns[3].DefaultCellStyle.Font = Mono;
+            callGrid.Columns[3].DefaultCellStyle.ForeColor = Accent;
+            callGrid.CellDoubleClick += (sender, args) => CopyCallRow(args.RowIndex);
+            layout.Controls.Add(callGrid, 0, 0);
+            api.BackColor = Page;
+            layout.Controls.Add(api, 0, 1);
+            var row = Flow();
+            var copy = ToolButton("复制全部");
+            copy.Click += delegate { CopyCalls(); };
+            var hint = new Label { AutoSize = true, Font = Small, ForeColor = Muted, Margin = new Padding(6, 8, 0, 0),
+                Text = "双击一行复制它的「文件:行号」，在 Android Studio 按 Ctrl+Shift+N 粘贴就能跳到那一行" };
+            row.Controls.AddRange(new Control[] { copy, hint });
+            layout.Controls.Add(row, 0, 2);
+            tab.Controls.Add(layout);
+            tabs.TabPages.Add(tab);
+        }
+
         private Control BuildDocuments()
         {
             var layout = Stack();
@@ -388,7 +680,8 @@ namespace Codex.Ble
             layout.BackColor = Paper;
             Rows(layout, 27, 35, 0, 40);
             layout.Controls.Add(TextLabel("协议章节", Strong, Ink), 0, 0);
-            layout.Controls.Add(TextLabel("EN+ 三代欧标蓝牙通讯协议  V1.11", Body, Muted), 0, 1);
+            protocolLabel.AutoEllipsis = true;
+            layout.Controls.Add(protocolLabel, 0, 1);
             documents.Dock = DockStyle.Fill;
             documents.FlowDirection = FlowDirection.TopDown;
             documents.WrapContents = false;
@@ -492,8 +785,11 @@ namespace Codex.Ble
 
         private static string RecordTitle(Record record)
         {
+            if (record.PinAuth != null) return record.PinAuth.Name;
             if (record.Event == "connection_failed") return "蓝牙连接失败";
             if (record.Event == "connection_timeout") return "蓝牙连接超时";
+            // An encrypted request is named after its reply (the request's own command was not logged).
+            if (record.Send != null && record.Send.IsEnvelope && record.Receive != null && !String.IsNullOrEmpty(record.Receive.Function)) return record.Receive.Function;
             Frame frame = record.Send ?? record.Receive;
             if (frame != null && frame.IsRedacted && record.Command.HasValue)
                 return "敏感指令 " + CommandText(record.Command) + "（SDK 不记录内容）";
@@ -518,7 +814,8 @@ namespace Codex.Ble
             var g = args.Graphics;
             int used = DrawRight(g, bounds, 6, 22, record.Sequence.HasValue ? "#" + record.Sequence.Value : "", active ? Accent : Muted);
             DrawLine(g, Narrow(bounds, used), 6, 22, RecordTitle(record), Strong, active ? Accent : Ink);
-            string codes = record.Send != null && record.Receive != null ? CommandText(record.Send.Command) + " → " + CommandText(record.Receive.Command)
+            string codes = record.Send != null && record.Receive != null ? SendCode(record) + " → " + CommandText(record.Receive.Command)
+                : record.Send != null && record.Send.IsEnvelope ? SendCode(record)
                 : record.Command.HasValue ? CommandText(record.Command) : "";
             used = DrawRight(g, bounds, 30, 19, record.ElapsedMs.HasValue ? "往返 " + Milliseconds(record.ElapsedMs) : "", Muted);
             DrawLine(g, Narrow(bounds, used), 30, 19, StateLabel(record) + (codes.Length > 0 ? "  ·  " + codes : ""), Small, IsError(record) ? ErrorInk : Muted);
@@ -529,6 +826,14 @@ namespace Codex.Ble
                 : record.ReceiveTime.HasValue ? "接收 " + TimeText(record.ReceiveTime, true)
                 : "事件 " + TimeText(record.Time, true);
             DrawLine(g, Narrow(bounds, used), 51, 19, when, Small, Muted);
+        }
+
+        private static string SendCode(Record record)
+        {
+            // An encrypted request shows the command worked out from its reply, marked as such.
+            if (!record.Send.IsEnvelope) return CommandText(record.Send.Command);
+            if (record.Send.EnvelopeFlags != 4) return "AC DC " + Protocol.EnvelopeName(record.Send.EnvelopeFlags ?? 0);
+            return record.Command.HasValue ? CommandText(record.Command) + "（加密）" : "加密请求";
         }
 
         private static Rectangle Narrow(Rectangle row, int used)
@@ -604,10 +909,12 @@ namespace Codex.Ble
             lastAdbError = null;
             try
             {
-                capture.Start(adbPath, serial);
+                // evchargo and Octopus both log through lib-log; evchargo's capture reads only its own app.
+                string package = project.CaroLog && System.Text.RegularExpressions.Regex.IsMatch(project.Package ?? "", @"\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+\z") ? project.Package : null;
+                capture.Start(adbPath, serial, package);
                 reading = true;
                 timer.Start();
-                SetStatus("实时读取中 · 只读取本次采集开始后的新日志", false);
+                SetStatus("实时读取中 · " + project.Name + (package == null ? "" : " · 只读 " + package + " 的日志（手机上没装这个 App 时读全部）") + " · 只读取本次采集开始后的新日志", false);
             }
             catch (Exception error)
             {
@@ -648,6 +955,39 @@ namespace Codex.Ble
             ShowRecord(null);
             SetStatus("已清空工作台", false);
             UpdateCaptureControls();
+            if (restart) StartCapture();
+        }
+
+        private void SwitchProject(BleProject next, bool notify)
+        {
+            // Another app: its own log format, protocol document and call sites. The records parsed so far go, and a
+            // running capture starts again for the new app.
+            if (next == null || next == project) return;
+            bool restart = reading;
+            project = next;
+            switchingProject = true;
+            projectBox.SelectedItem = next;
+            switchingProject = false;
+            timer.Stop();
+            reading = false;
+            capture.Stop();
+            parser = new BleLogParser(next);
+            followNewest = true;
+            selectedRecord = null;
+            sortTimes.Clear();
+            records.Clear();
+            activity.Items.Clear();
+            UpdateFilterChoices();
+            RefreshList(null);
+            protocol = null;
+            protocolSource = null;
+            protocolLabel.Text = next.ProtocolLabel;
+            LoadProtocol(FindProtocol(next));
+            RefreshSources();
+            ShowRecord(null);
+            SetStatus("已切换到「" + next.Name + "」：按它的日志格式、协议文档和调用位置解析。", false);
+            UpdateCaptureControls();
+            if (notify && ProjectChanged != null) ProjectChanged(next.Key);
             if (restart) StartCapture();
         }
 
@@ -829,19 +1169,28 @@ namespace Codex.Ble
 
         private static int Family(Record record)
         {
-            // A request and its reply share a family: 0xA8 and 0x08 are both "realtime data".
+            // A request and its reply share a family: 0xA8 and 0x08 are both "realtime data". V03 frames are keyed
+            // by their parameter address (0x300 + address); the AC DC key exchange and PIN steps form their own.
             int? command = record.Send != null && record.Send.Command.HasValue ? record.Send.Command : record.Command ?? (record.Receive == null ? null : record.Receive.Command);
-            if (!command.HasValue) return -1;
-            return command.Value >= 0xA0 && command.Value <= 0xBF ? command.Value - 0xA0 : command.Value;
+            Frame frame = record.Send != null && !record.Send.IsEnvelope ? record.Send : record.Receive ?? record.Send;
+            if (!command.HasValue) return record.PinAuth != null || (frame != null && frame.IsEnvelope) ? -2 : -1;
+            if (frame != null && frame.Version == 3) return 0x300 + command.Value;
+            return command.Value >= 0xA0 && command.Value <= 0xDF ? command.Value - 0xA0 : command.Value;
         }
 
         private static string FamilyName(int family)
         {
+            if (family >= 0x300) return Protocol.V3Name(family - 0x300) + "  V03 / " + CommandText(family - 0x300);
             switch (family)
             {
                 case -1: return "连接与错误事件";
+                case -2: return "加密握手与 PIN（AC DC）";
+                case 0x06: return "远程操作  A6 / 06";
+                case 0x07: return "开始/结束充电  07 / A7";
                 case 0x08: return "实时充电数据  A8 / 08";
+                case 0x09: return "结算报文  09 / A9";
                 case 0x0A: return "桩信息设置／查询  AA / 0A";
+                case 0x14: return "预约/定时充电  B4 / 14";
                 case 0x16: return "故障列表  B6 / 16";
                 case 0x17: return "RCD 测试开关  B7 / 17";
                 default: return "指令 " + CommandText(family);
@@ -886,7 +1235,7 @@ namespace Codex.Ble
         private void ImportLines(IEnumerable<string> lines, string source)
         {
             // A separate parser per import, so pasted or opened logs never mix with the live capture's open blocks.
-            var importer = new BleLogParser();
+            var importer = new BleLogParser(project);
             var imported = new List<Record>();
             var unique = new HashSet<Record>();
             foreach (string logLine in lines)
@@ -894,7 +1243,8 @@ namespace Codex.Ble
             foreach (var record in importer.Flush()) if (unique.Add(record)) imported.Add(record);
             foreach (var record in imported.Where(record => record.State == "Waiting")) record.State = "Interrupted";
             AcceptChanges(imported);
-            SetStatus(imported.Count > 0 ? source + "：解析出 " + imported.Count + " 组记录" : source + "：没有识别出蓝牙收发日志或 FB 开头的报文。", imported.Count == 0);
+            SetStatus(imported.Count > 0 ? source + "：按「" + project.Name + "」解析出 " + imported.Count + " 组记录"
+                : source + "：按「" + project.Name + "」的日志格式没有识别出蓝牙收发记录或 FB 开头的报文；如果是另一个项目的日志，先在左上角换项目。", imported.Count == 0);
         }
 
         private void ImportFiles(IEnumerable<string> paths)
@@ -943,7 +1293,7 @@ namespace Codex.Ble
                 var layout = Stack();
                 layout.Padding = new Padding(10);
                 Rows(layout, 48, 0, 42);
-                var hint = TextLabel("可以粘贴：手机上的蓝牙日志文件内容（「显示日志」里看到的）、Logcat 输出、Android Studio 复制的日志；也可以每行一条 FB 06 开头的原始 HEX。", Body, Muted);
+                var hint = TextLabel("按「" + project.Name + "」的格式解析。可以粘贴：手机上的蓝牙日志文件内容（「显示日志」里看到的）、Logcat 输出、Android Studio 复制的日志；也可以每行一条 FB 06 开头的原始 HEX。", Body, Muted);
                 hint.TextAlign = ContentAlignment.TopLeft;
                 layout.Controls.Add(hint, 0, 0);
                 layout.Controls.Add(box, 0, 1);
@@ -983,9 +1333,13 @@ namespace Codex.Ble
             }
             hadReceive = record != null && record.Receive != null;
             summary.Text = record == null ? "尚无报文" : RecordTitle(record);
-            string value = record == null || record.Receive == null ? "" : record.Receive.Result ?? "";
+            // The verdict next to the title: red for a failure, blue for a success.
+            bool failed = false, passed = false;
+            string value = record == null ? "" : VerdictText(record, out failed, out passed);
             if (value.Length > 72) value = value.Substring(0, 69) + "…";
             outcome.Text = value;
+            outcome.ForeColor = failed ? ErrorInk : passed ? Accent : Muted;
+            outcome.BackColor = failed ? FailBack : passed ? Selected : Page;
             outcome.Visible = !String.IsNullOrWhiteSpace(value);
             details.ForeColor = record != null && IsError(record) ? ErrorInk : Muted;
             details.Text = record == null ? EmptyDetails() : RecordDetails(record);
@@ -1018,7 +1372,8 @@ namespace Codex.Ble
             button.ForeColor = selected ? Accent : Ink;
             button.BackColor = selected ? Selected : Paper;
             button.FlatAppearance.BorderColor = selected ? Accent : Border;
-            button.Text = title + (frame == null ? "\r\n未捕获" : "   " + CommandText(frame.Command) + "\r\n" + TimeText(time));
+            string code = frame == null ? "" : frame.IsEnvelope ? "AC DC 加密外层 · " + Protocol.EnvelopeName(frame.EnvelopeFlags ?? 0) : CommandText(frame.Command);
+            button.Text = title + (frame == null ? "\r\n未捕获" : "   " + code + "\r\n" + TimeText(time));
         }
 
         private void UpdateRecordView()
@@ -1028,18 +1383,22 @@ namespace Codex.Ble
             UpdateDirection(receiving, "接收 · 设备 → APP", record == null ? null : record.Receive, record == null ? null : record.ReceiveTime, showingReceive);
             Frame frame = ActiveFrame;
             hex.Bytes = frame == null ? new byte[0] : frame.Bytes ?? new byte[0];
+            // As tall as the frame needs (a short frame is one row), so the tabs below get the room.
+            if (workbench != null) workbench.RowStyles[4].Height = Math.Max(64, Math.Min(176, hex.Height + 6));
             hex.Mask = frame == null || frame.Fields == null ? new Field[0] : frame.Fields.Where(item => item.Hex != null && item.Hex.Contains("**")).ToArray();
             hex.Placeholder = frame != null && frame.IsRedacted ? "原始 HEX 已被 SDK 遮盖" : "这条记录没有可展示的原始字节";
             hex.SetSelection(-1, -1);
             if (frame == null) hexStatus.Text = "原始 HEX";
             else
             {
-                string check = frame.ChecksumOk.HasValue ? frame.ChecksumOk.Value ? "CRC16 通过" : "CRC16 不一致" : "CRC16 未验证";
+                string sum = frame.IsEnvelope ? "外层累加和" : "CRC16";
+                string check = frame.ChecksumOk.HasValue ? frame.ChecksumOk.Value ? sum + " 通过" : sum + " 不一致" : sum + " 未验证";
                 hexStatus.Text = "原始 HEX   ·   " + hex.Bytes.Length + " 字节   ·   " + check + "   ·   字节位置 = 左边行号 + 上面列号";
             }
             RebuildFields();
             RefreshDocuments(frame);
-            api.Text = DescribeApi(record, frame);
+            ShowCalls(record, frame);
+            ShowChecks(record);
             UpdateHexWidth();
         }
 
@@ -1061,23 +1420,41 @@ namespace Codex.Ble
                 fieldGrid.Rows.Clear();
                 DataGridViewRow activeRow = null;
                 MatchDocumentRows(frame);
+                // A Word original has no pages: the column names the section holding the field instead.
+                bool sections = protocol != null && !protocol.HasPages;
+                fieldGrid.Columns[5].HeaderText = sections ? "章节" : "页码";
                 if (frame != null && frame.Fields != null)
                 {
                     foreach (var definition in frame.Fields.Where(item => showHeader.Checked || !item.IsHeader))
                     {
                         string range = definition.End == definition.Start ? definition.Start.ToString() : definition.Start + "–" + definition.End;
-                        string page = definition.Page > 0 ? "P" + definition.Page.ToString("00") : "";
                         ProtocolRow documentRow;
                         documentRows.TryGetValue(definition, out documentRow);
+                        // A parameter's byte points to its address in 参数地址列表1 ("列表1·199").
+                        bool listed = definition.ListAddress >= 0;
+                        ProtocolRow listRow = ListRowFor(definition);
+                        string page = sections ? (documentRow != null && documentRowsSection.Number.Length > 0 ? "§" + documentRowsSection.Number
+                                : listRow != null && protocol.ListSection.Number.Length > 0 ? "§" + protocol.ListSection.Number : definition.IsHeader && !frame.IsEnvelope ? "§1.2" : "")
+                            : definition.Page > 0 ? "P" + definition.Page.ToString("00") : "";
                         // Past the end of the table (the document writes "..." for repeated groups, e.g. fault slots 2-10).
-                        bool repeated = documentRow == null && !definition.IsHeader && documentRowsEnd > 0 && definition.Start >= documentRowsEnd;
-                        int index = fieldGrid.Rows.Add(documentRow != null ? documentRow.Number : repeated ? "…" : "", range, definition.Name, definition.Hex, definition.Value ?? "", page);
+                        bool repeated = documentRow == null && !listed && !definition.IsHeader && documentRowsEnd > 0 && definition.Start >= documentRowsEnd;
+                        int index = fieldGrid.Rows.Add(documentRow != null ? documentRow.Number : listed ? "列表1·" + definition.ListAddress : repeated ? "…" : "",
+                            range, definition.Name, definition.Hex, definition.Value ?? "", page);
                         var row = fieldGrid.Rows[index];
                         row.Tag = definition;
-                        if (documentRow != null)
+                        if (listed)
+                            row.Cells[0].ToolTipText = definition.Reference + (listRow != null ? "。点「查看协议章节」框出参数地址 " + definition.ListAddress + " 这一行。" : "。");
+                        else if (documentRow != null)
                             row.Cells[0].ToolTipText = "协议「" + documentRowsSection.Title + "」表格序号 " + documentRow.Number + (documentRow.Name.Length > 0 ? "：" + documentRow.Name : "") + "。点「查看协议章节」对照。";
                         else if (repeated)
                             row.Cells[0].ToolTipText = "协议表格到这里用「...」表示后面按前面的格式重复。";
+                        // A value looked up in an appendix says so in the last column too.
+                        if (definition.Appendix.Length > 0)
+                        {
+                            row.Cells[5].Value = (page.Length > 0 ? page + " · " : "") + "附录" + definition.Appendix;
+                            row.Cells[5].ToolTipText = definition.AppendixNote + "。点「查看附录 " + definition.Appendix + "」打开。";
+                            row.Cells[0].ToolTipText = (row.Cells[0].ToolTipText ?? "") + (String.IsNullOrEmpty(row.Cells[0].ToolTipText) ? "" : Environment.NewLine) + definition.AppendixNote;
+                        }
                         if (definition.IsHeader) row.DefaultCellStyle.ForeColor = Muted;
                         if (ReferenceEquals(selectedField, definition)) activeRow = row;
                         // Picked first: for parameter frames (AA / 0A) the parameter value from byte 11, else the first payload field.
@@ -1132,21 +1509,136 @@ namespace Codex.Ble
         private void ShowField(Field field, bool scrollHex = true)
         {
             selectedField = field;
-            fieldDocument.Enabled = field != null && field.Page > 0;
+            UpdateFieldButtons(field);
             if (field == null)
             {
                 hex.SetSelection(-1, -1);
-                explanation.Text = ActiveFrame == null ? "" : "当前报文没有可展开的载荷字段。可看原始日志或展开帧头。";
+                ShowText(explanation, ActiveFrame == null ? "" : "当前报文没有可展开的载荷字段。可看原始日志或展开帧头。");
             }
             else
             {
                 hex.SetSelection(field.Start, field.End);
                 ShowText(explanation, FieldStory(field));
             }
+            ShowBits(field);
             if (scrollHex) hexArea.AutoScrollPosition = new Point(0, Math.Max(0, hex.SelectionTop - 4));
             ShowText(steps, DescribeSteps(selectedRecord, ActiveFrame));
-            // An open protocol viewer on this frame's section moves its red frame to the field's row.
-            if (protocol != null && documentRowsSection != null) ProtocolViewer.Follow(documentRowsSection, SelectedDocumentRow(documentRowsSection));
+            FollowViewer(field);
+        }
+
+        private void UpdateFieldButtons(Field field)
+        {
+            fieldDocument.Enabled = field != null && (field.Page > 0 || (protocol != null && !(ActiveFrame != null && ActiveFrame.IsEnvelope)));
+            bool appendix = field != null && field.Appendix.Length > 0;
+            appendixDocument.Text = appendix ? "查看附录 " + field.Appendix : "查看附录";
+            appendixDocument.Enabled = appendix && protocol != null;
+        }
+
+        private void FollowViewer(Field field)
+        {
+            // An open protocol viewer on this frame's section moves its red frame to the field's row (a parameter's
+            // byte: to its address in 参数地址列表1; on an appendix: to the value's row there).
+            ProtocolRow listRow = ListRowFor(field);
+            ProtocolRow appendixRow = AppendixRowFor(field);
+            if (appendixRow != null) ProtocolViewer.Follow(protocol.FindNumber(field.Appendix), appendixRow);
+            if (listRow != null) ProtocolViewer.Follow(protocol.ListSection, listRow);
+            else if (protocol != null && documentRowsSection != null) ProtocolViewer.Follow(documentRowsSection, SelectedDocumentRow(documentRowsSection));
+        }
+
+        private ProtocolRow AppendixRowFor(Field field)
+        {
+            return protocol == null || field == null || field.Appendix.Length == 0 ? null : protocol.FindAppendixRow(field.Appendix, field.AppendixTable, field.AppendixCode, field.AppendixColumn);
+        }
+
+        private void OpenAppendix(Field field)
+        {
+            if (protocol == null || field == null || field.Appendix.Length == 0) return;
+            ProtocolSection section = protocol.FindNumber(field.Appendix);
+            if (section == null) { SetStatus("协议文档里没有找到附录 " + field.Appendix + "。", true); return; }
+            ProtocolViewer.OpenSection(this, protocol, section, Body, Strong, Heading, AppendixRowFor(field));
+        }
+
+        // A position link in 解析过程 or the field text: the bytes are marked above (and their field picked below)
+        // without rewriting the text that was clicked, so it keeps its place.
+        private void JumpToBytes(int begin, int end, RichTextBox source)
+        {
+            Frame frame = ActiveFrame;
+            if (frame == null || frame.Bytes == null || begin < 0 || begin >= frame.Bytes.Length) return;
+            end = Math.Max(begin, Math.Min(end, frame.Bytes.Length - 1));
+            Field field = frame.Fields == null ? null : frame.Fields.FirstOrDefault(item => item.Start == begin && item.End == end)
+                ?? frame.Fields.FirstOrDefault(item => !item.IsHeader && item.Start <= begin && item.End >= begin)
+                ?? frame.Fields.FirstOrDefault(item => item.Start <= begin && item.End >= begin);
+            DataGridViewRow row = field == null ? null : fieldGrid.Rows.Cast<DataGridViewRow>().FirstOrDefault(item => ReferenceEquals(item.Tag, field));
+            if (row != null)
+            {
+                changingSelection = true;
+                try
+                {
+                    fieldGrid.ClearSelection();
+                    row.Selected = true;
+                    fieldGrid.CurrentCell = row.Cells[2];
+                    if (!row.Displayed) fieldGrid.FirstDisplayedScrollingRowIndex = Math.Max(0, row.Index - 1);
+                }
+                finally { changingSelection = false; }
+                selectedField = field;
+                UpdateFieldButtons(field);
+                ShowBits(field);
+                if (source != explanation) ShowText(explanation, FieldStory(field));
+                FollowViewer(field);
+            }
+            hex.SetSelection(begin, end);
+            hexArea.AutoScrollPosition = new Point(0, Math.Max(0, hex.SelectionTop - 4));
+        }
+
+        private void LinkPositions(RichTextBox box)
+        {
+            box.Tag = new PositionLinks();
+            box.HideSelection = false;
+            box.MouseMove += delegate(object sender, MouseEventArgs e)
+            {
+                Cursor want = LinkAt(box, e.Location) != null ? Cursors.Hand : Cursors.IBeam;
+                if (box.Cursor != want) box.Cursor = want;
+            };
+            box.MouseUp += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left || box.SelectionLength > 0) return;
+                int[] link = LinkAt(box, e.Location);
+                if (link == null) return;
+                JumpToBytes(link[2], link[3], box);
+                box.Select(link[0], link[1]);
+            };
+        }
+
+        private static int[] LinkAt(RichTextBox box, Point point)
+        {
+            var links = box.Tag as PositionLinks;
+            if (links == null || links.Items.Count == 0 || box.TextLength == 0) return null;
+            int index = box.GetCharIndexFromPosition(point);
+            // The nearest character must be under the pointer, not the last one of a shorter line.
+            Point at = box.GetPositionFromCharIndex(index);
+            if (point.X < at.X - 2 || point.X > at.X + 24 || point.Y < at.Y - 2 || point.Y > at.Y + box.Font.Height + 8) return null;
+            foreach (int[] link in links.Items)
+                if (index >= link[0] && index < link[0] + link[1]) return link;
+            return null;
+        }
+
+        // Marks the positions of a linked text box (blue, underlined) and keeps where they are.
+        private static void MarkPositions(RichTextBox box, PositionLinks links)
+        {
+            links.Items.Clear();
+            string text = box.Text;
+            foreach (System.Text.RegularExpressions.Match match in PositionText.Matches(text))
+            {
+                var first = match.Groups[1].Success ? match.Groups[1] : match.Groups[3];
+                var last = match.Groups[1].Success ? match.Groups[2] : match.Groups[4];
+                int begin = Int32.Parse(first.Value, CultureInfo.InvariantCulture);
+                int end = last.Success ? Int32.Parse(last.Value, CultureInfo.InvariantCulture) : begin;
+                if (end < begin || end - begin > 4096) continue;
+                links.Items.Add(new[] { match.Index, match.Length, begin, end });
+                box.Select(match.Index, match.Length);
+                box.SelectionColor = Accent;
+                box.SelectionFont = box.SelectionFont != null && box.SelectionFont.Bold ? StrongLink : BodyLink;
+            }
         }
 
         private string FieldStory(Field field)
@@ -1158,6 +1650,18 @@ namespace Codex.Ble
             string range = field.End == field.Start ? "位置 " + field.Start : "位置 " + field.Start + "–" + field.End;
             text.Append("【").Append(range).Append("】").Append(field.Name).Append("  →  ").Append(field.Value).Append(n);
             Frame frame = ActiveFrame;
+            if (field.Bits.Count > 0 && frame != null && frame.Bytes != null && field.Start < frame.Bytes.Length)
+            {
+                // A bit field is drawn above (bits plus the protocol's masks); only the document row is repeated here.
+                ProtocolRow bitRow;
+                if (documentRows.TryGetValue(field, out bitRow))
+                    text.Append("协议文档：「").Append(documentRowsSection.Title).Append("」表格序号 ").Append(bitRow.Number)
+                        .Append(bitRow.Name.Length > 0 ? "（" + bitRow.Name + "）" : "").Append(n);
+                if (field.ListAddress >= 0) text.Append(ListStory(field)).Append(n);
+                if (field.AppendixNote.Length > 0) text.Append(AppendixStory(field)).Append(n);
+                text.Append("上面的位图和对照表按协议备注把这个字节逐行拆开；逐位的文字说明在「解析过程」→ 二、逐字段解析。").Append(n);
+                return text.ToString();
+            }
             bool hidden = field.Hex != null && field.Hex.Contains("**");
             int length = field.End - field.Start + 1;
             if (!hidden && frame != null && frame.Bytes != null && field.End < frame.Bytes.Length)
@@ -1186,9 +1690,36 @@ namespace Codex.Ble
             if (documentRows.TryGetValue(field, out documentRow))
                 text.Append("协议文档：「").Append(documentRowsSection.Title).Append("」表格序号 ").Append(documentRow.Number)
                     .Append(documentRow.Name.Length > 0 ? "（" + documentRow.Name + "）" : "").Append(n);
+            if (field.ListAddress >= 0) text.Append(ListStory(field)).Append(n);
+            if (field.AppendixNote.Length > 0) text.Append(AppendixStory(field)).Append(n);
+            // Page numbers are those of the PDF (V1.11); a Word original has none.
+            bool pages = field.Page > 0 && (protocol == null ? !project.CaroLog : protocol.HasPages);
             if (!String.IsNullOrWhiteSpace(field.Explanation))
-                text.Append("协议说明：").Append(field.Explanation).Append(field.Page > 0 ? "（P" + field.Page.ToString("00") + "）" : "").Append(n);
+                text.Append(field.ListAddress >= 0 ? "协议原文：" : "协议说明：").Append(field.Explanation).Append(pages ? "（P" + field.Page.ToString("00") + "）" : "").Append(n);
             return text.ToString();
+        }
+
+        // "协议文档：参数地址列表1 · 199 EMS 连接设置 · Byte3~18（§2.9 …）": where a parameter's byte is described.
+        private string ListStory(Field field)
+        {
+            ProtocolRow row = ListRowFor(field);
+            string where = row != null && protocol.ListSection != null ? "（在「" + protocol.ListSection.Title + "」里，点「查看协议章节」框出这一行）"
+                : protocol != null && !protocol.HasPages ? "（当前协议文档里没找到参数地址 " + field.ListAddress + "）" : "";
+            return "协议文档：" + field.Reference + where;
+        }
+
+        // "参照附录：参照附录 5.2 停充原因：1 → APP 停充（点「查看附录 5.2」框出这一行）".
+        private string AppendixStory(Field field)
+        {
+            string where = protocol == null || field.Appendix.Length == 0 ? ""
+                : AppendixRowFor(field) != null ? "（点「查看附录 " + field.Appendix + "」框出这一行" + (field.AppendixColumn >= 0 ? "，黄色格是这个字节那一列" : "") + "）"
+                : protocol.FindNumber(field.Appendix) != null ? "（点「查看附录 " + field.Appendix + "」打开附录）" : "（当前协议文档里没有附录 " + field.Appendix + "）";
+            return field.AppendixNote + where;
+        }
+
+        private ProtocolRow ListRowFor(Field field)
+        {
+            return protocol == null || field == null || field.ListAddress < 0 ? null : protocol.FindListRow(field.ListAddress);
         }
 
         private static void ShowText(RichTextBox box, string text)
@@ -1207,6 +1738,8 @@ namespace Codex.Ble
                 }
                 start += line.Length + 1;
             }
+            var links = box.Tag as PositionLinks;
+            if (links != null) MarkPositions(box, links);
             box.Select(0, 0);
             box.ScrollToCaret();
         }
@@ -1220,11 +1753,12 @@ namespace Codex.Ble
             fieldGrid.ClearSelection();
             changingSelection = false;
             selectedField = null;
-            fieldDocument.Enabled = false;
+            UpdateFieldButtons(null);
+            ShowBits(null);
             hex.SetSelection(7, 6 + length);
             hexArea.AutoScrollPosition = new Point(0, Math.Max(0, hex.SelectionTop - 4));
-            explanation.Text = "全部载荷   ·   位置 7–" + (6 + length) + "   ·   " + length + " 字节" + Environment.NewLine
-                + "固定头部占位置 0–6，后面的 " + length + " 字节是该指令携带的数据。点选表格中的字段，可以单独查看它的字节与换算。";
+            ShowText(explanation, "全部载荷   ·   位置 7–" + (6 + length) + "   ·   " + length + " 字节" + Environment.NewLine
+                + "固定头部占位置 0–6，后面的 " + length + " 字节是该指令携带的数据。点选表格中的字段，可以单独查看它的字节与换算。");
             ShowText(steps, DescribeSteps(selectedRecord, frame));
         }
 
@@ -1239,17 +1773,33 @@ namespace Codex.Ble
                 // The position selected above (or in the field table) comes first.
                 text.Append("当前选中").Append(n).Append(FieldStory(selectedField)).Append(n).Append("—————— 整条报文 ——————").Append(n).Append(n);
             }
-            text.Append(showingReceive ? "设备 → APP" : "APP → 设备").Append("   ").Append(CommandText(frame.Command)).Append("   ")
+            Record previous = PreviousShown(record);
+            string gap = IntervalText(record, true);
+            string interval = previous == null || gap == null ? null
+                : "指令间隔：距上一条 " + gap + "（上一条：" + RecordTitle(previous) + (previous.Sequence.HasValue ? " #" + previous.Sequence.Value : "") + "，" + TimeText(StartTime(previous)) + "）";
+            return text.Append(ParseSteps(record, frame, showingReceive, interval)).ToString();
+        }
+
+        /// <summary>
+        /// The 解析过程 of one frame: what it is, its frame structure and checksum, every field from its bytes to its value,
+        /// and the conclusion. The combined log shows the same words; interval is the line about the record before (or null).
+        /// </summary>
+        public static string ParseSteps(Record record, Frame frame, bool receive, string interval)
+        {
+            if (record == null) return "";
+            if (frame == null) return record.Error ?? "当前记录没有可解析的报文字节。";
+            string n = Environment.NewLine;
+            var text = new System.Text.StringBuilder();
+            text.Append(receive ? "设备 → APP" : "APP → 设备").Append("   ").Append(CommandText(frame.Command)).Append("   ")
                 .Append(String.IsNullOrEmpty(frame.Function) ? RecordTitle(record) : frame.Function).Append("   ·   ").Append(StateLabel(record)).Append(n);
             if (record.SendTime.HasValue && record.ReceiveTime.HasValue)
                 text.Append("往返耗时：接收 ").Append(TimeText(record.ReceiveTime)).Append(" − 发送 ").Append(TimeText(record.SendTime)).Append(" = ").Append(Milliseconds(record.ElapsedMs)).Append(n);
-            Record previous = PreviousShown(record);
-            string gap = IntervalText(record, true);
-            if (previous != null && gap != null)
-                text.Append("指令间隔：距上一条 ").Append(gap).Append("（上一条：").Append(RecordTitle(previous))
-                    .Append(previous.Sequence.HasValue ? " #" + previous.Sequence.Value : "").Append("，").Append(TimeText(StartTime(previous))).Append("）").Append(n);
+            if (interval != null) text.Append(interval).Append(n);
             if (!String.IsNullOrWhiteSpace(record.Error)) text.Append("注意：").Append(record.Error).Append(n);
             if (!String.IsNullOrWhiteSpace(frame.Error) && frame.Error != record.Error) text.Append("注意：").Append(frame.Error).Append(n);
+            if (!String.IsNullOrWhiteSpace(frame.Layer)) text.Append(n).Append("加密外层：").Append(n).Append(frame.Layer).Append(n);
+            if (frame.IsEnvelope && record.Receive != null && record.Receive != frame && record.Command.HasValue)
+                text.Append(n).Append("这条请求的指令按随后的应答推断为 ").Append(CommandText(record.Command)).Append("（").Append(RecordTitle(record)).Append("）：应答带回同一条指令的结果。").Append(n);
             if (!String.IsNullOrWhiteSpace(frame.Steps))
                 text.Append(n).Append("一、帧结构与校验").Append(n).Append(frame.Steps.Replace("\n", n)).Append(n);
             var fields = frame.Fields == null ? new List<Field>() : frame.Fields.Where(item => !item.IsHeader).ToList();
@@ -1262,22 +1812,265 @@ namespace Codex.Ble
                     string range = field.End == field.Start ? field.Start.ToString() : field.Start + "–" + field.End;
                     string hex = field.Hex != null && field.Hex.Length > 47 ? field.Hex.Substring(0, 47) + " …" : field.Hex;
                     text.Append("[").Append(range).Append("]  ").Append(field.Name).Append("：").Append(hex).Append("  →  ").Append(field.Value).Append(n);
-                    if (!String.IsNullOrWhiteSpace(field.Explanation)) text.Append("        ").Append(field.Explanation).Append(n);
+                    // A parameter's byte names its row of 参数地址列表1 first, then that row's own words.
+                    if (field.ListAddress >= 0) text.Append("        ").Append(field.Reference).Append(n);
+                    if (!String.IsNullOrWhiteSpace(field.Explanation)) text.Append("        ").Append(field.ListAddress >= 0 ? "原文：" : "").Append(field.Explanation).Append(n);
+                    if (field.AppendixNote.Length > 0) text.Append("        ").Append(field.AppendixNote).Append(n);
+                    // A bit field's step-by-step words (its bits and masks are drawn when it is selected).
+                    if (field.Bits.Count > 0)
+                        foreach (string line in field.Detail) text.Append("        ").Append(line.StartsWith("    ", StringComparison.Ordinal) ? "    " + line.TrimStart() : "· " + line).Append(n);
                 }
             }
             if (!String.IsNullOrWhiteSpace(frame.Result)) text.Append(n).Append("结论：").Append(frame.Result).Append(n);
             return text.ToString();
         }
 
-        private static string DescribeApi(Record record, Frame frame)
+        private void ShowCalls(Record record, Frame frame)
         {
-            if (record == null) return "";
-            var paragraphs = new List<string>();
-            paragraphs.Add("Octopus 调用来源" + Environment.NewLine + (String.IsNullOrWhiteSpace(record.Caller) ? "当前日志里没有调用类与方法。" : record.Caller));
-            if (frame != null && !String.IsNullOrWhiteSpace(frame.Api)) paragraphs.Add("SDK API" + Environment.NewLine + frame.Api);
-            if (frame != null && !String.IsNullOrWhiteSpace(frame.Arguments)) paragraphs.Add("参数与来源" + Environment.NewLine + frame.Arguments);
-            if (frame != null && !String.IsNullOrWhiteSpace(frame.Decoder)) paragraphs.Add("设备 → APP 解包" + Environment.NewLine + frame.Decoder);
-            return String.Join(Environment.NewLine + Environment.NewLine, paragraphs);
+            // The send chain (page entry → wrappers → SDK → frame builder) and the callback chain (SDK reply →
+            // CallBackBuilder / ResultCallBack → the page), each step with the file and line to jump to.
+            callLines = new List<ChainLine>();
+            callKeywords = new List<string>();
+            string n = Environment.NewLine;
+            var notes = new List<string>();
+            if (record != null)
+            {
+                // An encrypted request carries nothing readable: the reply's call is shown for it.
+                Frame known = frame != null && frame.Api.Length > 0 ? frame
+                    : record.Receive != null && record.Receive.Api.Length > 0 ? record.Receive : record.Send != null && record.Send.Api.Length > 0 ? record.Send : frame;
+                if (project.CaroLog)
+                {
+                    EvchargoCall call = known == null ? null : EvchargoCalls.Find(known);
+                    SourceIndex index = SourceIndex.Current;
+                    if (call == null) callLines.Add(new ChainLine { Symbol = "这条报文在 evchargo 源码里没有对应的调用（未知指令或设备主动上报）", Muted = true });
+                    else callLines = CallChain.Evchargo(call, index, out callKeywords);
+                    notes.Add(index == null ? "正在扫描 evchargo 源码，稍后自动补上文件和行号。" : index.Summary + " evchargo 的蓝牙日志不带调用栈，调用位置来自源码；入口是追到的 Activity / Fragment / ViewModel 方法。");
+                    if (record.Send != null && record.Send.IsEnvelope && record.Send.EnvelopeFlags == 4)
+                        notes.Add("这条请求是 AES 加密的（外层 flags 04），SDK 日志只记录了密文，指令和调用按随后的应答推断。");
+                }
+                else
+                {
+                    Frame decoded = frame != null && frame.Decoder.Length > 0 ? frame : record.Receive != null && record.Receive.Decoder.Length > 0 ? record.Receive : record.Send != null && record.Send.Decoder.Length > 0 ? record.Send : null;
+                    var merged = new Frame { Api = known == null ? "" : known.Api, Decoder = decoded == null ? "" : decoded.Decoder };
+                    callLines = CallChain.Octopus(record.Caller, merged, out callKeywords);
+                    notes.Add("大章鱼的调用位置来自日志里的 caller=（SDK 记录的调用类、方法、文件和行号）。");
+                }
+                if (callKeywords.Count > 0) notes.Insert(0, "搜索词：" + String.Join("    ", callKeywords));
+                Frame args = known ?? frame;
+                if (args != null && args.Arguments.Length > 0) notes.Insert(Math.Min(1, notes.Count), "参数：" + args.Arguments);
+            }
+            api.Text = String.Join(n, notes);
+            callGrid.Rows.Clear();
+            foreach (ChainLine line in callLines)
+            {
+                int index = callGrid.Rows.Add(line.Step, line.Kind, line.Symbol, line.Location);
+                var row = callGrid.Rows[index];
+                row.Tag = line;
+                if (line.Section)
+                {
+                    row.DefaultCellStyle.Font = Strong;
+                    row.DefaultCellStyle.BackColor = Page;
+                    row.DefaultCellStyle.SelectionBackColor = Page;
+                    row.DefaultCellStyle.SelectionForeColor = Ink;
+                }
+                else if (line.Muted) row.DefaultCellStyle.ForeColor = Muted;
+            }
+            callGrid.ClearSelection();
+        }
+
+        private string CallText()
+        {
+            var text = new System.Text.StringBuilder();
+            foreach (ChainLine line in callLines)
+            {
+                if (line.Section) { text.AppendLine().AppendLine(line.Symbol); continue; }
+                text.Append(line.Step.Length > 0 ? line.Step : "  ").Append(' ').Append(line.Kind).Append("  ").Append(line.Symbol);
+                if (line.Location.Length > 0) text.Append("  ").Append(line.Location);
+                text.AppendLine();
+            }
+            if (callKeywords.Count > 0) text.AppendLine().Append("搜索词：").AppendLine(String.Join("  ", callKeywords));
+            return text.ToString().Trim();
+        }
+
+        private void CopyCalls()
+        {
+            string text = CallText();
+            if (text.Length == 0) return;
+            try { Clipboard.SetText(text); SetStatus("已复制发送链和回调链", false); }
+            catch (Exception error) { SetStatus("复制失败：" + error.Message, true); }
+        }
+
+        private void CopyCallRow(int index)
+        {
+            if (index < 0 || index >= callGrid.Rows.Count) return;
+            var line = callGrid.Rows[index].Tag as ChainLine;
+            if (line == null || line.Section) return;
+            string text = line.Location.Length > 0 ? line.Location : line.Symbol;
+            try { Clipboard.SetText(text); SetStatus("已复制 " + text + (line.Location.Length > 0 ? "：在 Android Studio 按 Ctrl+Shift+N 粘贴，回车就跳到这一行" : ""), false); }
+            catch (Exception error) { SetStatus("复制失败：" + error.Message, true); }
+        }
+
+        private static string VerdictText(Record record, out bool failed, out bool passed)
+        {
+            // The record's outcome in a few words: success or failure first, then why.
+            failed = IsError(record);
+            passed = record.State == "Success";
+            if (record.PinAuth != null) return record.PinAuth.Outcome + " · " + record.PinAuth.Meaning;
+            string result = record.Receive != null && !String.IsNullOrEmpty(record.Receive.Result) ? record.Receive.Result : "";
+            switch (record.State)
+            {
+                case "Success": return "成功 · " + (result.Length > 0 ? result : "收到应答");
+                case "Received": return "已收到应答" + (result.Length > 0 ? " · " + result : "");
+                case "Failure": return "失败 · " + (record.Error ?? "");
+                case "Timeout": return "超时 · " + (record.Error ?? "没等到应答");
+                case "ParseError": return "解析异常 · " + (record.Error ?? "");
+                case "Waiting": return "等待应答";
+                case "Interrupted": failed = true; return "失败 · 采集结束前没收到应答";
+                case "Handshake": return "加密握手 · " + (record.Send == null ? "" : Protocol.EnvelopeName(record.Send.EnvelopeFlags ?? 0)) + "（SDK 不记录设备的应答）";
+                case "DeviceEvent": return "设备主动上报" + (result.Length > 0 ? " · " + result : record.Receive != null ? " · " + record.Receive.Function : "");
+                case "Unpaired": return "收到应答，没找到对应的请求";
+                case "Sent": return "已发送（不需要应答）";
+                default: return StateLabel(record) + (String.IsNullOrEmpty(record.Error) ? "" : " · " + record.Error);
+            }
+        }
+
+        private CheckRow PairingCheck(Record record)
+        {
+            var check = new Check { Name = "请求 → 应答", Position = "—", Raw = record.Sequence.HasValue ? "#" + record.Sequence.Value : "—" };
+            string elapsed = record.ElapsedMs.HasValue ? "，往返 " + Milliseconds(record.ElapsedMs) : "";
+            if (record.Send != null && record.Receive != null)
+            {
+                check.Meaning = (record.Send.IsEnvelope ? "加密请求按发送顺序配对：它之后的第一条应答（SDK 一次只发一条并等应答）"
+                    : "序列号 #" + record.Sequence + " 相同，" + CommandText(record.Send.Command) + " → " + CommandText(record.Receive.Command)) + elapsed;
+                check.Outcome = "配对";
+            }
+            else if (record.Send != null)
+            {
+                if (record.PinAuth != null)
+                {
+                    check.Meaning = "已关联 App 的 PIN 鉴权回调";
+                    check.Outcome = "已关联";
+                }
+                else switch (record.State)
+                {
+                    case "Waiting": check.Meaning = "还在等设备应答"; check.Outcome = "等待"; break;
+                    case "Interrupted": check.Meaning = "采集结束前没收到应答"; check.Outcome = "未收到"; check.Failed = true; break;
+                    case "Timeout": check.Meaning = record.Error ?? "SDK 报超时"; check.Outcome = "超时"; check.Failed = true; break;
+                    case "Handshake": check.Meaning = "密钥协商 / PIN 流程，SDK 不记录设备的应答"; check.Outcome = "—"; break;
+                    case "Failure": check.Meaning = record.Error ?? "失败"; check.Outcome = "失败"; check.Failed = true; break;
+                    default: check.Meaning = record.ExpectsReply ? "没收到应答" : "这条不需要应答"; check.Outcome = "—"; break;
+                }
+            }
+            else
+            {
+                check.Meaning = record.State == "DeviceEvent" ? "设备主动上报，不是对请求的应答" : "没找到对应的请求（可能在采集开始前发出）";
+                check.Outcome = record.State == "DeviceEvent" ? "上报" : "未配对";
+            }
+            return new CheckRow { Check = check, Name = check.Name, Where = "—" };
+        }
+
+        private CheckRow Resolve(Check check, Frame frame, string prefix)
+        {
+            // Where the protocol says so: the row of the frame's own table holding the check's byte, the frame layout
+            // (1.2) for header checks, or a source outside this protocol.
+            var row = new CheckRow { Check = check, Frame = frame, Name = prefix + check.Name };
+            Field field = check.Start < 0 ? null : frame.Fields.FirstOrDefault(item => !item.IsHeader && item.Start <= check.Start && item.End >= check.Start);
+            if (check.Source.Length > 0) row.Where = check.Source;
+            else if (check.Header)
+            {
+                row.Section = protocol == null || frame.IsEnvelope ? null : protocol.FindNumber("1.2");
+                row.Where = row.Section != null ? row.Section.Title : "§1.2 报文格式定义";
+            }
+            else if (check.Start >= 0 && protocol != null)
+            {
+                row.Section = CommandSection(frame);
+                if (row.Section != null)
+                {
+                    row.Row = protocol.FieldRows(row.Section).FirstOrDefault(item => check.Start >= item.Start && (item.Length < 0 || check.Start < item.Start + item.Length));
+                    row.Where = row.Section.Title + (row.Row != null ? " · 序号 " + row.Row.Number : "");
+                }
+            }
+            if (row.Where.Length == 0 && field != null && field.Page > 0 && !project.CaroLog) row.Where = "P" + field.Page.ToString("00");
+            row.Doc = row.Row != null && row.Row.Remark.Length > 0 ? row.Row.Remark : field != null ? field.Explanation ?? "" : "";
+            return row;
+        }
+
+        private void ShowChecks(Record record)
+        {
+            var rows = new List<CheckRow>();
+            bool failed = false, passed = false;
+            if (record != null)
+            {
+                verdict.Text = VerdictText(record, out failed, out passed);
+                if (record.PinAuth == null || record.Send != null || record.Receive != null) rows.Add(PairingCheck(record));
+                if (record.PinAuth != null) rows.Add(new CheckRow { Name = record.PinAuth.Name, Where = "—", Check = record.PinAuth });
+                if (record.Receive != null) foreach (Check check in record.Receive.Checks) rows.Add(Resolve(check, record.Receive, record.Send != null ? "应答 · " : ""));
+                if (record.Send != null) foreach (Check check in record.Send.Checks) rows.Add(Resolve(check, record.Send, record.Receive != null ? "请求 · " : ""));
+                // A failure the frames do not show themselves (SDK onError, a failed write, a timeout).
+                if (failed && !rows.Any(item => item.Check.Failed) && !String.IsNullOrEmpty(record.Error))
+                    rows.Insert(1, new CheckRow { Name = "记录结果", Where = "—", Check = new Check { Name = "记录结果", Position = "—", Raw = "—", Meaning = record.Error, Outcome = "失败", Failed = true } });
+            }
+            else verdict.Text = "";
+            verdict.ForeColor = failed ? ErrorInk : passed ? Accent : Ink;
+            verdict.BackColor = failed ? FailBack : passed ? Selected : Paper;
+            changingSelection = true;
+            try
+            {
+                checkGrid.Rows.Clear();
+                foreach (CheckRow item in rows)
+                {
+                    int index = checkGrid.Rows.Add(item.Name, item.Check.Position, item.Check.Raw, item.Check.Meaning, item.Check.Outcome, item.Where);
+                    var gridRow = checkGrid.Rows[index];
+                    gridRow.Tag = item;
+                    if (item.Check.Failed)
+                    {
+                        gridRow.DefaultCellStyle.BackColor = FailBack;
+                        gridRow.DefaultCellStyle.ForeColor = ErrorInk;
+                    }
+                }
+                checkGrid.ClearSelection();
+                CheckRow pick = rows.FirstOrDefault(item => item.Check.Failed) ?? rows.FirstOrDefault(item => item.Check.Outcome == "成功") ?? rows.FirstOrDefault();
+                if (pick != null)
+                {
+                    var gridRow = checkGrid.Rows.Cast<DataGridViewRow>().First(item => ReferenceEquals(item.Tag, pick));
+                    gridRow.Selected = true;
+                    checkGrid.CurrentCell = gridRow.Cells[0];
+                    // Keep the table's first rows (the round trip) in view when the picked row is near the top.
+                    if (gridRow.Index <= 3) checkGrid.FirstDisplayedScrollingRowIndex = 0;
+                }
+            }
+            finally { changingSelection = false; }
+            ShowCheck(rows.FirstOrDefault(item => item.Check.Failed) ?? rows.FirstOrDefault(item => item.Check.Outcome == "成功") ?? rows.FirstOrDefault());
+        }
+
+        private void ShowCheck(CheckRow row)
+        {
+            selectedCheck = row;
+            checkDocument.Enabled = row != null && protocol != null && row.Section != null;
+            // A check read from a bit-field byte (e.g. 执行结果 at byte 7) shows that byte's bits and masks too.
+            Field bitField = row == null || row.Frame == null || row.Check.Start < 0 ? null
+                : row.Frame.Fields.FirstOrDefault(item => !item.IsHeader && item.Start == row.Check.Start && item.Bits.Count > 0);
+            string documentRow = row != null && row.Section != null && row.Row != null ? "「" + row.Section.Title + "」表格序号 " + row.Row.Number + "（" + row.Row.Name + "）" : "";
+            bool bits = checkBits.ShowField(bitField, row == null || row.Frame == null ? null : row.Frame.Bytes, documentRow);
+            if (resultLayout != null) resultLayout.RowStyles[2].Height = bits ? 260 : 116;
+            var checkPage = checkBits.Parent as ScrollableControl;
+            if (checkPage != null) checkPage.AutoScrollPosition = Point.Empty;
+            if (row == null) { checkDoc.Text = ""; return; }
+            string n = Environment.NewLine;
+            var text = new System.Text.StringBuilder();
+            text.Append("【").Append(row.Name).Append("】").Append(row.Check.Outcome).Append(n);
+            text.Append("位置 ").Append(row.Check.Position).Append("    原始值 ").Append(row.Check.Raw).Append(n);
+            text.Append("含义：").Append(row.Check.Meaning).Append(n);
+            if (row.Where.Length > 0 && row.Where != "—")
+                text.Append("文档出处：").Append(row.Where).Append(row.Row != null && row.Row.Name.Length > 0 ? "（" + row.Row.Name + "）" : "").Append(n);
+            if (row.Doc.Length > 0) text.Append("文档原文：").Append(n).Append(row.Doc.Replace("\n", n)).Append(n);
+            ShowText(checkDoc, text.ToString());
+        }
+
+        private void OpenCheckSection()
+        {
+            if (selectedCheck == null || protocol == null || selectedCheck.Section == null) return;
+            ProtocolViewer.OpenSection(this, protocol, selectedCheck.Section, Body, Strong, Heading, selectedCheck.Row);
         }
 
         private void UpdateHexWidth()
@@ -1291,46 +2084,120 @@ namespace Codex.Ble
             foreach (var control in documents.Controls.Cast<Control>()) control.Width = width;
         }
 
-        private static string FindProtocolHtml()
+        private void RefreshSources()
         {
-            // The HTML chosen before, else "协议文档\蓝牙协议\*蓝牙模式协议*.html" on a fixed drive (the newest one).
+            // evchargo's call sites come from its source (about half a second to read, in the background); the
+            // record shown is redrawn with file names and lines once they are in.
+            if (!project.CaroLog) return;
+            SourceIndex.Refresh(() =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                try { BeginInvoke(new Action(() => { if (!IsDisposed && project.CaroLog && selectedRecord != null) UpdateRecordView(); })); }
+                catch (InvalidOperationException) { }
+            });
+        }
+
+        private static string ProtocolSettingsFile(BleProject target)
+        {
+            return target.CaroLog ? EvchargoSettingsFile : HtmlSettingsFile;
+        }
+
+        private static string FindProtocol(BleProject target)
+        {
+            return ProtocolCandidates(target).FirstOrDefault();
+        }
+
+        private static List<string> ProtocolCandidates(BleProject target)
+        {
+            // The file chosen before for this project, else on a fixed drive: Octopus the newest
+            // "协议文档\蓝牙协议\*蓝牙模式协议*.html"; evchargo the newest "*蓝牙模式协议*.docx" in "协议文档" or a folder
+            // right under it (the protocol is kept as Word originals there, a new folder per version). Only Word's "~$"
+            // lock files are skipped: a newest file that cannot be read is reported, never replaced by an older one.
+            var found = new List<string>();
             try
             {
-                if (File.Exists(HtmlSettingsFile))
+                string settings = ProtocolSettingsFile(target);
+                if (File.Exists(settings))
                 {
-                    string saved = File.ReadAllText(HtmlSettingsFile).Trim();
-                    if (File.Exists(saved)) return saved;
+                    string saved = File.ReadAllText(settings).Trim();
+                    if (File.Exists(saved)) found.Add(saved);
                 }
                 foreach (DriveInfo drive in DriveInfo.GetDrives().Where(item => item.DriveType == DriveType.Fixed))
                 {
-                    string folder = Path.Combine(drive.RootDirectory.FullName, "协议文档", "蓝牙协议");
-                    if (!Directory.Exists(folder)) continue;
-                    var file = new DirectoryInfo(folder).GetFiles("*蓝牙模式协议*.htm*").OrderByDescending(item => item.LastWriteTime).FirstOrDefault();
-                    if (file != null) return file.FullName;
+                    if (target.CaroLog)
+                    {
+                        var root = new DirectoryInfo(Path.Combine(drive.RootDirectory.FullName, "协议文档"));
+                        if (!root.Exists) continue;
+                        var newest = new[] { root }.Concat(root.GetDirectories()).SelectMany(folder => folder.GetFiles("*蓝牙模式协议*.docx"))
+                            .Where(item => !item.Name.StartsWith("~$", StringComparison.Ordinal)).OrderByDescending(item => item.LastWriteTime).FirstOrDefault();
+                        if (newest != null) found.Add(newest.FullName);
+                        continue;
+                    }
+                    string html = Path.Combine(drive.RootDirectory.FullName, "协议文档", "蓝牙协议");
+                    if (!Directory.Exists(html)) continue;
+                    var page = new DirectoryInfo(html).GetFiles("*蓝牙模式协议*.htm*").OrderByDescending(item => item.LastWriteTime).FirstOrDefault();
+                    if (page != null) found.Add(page.FullName);
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            return null;
+            return found.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         private void LoadProtocol(string path)
         {
-            // Read in the background (about half a second); the section buttons replace the page buttons when ready.
-            if (String.IsNullOrEmpty(path) || (protocol != null && String.Equals(protocolSource, path, StringComparison.OrdinalIgnoreCase))) return;
+            // Read in the background (about half a second; a file already read is reused); the section buttons
+            // replace the page buttons when ready.
+            expectedProtocol = path;
+            protocolFailure = null;
+            if (String.IsNullOrEmpty(path))
+            {
+                RefreshDocuments(documentsFrame);
+                return;
+            }
+            if (protocol != null && String.Equals(protocolSource, path, StringComparison.OrdinalIgnoreCase)) return;
+            ProtocolDocument cached;
+            lock (LoadedDocuments) LoadedDocuments.TryGetValue(path, out cached);
+            if (cached != null)
+            {
+                UseProtocol(cached, path);
+                return;
+            }
+            // Only the newest document: when it cannot be read, the user is told why; an older version is never used
+            // in its place.
             System.Threading.Tasks.Task.Run(() =>
             {
                 ProtocolDocument loaded = null;
                 string failure = null;
-                try { loaded = ProtocolDocument.Load(path); }
-                catch (Exception error) { failure = error.Message; }
+                try
+                {
+                    loaded = ProtocolDocument.Load(path);
+                    if (loaded.Sections.Count == 0) throw new InvalidDataException("没有找到章节标题。");
+                    lock (LoadedDocuments) LoadedDocuments[path] = loaded;
+                }
+                catch (Exception error) { loaded = null; failure = error.Message; }
                 if (IsDisposed || !IsHandleCreated && !WaitForHandle()) return;
                 BeginInvoke(new Action(() =>
                 {
-                    if (loaded != null && loaded.Sections.Count > 0) { protocol = loaded; protocolSource = path; RefreshDocuments(documentsFrame); RebuildFields(); }
-                    else if (failure != null) SetStatus("读不了协议 HTML：" + failure, true);
+                    // The project may have changed while the file was read.
+                    if (!String.Equals(expectedProtocol, path, StringComparison.OrdinalIgnoreCase)) return;
+                    if (loaded != null) UseProtocol(loaded, path);
+                    else
+                    {
+                        protocolFailure = "读不了协议文件「" + path + "」：" + failure + " 没有改用旧版本。可以修好这份文件后重新打开窗口，或点「选择协议文件…」指定。";
+                        SetStatus(protocolFailure, true);
+                        RefreshDocuments(documentsFrame);
+                    }
                 }));
             });
+        }
+
+        private void UseProtocol(ProtocolDocument loaded, string path)
+        {
+            protocol = loaded;
+            protocolSource = path;
+            protocolLabel.Text = String.IsNullOrEmpty(loaded.Title) ? project.ProtocolLabel : loaded.Title + "  " + loaded.Version;
+            if (IsHandleCreated) { RefreshDocuments(documentsFrame); RebuildFields(); ShowChecks(selectedRecord); }
         }
 
         private bool WaitForHandle()
@@ -1341,18 +2208,20 @@ namespace Codex.Ble
 
         private void ChooseProtocolHtml()
         {
-            using (var dialog = new OpenFileDialog { Title = "选择协议 HTML（从协议 PDF 转换的网页）", Filter = "网页 (*.html;*.htm)|*.html;*.htm" })
+            using (var dialog = new OpenFileDialog { Title = "选择「" + project.Name + "」的协议文件（Word 原文 .docx，或从协议 PDF 转换的网页）", Filter = "协议文件 (*.docx;*.html;*.htm)|*.docx;*.html;*.htm" })
             {
                 if (protocolSource != null) dialog.InitialDirectory = Path.GetDirectoryName(protocolSource);
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                string settings = ProtocolSettingsFile(project);
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(HtmlSettingsFile));
-                    File.WriteAllText(HtmlSettingsFile, dialog.FileName);
+                    Directory.CreateDirectory(Path.GetDirectoryName(settings));
+                    File.WriteAllText(settings, dialog.FileName);
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
                 protocol = null;
+                lock (LoadedDocuments) LoadedDocuments.Remove(dialog.FileName);
                 LoadProtocol(dialog.FileName);
                 SetStatus("正在读取协议：" + Path.GetFileName(dialog.FileName), false);
             }
@@ -1368,10 +2237,13 @@ namespace Codex.Ble
             // This frame's own section, the one of its request or reply, the appendices its fields refer to, then
             // the frame layout (1.2).
             var list = new List<ProtocolSection>();
-            if (frame != null && frame.Command.HasValue) AddSection(list, protocol.FindCommand(frame.Command.Value));
+            AddSection(list, CommandSection(frame));
             if (selectedRecord != null)
                 foreach (var other in new[] { selectedRecord.Send, selectedRecord.Receive })
-                    if (other != null && other != frame && other.Command.HasValue) AddSection(list, protocol.FindCommand(other.Command.Value));
+                    if (other != null && other != frame) AddSection(list, CommandSection(other));
+            if (frame != null && frame.Fields != null && frame.Fields.Any(field => field.ListAddress >= 0)) AddSection(list, protocol.ListSection);
+            if (frame != null && frame.Fields != null)
+                foreach (var field in frame.Fields.Where(item => item.Appendix.Length > 0)) AddSection(list, protocol.FindNumber(field.Appendix));
             if (frame != null && frame.Fields != null)
                 foreach (var field in frame.Fields)
                     foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(field.Explanation ?? "", "附录\\s*(\\d+\\.\\d+)"))
@@ -1380,10 +2252,21 @@ namespace Codex.Ble
             return list;
         }
 
+        private ProtocolSection CommandSection(Frame frame)
+        {
+            // Only FB 06 commands have sections: a V03 frame's byte 4 is a parameter address, and the AC DC layer
+            // is described in the encryption scheme, not in this protocol.
+            if (protocol == null || frame == null || !frame.Command.HasValue || frame.IsEnvelope || frame.Version == 3) return null;
+            return protocol.FindCommand(frame.Command.Value);
+        }
+
         private ProtocolRow SelectedDocumentRow(ProtocolSection section)
         {
-            // The selected field's row, when the section opened is the one holding it.
-            ProtocolRow row;
+            // The selected field's row, when the section opened is the one holding it (or its value's appendix row).
+            ProtocolRow appendix = AppendixRowFor(selectedField);
+            if (appendix != null && section == protocol.FindNumber(selectedField.Appendix)) return appendix;
+            ProtocolRow row = ListRowFor(selectedField);
+            if (row != null) return section == protocol.ListSection ? row : null;
             return selectedField != null && section == documentRowsSection && documentRows.TryGetValue(selectedField, out row) ? row : null;
         }
 
@@ -1394,13 +2277,15 @@ namespace Codex.Ble
             documentRowsSection = null;
             documentRowsEnd = 0;
             if (protocol == null || frame == null || frame.Fields == null || !frame.Command.HasValue) return;
-            documentRowsSection = protocol.FindCommand(frame.Command.Value);
+            documentRowsSection = CommandSection(frame);
+            if (documentRowsSection == null) return;
             var rows = protocol.FieldRows(documentRowsSection);
             var last = rows.LastOrDefault();
             if (last != null && last.Length > 0) documentRowsEnd = last.Start + last.Length;
             foreach (var field in frame.Fields)
             {
-                if (field.IsHeader) continue;
+                // A parameter's bytes are described in 参数地址列表1, not in this table.
+                if (field.IsHeader || field.ListAddress >= 0) continue;
                 var row = rows.FirstOrDefault(item => field.Start >= item.Start && (item.Length < 0 || field.Start < item.Start + item.Length));
                 if (row != null) documentRows[field] = row;
             }
@@ -1409,8 +2294,14 @@ namespace Codex.Ble
         private void OpenFieldSection(Field field)
         {
             if (protocol == null) { OpenDocument(field.Page); return; }
-            // The field's row in its frame's table, framed in red; else an appendix the field points to, the frame
-            // layout for header bytes, or the frame's own section.
+            // A parameter's byte: its address in 参数地址列表1. Else the field's row in its frame's table, framed in
+            // red; else an appendix the field points to, the frame layout for header bytes, or the frame's own section.
+            ProtocolRow listRow = ListRowFor(field);
+            if (listRow != null)
+            {
+                ProtocolViewer.OpenSection(this, protocol, protocol.ListSection, Body, Strong, Heading, listRow);
+                return;
+            }
             ProtocolRow documentRow;
             if (documentRowsSection != null && documentRows.TryGetValue(field, out documentRow))
             {
@@ -1420,9 +2311,9 @@ namespace Codex.Ble
             ProtocolSection section = null;
             var appendix = System.Text.RegularExpressions.Regex.Match(field.Explanation ?? "", "附录\\s*(\\d+\\.\\d+)");
             if (appendix.Success) section = protocol.FindNumber(appendix.Groups[1].Value);
-            if (section == null && field.IsHeader) section = protocol.FindNumber("1.2");
             Frame frame = ActiveFrame;
-            if (section == null && frame != null && frame.Command.HasValue) section = protocol.FindCommand(frame.Command.Value);
+            if (section == null && field.IsHeader && frame != null && !frame.IsEnvelope) section = protocol.FindNumber("1.2");
+            if (section == null) section = CommandSection(frame);
             if (section == null) section = protocol.FindPage(field.Page);
             ProtocolViewer.OpenSection(this, protocol, section, Body, Strong, Heading);
         }
@@ -1445,6 +2336,16 @@ namespace Codex.Ble
                     button.Click += delegate { ProtocolViewer.OpenSection(this, protocol, target, Body, Strong, Heading, SelectedDocumentRow(target)); };
                     documents.Controls.Add(button);
                 }
+                ResizeDocumentButtons();
+                documents.ResumeLayout();
+                return;
+            }
+            if (project.CaroLog)
+            {
+                // The page pictures are of the Octopus protocol V1.11; evchargo needs its own document.
+                documents.Controls.Add(protocolFailure != null
+                    ? new Label { Text = protocolFailure, AutoSize = false, Height = 200, Font = Body, ForeColor = ErrorInk }
+                    : new Label { Text = "没有找到协议文档。点下面的「选择协议文件…」选 Word 原文（欧标-交流-蓝牙模式协议*.docx）。", AutoSize = false, Height = 90, Font = Body, ForeColor = Muted });
                 ResizeDocumentButtons();
                 documents.ResumeLayout();
                 return;
@@ -1570,6 +2471,169 @@ namespace Codex.Ble
                 }
             }
             catch (Exception error) { SetStatus("无法打开协议第 " + page + " 页。" + error.Message, true); }
+        }
+
+        private sealed class BitFieldView : Control
+        {
+            // For a byte holding several values. A: its 8 bits in a row, cut and coloured by the protocol's masks, each
+            // group labelled with its mask, name, bits and meaning. B: one row per line of the protocol's remark: the
+            // mask as bits, the calculation for this frame, and the result (lines that do not apply greyed out).
+            private const int Pad = 8;
+            private static readonly Color[] Fills = { Color.FromArgb(219, 234, 254), Color.FromArgb(237, 233, 254), Color.FromArgb(220, 252, 231), Color.FromArgb(254, 243, 199) };
+            private static readonly Color[] Inks = { Color.FromArgb(30, 64, 175), Color.FromArgb(76, 29, 149), Color.FromArgb(22, 101, 52), Color.FromArgb(146, 64, 14) };
+            private const TextFormatFlags Wrap = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.Left | TextFormatFlags.TextBoxControl;
+            private const TextFormatFlags Center = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            private Field field;
+            private int value;
+            private string caption = "";
+
+            public BitFieldView()
+            {
+                DoubleBuffered = true;
+                BackColor = Paper;
+                Visible = false;
+                SetStyle(ControlStyles.ResizeRedraw, true);
+            }
+
+            /// <summary>Shows the field when it is a one-byte bit field; false (and hidden) otherwise.</summary>
+            public bool ShowField(Field shown, byte[] bytes, string documentRow)
+            {
+                field = shown != null && shown.Bits.Count > 0 && bytes != null && shown.Start >= 0 && shown.Start < bytes.Length && shown.End == shown.Start ? shown : null;
+                if (field == null) { Visible = false; return false; }
+                value = bytes[field.Start];
+                int groups = field.Bits.Where(item => item.Applies).Select(item => item.Mask).Distinct().Count();
+                caption = "位置 " + field.Start + " 的字节 0x" + value.ToString("X2") + " = 二进制 " + Binary(value) + "。"
+                    + (String.IsNullOrEmpty(documentRow) ? "协议用掩码" : "协议" + documentRow + "用掩码") + "把它分成 " + groups + " 段，每段对应备注里的一行：";
+                Height = Render(null, Math.Max(Width, 320));
+                Visible = true;
+                Invalidate();
+                return true;
+            }
+
+            protected override void OnSizeChanged(EventArgs args)
+            {
+                base.OnSizeChanged(args);
+                if (field == null) return;
+                int height = Render(null, Width);
+                if (height != Height) Height = height;
+            }
+
+            protected override void OnPaint(PaintEventArgs args)
+            {
+                base.OnPaint(args);
+                if (field != null) Render(args.Graphics, Width);
+            }
+
+            private static string Binary(int value) { return Convert.ToString(value & 0xFF, 2).PadLeft(8, '0').Insert(4, " "); }
+            private static int Low(int mask) { int bit = 0; while (bit < 8 && (mask & (1 << bit)) == 0) bit++; return bit; }
+            private static int High(int mask) { int bit = 7; while (bit > 0 && (mask & (1 << bit)) == 0) bit--; return bit; }
+            private static string Range(int mask) { return Low(mask) == High(mask) ? "bit" + Low(mask) : "bit" + High(mask) + "–" + Low(mask); }
+
+            private static string Bits(int value, int mask)
+            {
+                var text = new System.Text.StringBuilder();
+                for (int bit = High(mask); bit >= Low(mask); bit--) text.Append((value >> bit) & 1);
+                return text.ToString();
+            }
+
+            private static string Calculation(int value, int mask)
+            {
+                int low = Low(mask), masked = value & mask;
+                string head = "0x" + value.ToString("X2") + " & 0x" + mask.ToString("X2");
+                if (low == High(mask)) return head + " = 0x" + masked.ToString("X2") + " → bit" + low + " = " + ((value >> low) & 1);
+                if (low == 0) return head + " = 0x" + masked.ToString("X2") + " → " + masked;
+                return "(" + head + ") >> " + low + " = 0x" + masked.ToString("X2") + " >> " + low + " = " + (masked >> low);
+            }
+
+            private int Render(Graphics g, int width)
+            {
+                int x0 = Pad, inner = Math.Max(240, width - 2 * Pad), y = Pad;
+                Size size = TextRenderer.MeasureText(caption, Body, new Size(inner, 0), Wrap);
+                if (g != null) TextRenderer.DrawText(g, caption, Body, new Rectangle(x0, y, inner, size.Height), Ink, Wrap);
+                y += size.Height + 6;
+
+                // A: the bits, high bit first as written in binary, each cell in its group's colour.
+                var groups = field.Bits.Where(item => item.Applies).GroupBy(item => item.Mask).Select(item => item.First()).ToList();
+                int cell = Math.Min(76, inner / 8);
+                Func<BitGroup, int> tint = group => group.Failed ? -1 : groups.Where(item => !item.Failed).ToList().IndexOf(group) % Fills.Length;
+                Func<BitGroup, Color> fill = group => tint(group) < 0 ? FailBack : Fills[tint(group)];
+                Func<BitGroup, Color> ink = group => tint(group) < 0 ? ErrorInk : Inks[tint(group)];
+                for (int column = 0; column < 8; column++)
+                {
+                    int bit = 7 - column;
+                    var box = new Rectangle(x0 + column * cell, y, cell, 18);
+                    if (g != null) TextRenderer.DrawText(g, "bit" + bit, Small, box, Muted, Center);
+                }
+                y += 20;
+                for (int column = 0; column < 8; column++)
+                {
+                    int bit = 7 - column;
+                    BitGroup owner = groups.FirstOrDefault(item => (item.Mask & (1 << bit)) != 0);
+                    var box = new Rectangle(x0 + column * cell + 1, y, cell - 2, 32);
+                    if (g == null) continue;
+                    using (var brush = new SolidBrush(owner == null ? Page : fill(owner))) g.FillRectangle(brush, box);
+                    TextRenderer.DrawText(g, ((value >> bit) & 1).ToString(), MonoStrong, box, owner == null ? Muted : ink(owner), Center);
+                }
+                y += 34;
+                int labels = 0;
+                foreach (BitGroup group in groups)
+                {
+                    int span = (High(group.Mask) - Low(group.Mask) + 1) * cell - 2;
+                    labels = Math.Max(labels, TextRenderer.MeasureText(GroupText(group), Small, new Size(span - 8, 0), Wrap).Height + 8);
+                }
+                if (g != null)
+                    foreach (BitGroup group in groups)
+                    {
+                        int left = x0 + (7 - High(group.Mask)) * cell + 1, span = (High(group.Mask) - Low(group.Mask) + 1) * cell - 2;
+                        var box = new Rectangle(left, y, span, labels);
+                        using (var brush = new SolidBrush(fill(group))) g.FillRectangle(brush, box);
+                        TextRenderer.DrawText(g, GroupText(group), Small, new Rectangle(left + 4, y + 4, span - 8, labels - 6), ink(group), Wrap);
+                    }
+                y += labels + 12;
+
+                // B: the protocol's remark line by line, with the calculation for this byte.
+                int[] widths = { inner * 34 / 100, inner * 22 / 100, inner * 26 / 100, 0 };
+                widths[3] = inner - widths[0] - widths[1] - widths[2];
+                y = Row(g, x0, y, widths, new[] { "文档原文", "掩码 = 取哪几位", "这一帧怎么算", "结果" }, new[] { Strong, Strong, Strong, Strong }, Page, Ink);
+                foreach (BitGroup group in field.Bits)
+                {
+                    string mask = Binary(group.Mask) + Environment.NewLine + Range(group.Mask);
+                    string calc = group.Applies ? Calculation(value, group.Mask) : "不适用：" + group.NotApplied;
+                    Color back = group.Applies && group.Failed ? FailBack : Paper;
+                    Color text = !group.Applies ? Muted : group.Failed ? ErrorInk : Ink;
+                    y = Row(g, x0, y, widths, new[] { group.DocLine, mask, calc, group.Applies ? group.Meaning : "—" }, new[] { Body, Mono, group.Applies ? Mono : Body, Body }, back, text);
+                }
+                y += 6;
+                bool shifted = groups.Any(item => Low(item.Mask) > 0 && Low(item.Mask) != High(item.Mask));
+                string note = "“&” 是按位与：只留下掩码里是 1 的那几位" + (shifted ? "；“>> n” 是把这几位挪到最右边再读出数值" : "") + "。字节写成二进制时，最左边是 bit7，最右边是 bit0。";
+                size = TextRenderer.MeasureText(note, Small, new Size(inner, 0), Wrap);
+                if (g != null) TextRenderer.DrawText(g, note, Small, new Rectangle(x0, y, inner, size.Height), Muted, Wrap);
+                return y + size.Height + Pad;
+            }
+
+            private string GroupText(BitGroup group)
+            {
+                return "0x" + group.Mask.ToString("X2") + " " + group.Name + Environment.NewLine + Bits(value, group.Mask) + " = " + ((value & group.Mask) >> Low(group.Mask)) + Environment.NewLine + "→ " + group.Meaning;
+            }
+
+            private static int Row(Graphics g, int x0, int y, int[] widths, string[] cells, Font[] fonts, Color back, Color ink)
+            {
+                int height = 0;
+                for (int i = 0; i < cells.Length; i++) height = Math.Max(height, TextRenderer.MeasureText(cells[i], fonts[i], new Size(widths[i] - 10, 0), Wrap).Height + 8);
+                if (g == null) return y + height;
+                int x = x0;
+                using (var brush = new SolidBrush(back))
+                using (var pen = new Pen(Border))
+                    for (int i = 0; i < cells.Length; i++)
+                    {
+                        var box = new Rectangle(x, y, widths[i], height);
+                        g.FillRectangle(brush, box);
+                        g.DrawRectangle(pen, box);
+                        TextRenderer.DrawText(g, cells[i], fonts[i], new Rectangle(x + 5, y + 4, widths[i] - 10, height - 6), ink, Wrap);
+                        x += widths[i];
+                    }
+                return y + height;
+            }
         }
 
         private sealed class HexView : Control

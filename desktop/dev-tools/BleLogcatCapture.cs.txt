@@ -46,12 +46,25 @@ namespace Codex.Ble
             }
         }
 
-        public void Start(string adbPath, string serial)
+        /// <summary>The app whose log is read (logcat --uid), or null when every app's lines come through.</summary>
+        public string FilteredPackage
+        {
+            get
+            {
+                CaptureSession session = current;
+                return session == null ? null : session.FilteredPackage;
+            }
+        }
+
+        // package: read only this app's lines (two apps on one phone may both log through lib-log); null reads all.
+        public void Start(string adbPath, string serial, string package = null)
         {
             if (String.IsNullOrWhiteSpace(adbPath))
                 throw new ArgumentException("An ADB executable is required.", "adbPath");
             if (String.IsNullOrEmpty(serial) || !Regex.IsMatch(serial, @"\A[A-Za-z0-9_.:%\[\]-]+\z"))
                 throw new ArgumentException("An ADB device serial is required.", "serial");
+            if (!String.IsNullOrEmpty(package) && !Regex.IsMatch(package, @"\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+\z"))
+                throw new ArgumentException("Invalid Android package name.", "package");
 
             lock (gate)
             {
@@ -62,7 +75,7 @@ namespace Codex.Ble
 
                 CaptureSession session = new CaptureSession();
                 current = session;
-                Task.Run(() => Capture(session, adbPath, serial));
+                Task.Run(() => Capture(session, adbPath, serial, package));
             }
         }
 
@@ -99,18 +112,24 @@ namespace Codex.Ble
             }
         }
 
-        private static void Capture(CaptureSession session, string adbPath, string serial)
+        private static void Capture(CaptureSession session, string adbPath, string serial, string package)
         {
             try
             {
                 string cutoff = ReadDeviceTime(session, adbPath, serial);
                 if (cutoff == null || session.Cancelled)
                     return;
+                // The app's user ID stays the same when the app restarts, unlike its process ID.
+                string uid = String.IsNullOrEmpty(package) ? null : ReadAppUid(session, adbPath, serial, package);
+                if (session.Cancelled)
+                    return;
+                if (uid != null)
+                    session.FilteredPackage = package;
 
                 // A device timestamp skips all previous-session entries while retaining
                 // entries recorded between the clock lookup and the logcat connection.
                 using (Process process = CreateProcess(adbPath, "-s " + serial +
-                    " logcat -b main -v threadtime -v epoch -v usec -T " + cutoff + " " + TagFilters))
+                    " logcat -b main -v threadtime -v epoch -v usec" + (uid != null ? " --uid=" + uid : "") + " -T " + cutoff + " " + TagFilters))
                 {
                     process.OutputDataReceived += (sender, entry) => {
                         if (entry.Data != null)
@@ -146,6 +165,29 @@ namespace Codex.Ble
             finally
             {
                 session.Completed = true;
+            }
+        }
+
+        private static string ReadAppUid(CaptureSession session, string adbPath, string serial, string package)
+        {
+            // "package:cn.enplus.chargein uid:10439"; null when the app is not installed or the phone cannot say.
+            using (Process process = CreateProcess(adbPath, "-s " + serial + " shell pm list packages -U " + package))
+            {
+                if (!session.StartProcess(process))
+                    return null;
+                try
+                {
+                    Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+                    Task<string> stderr = process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(ClockTimeoutMs) || !Task.WaitAll(new Task[] { stdout, stderr }, ClockTimeoutMs))
+                        return null;
+                    Match match = Regex.Match(stdout.Result, @"(?m)^package:" + Regex.Escape(package) + @"\s+uid:(\d+)\s*$");
+                    return match.Success ? match.Groups[1].Value : null;
+                }
+                finally
+                {
+                    session.ReleaseProcess(process);
+                }
             }
         }
 
@@ -208,6 +250,7 @@ namespace Codex.Ble
 
             public volatile bool Cancelled;
             public volatile bool Completed;
+            public volatile string FilteredPackage;
             public int? ExitCode;
             public readonly ConcurrentQueue<string> Output = new ConcurrentQueue<string>();
             public readonly ConcurrentQueue<string> Errors = new ConcurrentQueue<string>();

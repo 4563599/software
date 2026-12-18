@@ -1,0 +1,975 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+namespace Codex.NetLog
+{
+    // Reads the network log that both apps print through mvvmBase's LogInterceptor (DefaultFormatPrinter):
+    //   tag "HttpLog-Request-<md5 of the URL>" for the box corners, "-A-HttpLog-Request-<md5>" (keys -A- -R- -M- -S-
+    //   in turn) for every line inside; the same with "Response". A logical line longer than 110 characters is cut
+    //   into 110-character pieces, each logged as "│ " + piece. Request and response are logged on the thread that
+    //   runs the call, so the thread and the URL's md5 pair them. A call that throws logs tag "Http Error: %s".
+
+    public sealed class HttpHeader
+    {
+        public string Name;
+        public string Value;
+    }
+
+    /// <summary>One side of a call: what the request or response box held.</summary>
+    public sealed class HttpPart
+    {
+        public DateTime? Time;
+        public string Url;
+        public readonly List<HttpHeader> Headers = new List<HttpHeader>();
+        public string Body;
+        public bool BodyOmitted;
+        // Only part of the box was in the log (reading started in the middle of it).
+        public bool Partial;
+        public readonly List<string> Raw = new List<string>();
+    }
+
+    public enum CallState { Waiting, Success, HttpFailure, Error, NoResponse }
+
+    public sealed class Exchange
+    {
+        public int Id;
+        public string Process = "";
+        public string Thread = "";
+        public string Key = "";
+        public string Method = "";
+        public string Url = "";
+        public HttpPart Request;
+        public HttpPart Response;
+        public int? StatusCode;
+        public string StatusMessage = "";
+        public bool? Successful;
+        public long? ElapsedMs;
+        public string Error;
+        public DateTime? ErrorTime;
+        // No response will come in this log: the next call on the thread began, or the log ended.
+        public bool NoResponse;
+        // Where the lines came from: the live capture, a pasted log or a file name.
+        public string Source = "";
+        private string searchText;
+
+        public DateTime? Time
+        {
+            get { return Request != null && Request.Time.HasValue ? Request.Time : Response != null ? Response.Time : ErrorTime; }
+        }
+
+        public CallState State
+        {
+            get
+            {
+                if (Error != null) return CallState.Error;
+                if (Response == null) return NoResponse ? CallState.NoResponse : CallState.Waiting;
+                if (StatusCode.HasValue) return StatusCode.Value >= 200 && StatusCode.Value < 400 && Successful != false ? CallState.Success : CallState.HttpFailure;
+                return Successful == false ? CallState.HttpFailure : CallState.Success;
+            }
+        }
+
+        public bool Failed
+        {
+            get { var state = State; return state == CallState.HttpFailure || state == CallState.Error; }
+        }
+
+        /// <summary>The path and query of the URL ("/app/v1/home/x/ems?a=1"), or the URL itself.</summary>
+        public string Path
+        {
+            get
+            {
+                Uri uri;
+                if (Uri.TryCreate(Url ?? "", UriKind.Absolute, out uri)) return uri.PathAndQuery;
+                return Url ?? "";
+            }
+        }
+
+        public string Host
+        {
+            get
+            {
+                Uri uri;
+                return Uri.TryCreate(Url ?? "", UriKind.Absolute, out uri) ? uri.Host : "";
+            }
+        }
+
+        /// <summary>Everything a search looks through, lower case.</summary>
+        public string SearchText
+        {
+            get
+            {
+                if (searchText != null) return searchText;
+                var text = new StringBuilder();
+                text.Append(Method).Append(' ').Append(Url).Append(' ').Append(StatusCode).Append(' ').Append(StatusMessage).Append(' ').Append(Error);
+                foreach (var part in new[] { Request, Response })
+                {
+                    if (part == null) continue;
+                    foreach (var header in part.Headers) text.Append('\n').Append(header.Name).Append(": ").Append(header.Value);
+                    text.Append('\n').Append(part.Body);
+                    // The formatted body too: \u escapes in the log read as the characters they stand for.
+                    string pretty = JsonText.Pretty(part.Body);
+                    if (pretty != null) text.Append('\n').Append(pretty);
+                }
+                searchText = text.ToString().ToLowerInvariant();
+                return searchText;
+            }
+        }
+
+        internal void Changed() { searchText = null; }
+    }
+
+    /// <summary>One logcat line taken apart.</summary>
+    public sealed class LogLine
+    {
+        public DateTime? Time;
+        public double? Epoch;
+        public string Process = "";
+        public string Thread = "";
+        public string Tag = "";
+        public string Message = "";
+
+        // threadtime: "12-04 10:54:39.204  6595  7353 D tag: message"
+        private static readonly Regex ThreadTime = new Regex(@"^\s*(?<date>\d\d-\d\d)\s+(?<time>\d\d:\d\d:\d\d\.\d+)\s+(?:(?<uid>\S+)\s+)??(?<pid>\d+)\s+(?<tid>\d+)\s+(?<level>[VDIWEFA])\s+(?<tag>[^:]*?)\s*:(?: (?<msg>.*))?$", RegexOptions.Compiled);
+        // -v epoch (-v usec): "  1764816879.204123  6595  7353 D tag: message"
+        private static readonly Regex EpochTime = new Regex(@"^\s*(?<epoch>\d{9,12}\.\d+)\s+(?:(?<uid>\S+)\s+)??(?<pid>\d+)\s+(?<tid>\d+)\s+(?<level>[VDIWEFA])\s+(?<tag>[^:]*?)\s*:(?: (?<msg>.*))?$", RegexOptions.Compiled);
+        // Android Studio's Logcat window: "2026-12-04 10:54:39.204  6595-7353  tag  cn.enplus.chargein  D  message"
+        private static readonly Regex Studio = new Regex(@"^\s*(?<date>\d{4}-\d\d-\d\d)\s+(?<time>\d\d:\d\d:\d\d\.\d+)\s+(?<pid>\d+)-(?<tid>\d+)\s+(?<tag>\S+)\s+(?:(?<pkg>\S+)\s+)?(?<level>[VDIWEFA])\s+(?<msg>.*)$", RegexOptions.Compiled);
+        // brief: "D/tag( 6595): message"
+        private static readonly Regex Brief = new Regex(@"^\s*(?<level>[VDIWEFA])/(?<tag>[^(]*?)\(\s*(?<pid>\d+)\):\s?(?<msg>.*)$", RegexOptions.Compiled);
+        private static readonly Regex AnyTag = new Regex(@"(?:-[ARMS]-)?HttpLog-(?:Request|Response)-[0-9a-fA-F]*", RegexOptions.Compiled);
+
+        public static LogLine Parse(string text)
+        {
+            if (String.IsNullOrEmpty(text)) return null;
+            var line = new LogLine();
+            Match match = EpochTime.Match(text);
+            if (match.Success)
+            {
+                double epoch;
+                if (Double.TryParse(match.Groups["epoch"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out epoch))
+                {
+                    line.Epoch = epoch;
+                    line.Time = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks((long)(epoch * TimeSpan.TicksPerSecond)).ToLocalTime();
+                }
+            }
+            else if ((match = ThreadTime.Match(text)).Success)
+            {
+                DateTime time;
+                string stamp = DateTime.Now.Year + "-" + match.Groups["date"].Value + " " + match.Groups["time"].Value;
+                if (DateTime.TryParseExact(stamp, new[] { "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd HH:mm:ss.ffffff", "yyyy-MM-dd HH:mm:ss.ff", "yyyy-MM-dd HH:mm:ss.f" },
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
+                {
+                    // A December log read in January belongs to last year.
+                    if (time > DateTime.Now.AddDays(2)) time = time.AddYears(-1);
+                    line.Time = time;
+                }
+            }
+            else if ((match = Studio.Match(text)).Success)
+            {
+                DateTime time;
+                if (DateTime.TryParse(match.Groups["date"].Value + " " + match.Groups["time"].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
+                    line.Time = time;
+            }
+            else if (!(match = Brief.Match(text)).Success)
+            {
+                // Some other layout: still usable when it names the HttpLog tag; the message is what follows it.
+                Match tag = AnyTag.Match(text);
+                if (!tag.Success) return null;
+                line.Tag = tag.Value;
+                string rest = text.Substring(tag.Index + tag.Length);
+                int colon = rest.IndexOf(':');
+                line.Message = colon >= 0 && colon < 3 ? rest.Substring(colon + 1).TrimStart(' ') : rest.TrimStart(' ', '\t');
+                if (line.Message.StartsWith(" ")) line.Message = line.Message.Substring(1);
+                return line;
+            }
+            line.Process = match.Groups["pid"].Value;
+            line.Thread = match.Groups["tid"].Success ? match.Groups["tid"].Value : "";
+            line.Tag = match.Groups["tag"].Value.Trim();
+            line.Message = match.Groups["msg"].Success ? match.Groups["msg"].Value : "";
+            // The tag "Http Error: %s" has a colon of its own, so the message started too early.
+            if (line.Tag == "Http Error" && line.Message.StartsWith("%s"))
+            {
+                line.Tag = "Http Error: %s";
+                line.Message = line.Message.Substring(2).TrimStart(':', ' ');
+            }
+            return line;
+        }
+
+        /// <summary>Whether a raw line can be part of the network log at all (cheap test before parsing).</summary>
+        public static bool Relevant(string text)
+        {
+            return text != null && (text.IndexOf("HttpLog-", StringComparison.Ordinal) >= 0 || text.IndexOf("Http Error", StringComparison.Ordinal) >= 0);
+        }
+    }
+
+    public sealed class NetLogParser
+    {
+        // DefaultFormatPrinter.logLines cuts logical lines into pieces of this many characters.
+        public const int PieceLength = 110;
+        private static readonly Regex HttpTag = new Regex(@"^(?:-[ARMS]-)?HttpLog-(?<kind>Request|Response)-(?<md5>[0-9a-fA-F]*)", RegexOptions.Compiled);
+        private static readonly Regex Success = new Regex(@"is success : (?<ok>true|false)(?: - Received in: (?<ms>\d+)ms)?", RegexOptions.Compiled);
+        private static readonly Regex Status = new Regex(@"^Status Code: (?<code>\d+)(?: / (?<message>.*))?$", RegexOptions.Compiled);
+
+        private sealed class Block
+        {
+            public bool Response;
+            public string Process, Thread, Md5;
+            public DateTime? Time;
+            public bool Partial;
+            public readonly List<string> Lines = new List<string>();
+            public readonly List<string> Raw = new List<string>();
+            public bool LastWasFullPiece;
+        }
+
+        private readonly Dictionary<string, Block> open = new Dictionary<string, Block>();
+        // Requests still waiting for their response, oldest first.
+        private readonly List<Exchange> waiting = new List<Exchange>();
+        private int nextId;
+        private readonly string source;
+
+        public NetLogParser(string source = "", int firstId = 1)
+        {
+            this.source = source ?? "";
+            nextId = firstId;
+        }
+
+        public int NextId { get { return nextId; } }
+        public DateTime? LastTime { get; private set; }
+
+        /// <summary>Feeds one log line; returns the calls it created or completed (usually none).</summary>
+        public IList<Exchange> Feed(string text)
+        {
+            var changed = new List<Exchange>();
+            if (!LogLine.Relevant(text)) return changed;
+            LogLine line = LogLine.Parse(text);
+            if (line == null) return changed;
+            if (line.Time.HasValue) LastTime = line.Time;
+
+            if (line.Tag.StartsWith("Http Error", StringComparison.Ordinal))
+            {
+                // The call on this thread that has no response yet failed with an exception (timeout, no network).
+                Exchange call = waiting.LastOrDefault(item => item.Process == line.Process && item.Thread == line.Thread);
+                if (call == null) return changed;
+                call.Error = line.Message.Trim().Length > 0 ? line.Message.Trim() : "请求失败";
+                call.ErrorTime = line.Time;
+                call.Changed();
+                waiting.Remove(call);
+                changed.Add(call);
+                return changed;
+            }
+
+            Match tag = HttpTag.Match(line.Tag);
+            if (!tag.Success) return changed;
+            bool response = tag.Groups["kind"].Value == "Response";
+            string md5 = tag.Groups["md5"].Value.ToLowerInvariant();
+            string key = line.Process + "|" + line.Thread + "|" + (response ? "R" : "Q") + "|" + md5;
+            string message = line.Message;
+            string trimmed = message.TrimStart(' ', '\t');
+
+            Block block;
+            open.TryGetValue(key, out block);
+            if (trimmed.StartsWith("\u250C\u2500", StringComparison.Ordinal))
+            {
+                // A new box: one left open on this key is finished as it is.
+                if (block != null) Finish(key, block, changed);
+                block = new Block { Response = response, Process = line.Process, Thread = line.Thread, Md5 = md5, Time = line.Time };
+                block.Raw.Add(text);
+                open[key] = block;
+                return changed;
+            }
+            if (trimmed.StartsWith("\u2514\u2500", StringComparison.Ordinal))
+            {
+                if (block != null)
+                {
+                    block.Raw.Add(text);
+                    Finish(key, block, changed);
+                }
+                return changed;
+            }
+            if (!message.StartsWith("\u2502", StringComparison.Ordinal)) return changed;
+            if (block == null)
+            {
+                // Reading began inside a box.
+                block = new Block { Response = response, Process = line.Process, Thread = line.Thread, Md5 = md5, Time = line.Time, Partial = true };
+                open[key] = block;
+            }
+            block.Raw.Add(text);
+            string piece = message.Substring(1);
+            if (piece.StartsWith(" ")) piece = piece.Substring(1);
+            // A piece of exactly 110 characters was cut from a longer line: the next piece continues it.
+            if (block.LastWasFullPiece && block.Lines.Count > 0) block.Lines[block.Lines.Count - 1] += piece;
+            else block.Lines.Add(piece);
+            block.LastWasFullPiece = piece.Length == PieceLength;
+            return changed;
+        }
+
+        /// <summary>Ends the boxes still open (the log stopped in the middle of one).</summary>
+        public IList<Exchange> Flush()
+        {
+            var changed = new List<Exchange>();
+            foreach (var pair in open.ToArray())
+            {
+                pair.Value.Partial = true;
+                Finish(pair.Key, pair.Value, changed);
+            }
+            return changed;
+        }
+
+        /// <summary>Marks the calls still waiting as having no response (the log has ended: a file or a paste).</summary>
+        public IList<Exchange> EndOfLog()
+        {
+            var changed = new List<Exchange>(Flush());
+            foreach (Exchange call in waiting)
+            {
+                call.NoResponse = true;
+                if (!changed.Contains(call)) changed.Add(call);
+            }
+            waiting.Clear();
+            return changed;
+        }
+
+        /// <summary>Forgets everything (the list was cleared).</summary>
+        public void Reset()
+        {
+            open.Clear();
+            waiting.Clear();
+        }
+
+        private void Finish(string key, Block block, List<Exchange> changed)
+        {
+            open.Remove(key);
+            var part = new HttpPart { Time = block.Time, Partial = block.Partial };
+            part.Raw.AddRange(block.Raw);
+            string method = null;
+            int? code = null;
+            string statusMessage = null;
+            bool? ok = null;
+            long? elapsed = null;
+            int index = 0;
+            var lines = block.Lines;
+            while (index < lines.Count)
+            {
+                string text = lines[index];
+                Match match;
+                if (text.StartsWith("URL: ", StringComparison.Ordinal)) part.Url = text.Substring(5).Trim();
+                else if (text.StartsWith("Method: @", StringComparison.Ordinal)) method = text.Substring(9).Trim();
+                else if ((match = Success.Match(text)).Success)
+                {
+                    ok = match.Groups["ok"].Value == "true";
+                    long ms;
+                    if (match.Groups["ms"].Success && Int64.TryParse(match.Groups["ms"].Value, out ms)) elapsed = ms;
+                }
+                else if ((match = Status.Match(text)).Success)
+                {
+                    code = Int32.Parse(match.Groups["code"].Value, CultureInfo.InvariantCulture);
+                    statusMessage = match.Groups["message"].Success ? match.Groups["message"].Value.Trim() : "";
+                }
+                else if (text == "Headers:")
+                {
+                    while (index + 1 < lines.Count && IsHeaderLine(lines[index + 1]))
+                    {
+                        index++;
+                        string header = lines[index].Substring(2);
+                        if (header.Trim().Length == 0) continue;
+                        int colon = header.IndexOf(':');
+                        part.Headers.Add(colon > 0
+                            ? new HttpHeader { Name = header.Substring(0, colon).Trim(), Value = header.Substring(colon + 1).Trim() }
+                            : new HttpHeader { Name = header.Trim(), Value = "" });
+                    }
+                }
+                else if (text == "Body:")
+                {
+                    var body = lines.Skip(index + 1).ToList();
+                    while (body.Count > 0 && body[body.Count - 1].Trim().Length == 0) body.RemoveAt(body.Count - 1);
+                    while (body.Count > 0 && body[0].Trim().Length == 0) body.RemoveAt(0);
+                    part.Body = String.Join("\n", body);
+                    break;
+                }
+                else if (text.StartsWith("Omitted request body", StringComparison.Ordinal) || text.StartsWith("Omitted response body", StringComparison.Ordinal))
+                {
+                    part.BodyOmitted = true;
+                }
+                index++;
+            }
+
+            if (!block.Response)
+            {
+                // A thread runs one call at a time: an older call still waiting on it never got a response logged.
+                foreach (Exchange older in waiting.Where(item => item.Process == block.Process && item.Thread == block.Thread && block.Thread.Length > 0).ToArray())
+                {
+                    older.NoResponse = true;
+                    waiting.Remove(older);
+                    changed.Add(older);
+                }
+                var call = new Exchange { Id = nextId++, Process = block.Process, Thread = block.Thread, Key = block.Md5, Method = method ?? "", Url = part.Url ?? "", Request = part, Source = source };
+                waiting.Add(call);
+                changed.Add(call);
+                return;
+            }
+
+            // The response belongs to the call waiting on the same thread (one call at a time per thread; the md5 of a
+            // request and of its response can differ, seen on the phone 2026-12-04); failing that, the same md5 or URL.
+            Exchange owner = waiting.LastOrDefault(item => item.Process == block.Process && item.Thread == block.Thread && block.Thread.Length > 0)
+                ?? waiting.LastOrDefault(item => item.Key == block.Md5 && block.Md5.Length > 0)
+                ?? waiting.LastOrDefault(item => !String.IsNullOrEmpty(part.Url) && item.Url == part.Url);
+            if (owner == null)
+            {
+                owner = new Exchange { Id = nextId++, Process = block.Process, Thread = block.Thread, Key = block.Md5, Url = part.Url ?? "", Source = source };
+            }
+            else waiting.Remove(owner);
+            owner.Response = part;
+            if (String.IsNullOrEmpty(owner.Url)) owner.Url = part.Url ?? "";
+            owner.StatusCode = code;
+            owner.StatusMessage = statusMessage ?? "";
+            owner.Successful = ok;
+            owner.ElapsedMs = elapsed;
+            owner.Changed();
+            changed.Add(owner);
+        }
+
+        private static bool IsHeaderLine(string text)
+        {
+            return text.Length >= 2 && text[1] == ' ' && (text[0] == '\u250C' || text[0] == '\u251C' || text[0] == '\u2514' || text[0] == '\u2500');
+        }
+    }
+
+    /// <summary>A parsed JSON value that keeps the order of keys and the exact text of numbers.</summary>
+    public sealed class JsonNode
+    {
+        public enum Kind { Object, Array, String, Number, Literal }
+        public Kind Type;
+        public string Name;          // the key in its object, or null
+        public string Text;          // a string's decoded text, or a number's / literal's own text
+        public readonly List<JsonNode> Children = new List<JsonNode>();
+    }
+
+    public enum JsonTokenKind { Plain, Key, String, Number, Literal, Punctuation }
+
+    public struct JsonSpan
+    {
+        public int Start;
+        public int Length;
+        public JsonTokenKind Kind;
+    }
+
+    public static class JsonText
+    {
+        /// <summary>Parses JSON (one value, nothing after it but spaces); null when it is not JSON.</summary>
+        public static JsonNode Parse(string text)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return null;
+            string trimmed = text.Trim();
+            if (trimmed.Length == 0 || (trimmed[0] != '{' && trimmed[0] != '[')) return null;
+            try
+            {
+                int index = 0;
+                JsonNode node = ReadValue(trimmed, ref index, 0);
+                SkipSpace(trimmed, ref index);
+                return index == trimmed.Length ? node : null;
+            }
+            catch (FormatException) { return null; }
+        }
+
+        /// <summary>The JSON re-indented by two spaces, with escapes such as \/ and \u4e2d written as the characters;
+        /// null when the text is not JSON.</summary>
+        public static string Pretty(string text)
+        {
+            List<JsonSpan> spans;
+            return Pretty(text, out spans);
+        }
+
+        public static string Pretty(string text, out List<JsonSpan> spans)
+        {
+            spans = new List<JsonSpan>();
+            JsonNode node = Parse(text);
+            if (node == null) return null;
+            var output = new StringBuilder();
+            Write(node, output, spans, 0);
+            return output.ToString();
+        }
+
+        /// <summary>The JSON on one line (for curl), or the text as it is when it is not JSON.</summary>
+        public static string Compact(string text)
+        {
+            JsonNode node = Parse(text);
+            if (node == null) return text ?? "";
+            var output = new StringBuilder();
+            WriteCompact(node, output);
+            return output.ToString();
+        }
+
+        public static string Quote(string text)
+        {
+            var output = new StringBuilder("\"");
+            foreach (char c in text ?? "")
+            {
+                switch (c)
+                {
+                    case '"': output.Append("\\\""); break;
+                    case '\\': output.Append("\\\\"); break;
+                    case '\n': output.Append("\\n"); break;
+                    case '\r': output.Append("\\r"); break;
+                    case '\t': output.Append("\\t"); break;
+                    case '\b': output.Append("\\b"); break;
+                    case '\f': output.Append("\\f"); break;
+                    default:
+                        if (c < ' ') output.Append("\\u").Append(((int)c).ToString("x4"));
+                        else output.Append(c);
+                        break;
+                }
+            }
+            return output.Append('"').ToString();
+        }
+
+        /// <summary>A short preview of a value for the tree view.</summary>
+        public static string Preview(JsonNode node)
+        {
+            switch (node.Type)
+            {
+                case JsonNode.Kind.Object: return node.Children.Count == 0 ? "{}" : "{…}  " + node.Children.Count + " 项";
+                case JsonNode.Kind.Array: return node.Children.Count == 0 ? "[]" : "[…]  " + node.Children.Count + " 项";
+                case JsonNode.Kind.String: return Quote(node.Text);
+                default: return node.Text;
+            }
+        }
+
+        private static void Write(JsonNode node, StringBuilder output, List<JsonSpan> spans, int depth)
+        {
+            switch (node.Type)
+            {
+                case JsonNode.Kind.Object:
+                case JsonNode.Kind.Array:
+                    bool isObject = node.Type == JsonNode.Kind.Object;
+                    Add(output, spans, isObject ? "{" : "[", JsonTokenKind.Punctuation);
+                    if (node.Children.Count == 0) { Add(output, spans, isObject ? "}" : "]", JsonTokenKind.Punctuation); return; }
+                    for (int i = 0; i < node.Children.Count; i++)
+                    {
+                        output.Append('\n').Append(' ', (depth + 1) * 2);
+                        JsonNode child = node.Children[i];
+                        if (isObject)
+                        {
+                            Add(output, spans, Quote(child.Name), JsonTokenKind.Key);
+                            Add(output, spans, ": ", JsonTokenKind.Punctuation);
+                        }
+                        Write(child, output, spans, depth + 1);
+                        if (i < node.Children.Count - 1) Add(output, spans, ",", JsonTokenKind.Punctuation);
+                    }
+                    output.Append('\n').Append(' ', depth * 2);
+                    Add(output, spans, isObject ? "}" : "]", JsonTokenKind.Punctuation);
+                    return;
+                case JsonNode.Kind.String: Add(output, spans, Quote(node.Text), JsonTokenKind.String); return;
+                case JsonNode.Kind.Number: Add(output, spans, node.Text, JsonTokenKind.Number); return;
+                default: Add(output, spans, node.Text, JsonTokenKind.Literal); return;
+            }
+        }
+
+        private static void WriteCompact(JsonNode node, StringBuilder output)
+        {
+            switch (node.Type)
+            {
+                case JsonNode.Kind.Object:
+                case JsonNode.Kind.Array:
+                    bool isObject = node.Type == JsonNode.Kind.Object;
+                    output.Append(isObject ? '{' : '[');
+                    for (int i = 0; i < node.Children.Count; i++)
+                    {
+                        if (i > 0) output.Append(',');
+                        if (isObject) output.Append(Quote(node.Children[i].Name)).Append(':');
+                        WriteCompact(node.Children[i], output);
+                    }
+                    output.Append(isObject ? '}' : ']');
+                    return;
+                case JsonNode.Kind.String: output.Append(Quote(node.Text)); return;
+                default: output.Append(node.Text); return;
+            }
+        }
+
+        private static void Add(StringBuilder output, List<JsonSpan> spans, string text, JsonTokenKind kind)
+        {
+            if (spans != null && kind != JsonTokenKind.Plain) spans.Add(new JsonSpan { Start = output.Length, Length = text.Length, Kind = kind });
+            output.Append(text);
+        }
+
+        private static void SkipSpace(string text, ref int index)
+        {
+            while (index < text.Length && Char.IsWhiteSpace(text[index])) index++;
+        }
+
+        private static JsonNode ReadValue(string text, ref int index, int depth)
+        {
+            if (depth > 200) throw new FormatException("JSON nested too deep.");
+            SkipSpace(text, ref index);
+            if (index >= text.Length) throw new FormatException("Unexpected end.");
+            char c = text[index];
+            if (c == '{')
+            {
+                var node = new JsonNode { Type = JsonNode.Kind.Object };
+                index++;
+                SkipSpace(text, ref index);
+                if (index < text.Length && text[index] == '}') { index++; return node; }
+                while (true)
+                {
+                    SkipSpace(text, ref index);
+                    if (index >= text.Length || text[index] != '"') throw new FormatException("Key expected.");
+                    string name = ReadString(text, ref index);
+                    SkipSpace(text, ref index);
+                    if (index >= text.Length || text[index] != ':') throw new FormatException("Colon expected.");
+                    index++;
+                    JsonNode child = ReadValue(text, ref index, depth + 1);
+                    child.Name = name;
+                    node.Children.Add(child);
+                    SkipSpace(text, ref index);
+                    if (index < text.Length && text[index] == ',') { index++; continue; }
+                    if (index < text.Length && text[index] == '}') { index++; return node; }
+                    throw new FormatException("Comma or brace expected.");
+                }
+            }
+            if (c == '[')
+            {
+                var node = new JsonNode { Type = JsonNode.Kind.Array };
+                index++;
+                SkipSpace(text, ref index);
+                if (index < text.Length && text[index] == ']') { index++; return node; }
+                while (true)
+                {
+                    node.Children.Add(ReadValue(text, ref index, depth + 1));
+                    SkipSpace(text, ref index);
+                    if (index < text.Length && text[index] == ',') { index++; continue; }
+                    if (index < text.Length && text[index] == ']') { index++; return node; }
+                    throw new FormatException("Comma or bracket expected.");
+                }
+            }
+            if (c == '"') return new JsonNode { Type = JsonNode.Kind.String, Text = ReadString(text, ref index) };
+            foreach (string literal in new[] { "true", "false", "null" })
+            {
+                if (String.CompareOrdinal(text, index, literal, 0, literal.Length) == 0)
+                {
+                    index += literal.Length;
+                    return new JsonNode { Type = JsonNode.Kind.Literal, Text = literal };
+                }
+            }
+            int start = index;
+            if (index < text.Length && text[index] == '-') index++;
+            while (index < text.Length && (Char.IsDigit(text[index]) || text[index] == '.' || text[index] == 'e' || text[index] == 'E' || text[index] == '+' || text[index] == '-')) index++;
+            if (index == start || (index == start + 1 && text[start] == '-')) throw new FormatException("Value expected.");
+            return new JsonNode { Type = JsonNode.Kind.Number, Text = text.Substring(start, index - start) };
+        }
+
+        private static string ReadString(string text, ref int index)
+        {
+            index++; // opening quote
+            var output = new StringBuilder();
+            while (index < text.Length)
+            {
+                char c = text[index++];
+                if (c == '"') return output.ToString();
+                if (c != '\\') { output.Append(c); continue; }
+                if (index >= text.Length) break;
+                char escape = text[index++];
+                switch (escape)
+                {
+                    case '"': output.Append('"'); break;
+                    case '\\': output.Append('\\'); break;
+                    case '/': output.Append('/'); break;
+                    case 'b': output.Append('\b'); break;
+                    case 'f': output.Append('\f'); break;
+                    case 'n': output.Append('\n'); break;
+                    case 'r': output.Append('\r'); break;
+                    case 't': output.Append('\t'); break;
+                    case 'u':
+                        int code;
+                        if (index + 4 > text.Length || !Int32.TryParse(text.Substring(index, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code))
+                            throw new FormatException("Bad \\u escape.");
+                        output.Append((char)code);
+                        index += 4;
+                        break;
+                    default: throw new FormatException("Bad escape.");
+                }
+            }
+            throw new FormatException("Unterminated string.");
+        }
+    }
+
+    public static class FormBody
+    {
+        private static readonly Regex Pair = new Regex(@"\A[^=&\s{}\[\]""]+=[^&]*(?:&[^=&\s{}\[\]""]+=[^&]*)*\z", RegexOptions.Compiled);
+
+        /// <summary>A form body ("a=1&amp;b=2", already decoded by the app) as one "a = 1" line per field; null
+        /// when the text is not a form.</summary>
+        public static string Lines(string text)
+        {
+            if (String.IsNullOrEmpty(text) || text.IndexOf('\n') >= 0 || !Pair.IsMatch(text)) return null;
+            return String.Join("\n", text.Split('&').Select(field =>
+            {
+                int equals = field.IndexOf('=');
+                return field.Substring(0, equals) + " = " + field.Substring(equals + 1);
+            }));
+        }
+
+        /// <summary>The query string of a URL as one "name = value" line per parameter (decoded); empty when none.</summary>
+        public static List<HttpHeader> Query(string url)
+        {
+            var result = new List<HttpHeader>();
+            int mark = (url ?? "").IndexOf('?');
+            if (mark < 0) return result;
+            string query = url.Substring(mark + 1);
+            int hash = query.IndexOf('#');
+            if (hash >= 0) query = query.Substring(0, hash);
+            foreach (string field in query.Split(new[] { '&' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int equals = field.IndexOf('=');
+                string name = equals >= 0 ? field.Substring(0, equals) : field;
+                string value = equals >= 0 ? field.Substring(equals + 1) : "";
+                result.Add(new HttpHeader { Name = Decode(name), Value = Decode(value) });
+            }
+            return result;
+        }
+
+        private static string Decode(string text)
+        {
+            try { return Uri.UnescapeDataString(text.Replace('+', ' ')); } catch (UriFormatException) { return text; }
+        }
+    }
+
+    public static class Curl
+    {
+        /// <summary>The request as a curl command (bash quoting, for Git Bash or a Linux shell). Content-Length is left
+        /// out: curl works it out from the body.</summary>
+        public static string Command(Exchange call)
+        {
+            var text = new StringBuilder("curl");
+            string method = String.IsNullOrEmpty(call.Method) ? "GET" : call.Method.ToUpperInvariant();
+            if (method != "GET") text.Append(" -X ").Append(method);
+            text.Append(' ').Append(Shell(call.Url));
+            if (call.Request != null)
+            {
+                foreach (var header in call.Request.Headers)
+                {
+                    if (String.Equals(header.Name, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                    text.Append(" \\\n  -H ").Append(Shell(header.Name + ": " + header.Value));
+                }
+                if (!String.IsNullOrEmpty(call.Request.Body))
+                {
+                    string body = JsonText.Parse(call.Request.Body) != null ? JsonText.Compact(call.Request.Body) : call.Request.Body;
+                    if (JsonText.Parse(call.Request.Body) != null && !call.Request.Headers.Any(header => String.Equals(header.Name, "Content-Type", StringComparison.OrdinalIgnoreCase)))
+                        text.Append(" \\\n  -H ").Append(Shell("Content-Type: application/json"));
+                    text.Append(" \\\n  --data-raw ").Append(Shell(body));
+                }
+            }
+            return text.ToString();
+        }
+
+        private static string Shell(string text)
+        {
+            return "'" + (text ?? "").Replace("'", "'\\''") + "'";
+        }
+    }
+
+    /// <summary>Reads logcat of one phone in the background; lines that cannot be network log are dropped here.</summary>
+    public sealed class LogcatReader : IDisposable
+    {
+        private const int CommandTimeoutMs = 10000;
+        private readonly object gate = new object();
+        private volatile Session current;
+        private bool disposed;
+
+        public bool IsRunning
+        {
+            get { Session session = current; return session != null && !session.Cancelled && !session.Completed; }
+        }
+
+        public bool HasExited
+        {
+            get { Session session = current; return session != null && session.Completed && session.Output.IsEmpty && session.Errors.IsEmpty; }
+        }
+
+        public int? ExitCode
+        {
+            get { Session session = current; return session != null && session.Completed ? session.ExitCode : null; }
+        }
+
+        /// <summary>The app whose lines are read (logcat --uid), or null when every app's lines come through.</summary>
+        public string FilteredPackage
+        {
+            get { Session session = current; return session == null ? null : session.FilteredPackage; }
+        }
+
+        /// <summary>Whether the uid lookup has finished (FilteredPackage is then final).</summary>
+        public bool Ready
+        {
+            get { Session session = current; return session != null && session.Ready; }
+        }
+
+        /// <summary>Which lines are kept (checked as they arrive); the network log's own lines unless set, e.g. by the
+        /// combined log, which keeps the Bluetooth lines too.</summary>
+        public Func<string, bool> Filter;
+
+        // since: an epoch time ("1764816879.204123") to start from, or null for everything still in the phone's buffer.
+        public void Start(string adbPath, string serial, string package, string since)
+        {
+            if (String.IsNullOrWhiteSpace(adbPath)) throw new ArgumentException("An ADB executable is required.", "adbPath");
+            if (String.IsNullOrEmpty(serial) || !Regex.IsMatch(serial, @"\A[A-Za-z0-9_.:%\[\]-]+\z")) throw new ArgumentException("An ADB device serial is required.", "serial");
+            if (!String.IsNullOrEmpty(package) && !Regex.IsMatch(package, @"\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+\z")) throw new ArgumentException("Invalid Android package name.", "package");
+            if (since != null && !Regex.IsMatch(since, @"\A[0-9]{1,12}\.[0-9]{1,9}\z")) throw new ArgumentException("Invalid start time.", "since");
+            lock (gate)
+            {
+                if (disposed) throw new ObjectDisposedException("LogcatReader");
+                if (IsRunning) throw new InvalidOperationException("Logcat is already being read.");
+                var session = new Session();
+                current = session;
+                Func<string, bool> keep = Filter ?? LogLine.Relevant;
+                Task.Run(() => Read(session, adbPath, serial, package, since, keep));
+            }
+        }
+
+        public bool TryRead(out string line)
+        {
+            Session session = current;
+            line = null;
+            return session != null && session.Output.TryDequeue(out line);
+        }
+
+        public bool TryReadError(out string line)
+        {
+            Session session = current;
+            line = null;
+            return session != null && session.Errors.TryDequeue(out line);
+        }
+
+        public void Stop()
+        {
+            lock (gate) { if (current != null) current.Cancel(); }
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                disposed = true;
+                if (current != null) current.Cancel();
+            }
+        }
+
+        private static void Read(Session session, string adbPath, string serial, string package, string since, Func<string, bool> keep)
+        {
+            try
+            {
+                // The app's user ID stays the same when the app restarts, unlike its process ID.
+                string uid = String.IsNullOrEmpty(package) ? null : ReadAppUid(session, adbPath, serial, package);
+                if (uid != null) session.FilteredPackage = package;
+                session.Ready = true;
+                if (session.Cancelled) return;
+                string arguments = "-s " + serial + " logcat -b main -v threadtime -v epoch -v usec" + (uid != null ? " --uid=" + uid : "") + (since != null ? " -T " + since : "");
+                using (Process process = CreateProcess(adbPath, arguments))
+                {
+                    process.OutputDataReceived += (sender, entry) =>
+                    {
+                        if (entry.Data != null && keep(entry.Data)) session.Output.Enqueue(entry.Data);
+                    };
+                    process.ErrorDataReceived += (sender, entry) => { if (entry.Data != null) session.Errors.Enqueue(entry.Data); };
+                    if (!session.StartProcess(process)) return;
+                    try
+                    {
+                        process.BeginOutputReadLine();
+                        process.BeginErrorReadLine();
+                        process.WaitForExit();
+                        if (!session.Cancelled) session.ExitCode = process.ExitCode;
+                    }
+                    finally { session.ReleaseProcess(process); }
+                }
+            }
+            catch (Exception error)
+            {
+                if (!session.Cancelled) session.Errors.Enqueue(error.Message);
+            }
+            finally
+            {
+                session.Ready = true;
+                session.Completed = true;
+            }
+        }
+
+        private static string ReadAppUid(Session session, string adbPath, string serial, string package)
+        {
+            // "package:cn.enplus.chargein uid:10439"; null when the app is not installed or the phone cannot say.
+            using (Process process = CreateProcess(adbPath, "-s " + serial + " shell pm list packages -U " + package))
+            {
+                if (!session.StartProcess(process)) return null;
+                try
+                {
+                    Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+                    Task<string> stderr = process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(CommandTimeoutMs) || !Task.WaitAll(new Task[] { stdout, stderr }, CommandTimeoutMs)) return null;
+                    Match match = Regex.Match(stdout.Result, @"(?m)^package:" + Regex.Escape(package) + @"\s+uid:(\d+)\s*$");
+                    return match.Success ? match.Groups[1].Value : null;
+                }
+                finally { session.ReleaseProcess(process); }
+            }
+        }
+
+        private static Process CreateProcess(string adbPath, string arguments)
+        {
+            return new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = adbPath,
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                }
+            };
+        }
+
+        private sealed class Session
+        {
+            private readonly object gate = new object();
+            private Process tracked;
+            public volatile bool Cancelled;
+            public volatile bool Completed;
+            public volatile bool Ready;
+            public volatile string FilteredPackage;
+            public int? ExitCode;
+            public readonly ConcurrentQueue<string> Output = new ConcurrentQueue<string>();
+            public readonly ConcurrentQueue<string> Errors = new ConcurrentQueue<string>();
+
+            public bool StartProcess(Process process)
+            {
+                lock (gate)
+                {
+                    if (Cancelled) return false;
+                    process.Start();
+                    tracked = process;
+                    return true;
+                }
+            }
+
+            public void ReleaseProcess(Process process)
+            {
+                lock (gate) { if (tracked == process) tracked = null; }
+            }
+
+            public void Cancel()
+            {
+                lock (gate)
+                {
+                    Cancelled = true;
+                    if (tracked == null) return;
+                    try { if (!tracked.HasExited) tracked.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+                }
+            }
+        }
+    }
+}

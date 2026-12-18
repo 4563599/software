@@ -12,6 +12,7 @@ namespace Codex.Ble
         public DateTimeOffset? SendTime, ReceiveTime, Time;
         public Frame Send, Receive;
         public string State, Error, Caller, Raw, Device, Event;
+        public Check PinAuth;
         public double? ElapsedMs, SdkElapsedMs;
         public int? Sequence, Command;
         internal string Scope, SendTransport, StartKey;
@@ -29,7 +30,22 @@ namespace Codex.Ble
         private static readonly Regex StudioPrefix = Pattern(@"^\s*(?<time>\d{4}-\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+)\s+(?<pid>\d+)-(?<tid>\d+)\s+\S+\s+\S+\s+[VDIWEAFS]\s+(?<body>.*)$");
         // The SDK's own log files (and the dev tools log viewer, which pads the tag): "[2026-11-20 13:24:30.544] [SEND] │...".
         private static readonly Regex FilePrefix = Pattern(@"^\s*\[(?<time>\d{4}-\d\d-\d\d\s+\d\d:\d\d:\d\d(?:\.\d+)?)\]\s+\[(?<label>[A-Za-z_]+)\]\s*(?<body>.*)$");
-        private static readonly Regex Label = Pattern(@"^\[(?:SEND|RECV|WARN|ERROR|CONNECT|DISCONNECT|DEBUG|INFO)\]\s*(?:\[(?<device>[^\]]+)\]\s*)?");
+        private static readonly Regex Label = Pattern(@"^\[(?<label>SEND|RECV|WARN|ERROR|CONNECT|DISCONNECT|DEBUG|INFO)\]\s*(?:\[(?<device>[^\]]+)\]\s*)?");
+        // evchargo (Caro SDK): "[SEND] [<device name>] 0x<bytes>" then "decryptData=<hex>".
+        private static readonly Regex CaroBytes = Pattern(@"^0x(?<hex>[\da-f][\da-f ]*)$");
+        private static readonly Regex CaroPlain = Pattern(@"decryptData\s*[=:]\s*(?<hex>[\da-f]+)");
+        private static readonly Regex CaroName = Pattern(@"\b(?:mame|name):\s*(?<name>[^\s,]+)");
+        private static readonly Regex CaroError = Pattern(@"onError\s*:\s*(?<name>[A-Za-z_]+)\s+(?<code>-?\d+)");
+        private static readonly Regex PinAuthLine = Pattern(@"^(?:\[lib-log\]\s*)?PIN 鉴权结果\s+(?<fields>result=(?<result>true|false)\s+error=(?<reason>[A-Za-z0-9_]+)\s+time=(?<seconds>-?\d+)(?:\s+bleError=(?<bleError>[A-Za-z0-9_]+))?)(?=\s|[│┃]|$)");
+        private const int CaroReplyMs = 30000;
+        private readonly BleProject project;
+        private readonly Dictionary<string, string> caroDevices = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        public BleLogParser() : this(BleProject.Octopus) { }
+
+        public BleLogParser(BleProject project) { this.project = project ?? BleProject.Octopus; }
+
+        public BleProject Project { get { return project; } }
         private static readonly Regex Marker = Pattern(@"(?:^|\b(?:event|operation)=)(?<event>command_start|send_frame|receive_frame|command_success|command_failed|command_failure|command_retry|command_timeout|response_timeout|connect_failed|connect_timeout|connect_gatt_failed|connect_setup_failed|gatt_disconnected_unexpectedly|frame_parse_error|frame_parse_failed|parse_error|parse_failed|(?:[a-z0-9_]+_)?report_parse_failed|fault_codes_parse_failed)(?=[.\s]|$)");
         private static readonly Regex DeviceValue = Pattern(@"\b(?:device|identifier|mac)=(?:""(?<value>[^""]+)""|'(?<value>[^']+)'|(?<value>[^\s]+))");
         private static readonly Regex BytesValue = Pattern(@"(?:^|\s)(?:payload=|data=)?(?<hex>0x[\da-f]+(?:[ \t]+[\da-f]{2,}(?=[ \t]|$))*)", RegexOptions.IgnoreCase);
@@ -72,7 +88,7 @@ namespace Codex.Ble
             body = body.TrimStart('│', '┃', ' ');
             string device;
             string message = ClearLabel(body, out device);
-            string kind = EventKind(message, body);
+            string kind = project.CaroLog ? CaroKind(body, message, pid, ref device) : EventKind(message, body);
             bool standalone = false;
             if (kind == null)
             {
@@ -113,14 +129,46 @@ namespace Codex.Ble
                 }
             }
 
-            if (block != null && !block.Box && (standalone || IsComplete(block))) End(stream, block, changed);
+            if (block != null && !block.Box && (standalone || IsComplete(block, project.CaroLog))) End(stream, block, changed);
             return changed;
+        }
+
+        private string CaroKind(string body, string message, string pid, ref string device)
+        {
+            // The Caro SDK writes plain lines: transfers as raw bytes, connection steps and errors as sentences.
+            if (PinAuthLine.IsMatch(message))
+            {
+                string currentDevice;
+                device = caroDevices.TryGetValue(pid, out currentDevice) ? currentDevice : "";
+                return "pin_auth_result";
+            }
+            string label = Label.Match(body).Groups["label"].Value.ToUpperInvariant();
+            if ((label == "SEND" || label == "RECV") && CaroBytes.IsMatch(message.Trim()))
+            {
+                if (device.Length > 0) caroDevices[pid] = device;
+                return label == "SEND" ? "send_frame" : "receive_frame";
+            }
+            if (label != "CONNECT" && label != "ERROR" && label != "DISCONNECT") return null;
+            string name = CaroName.Match(message).Groups["name"].Value;
+            if (Contains(message, "device connected") || Contains(message, "device disconnected"))
+            {
+                // A new connection: replies after it never belong to requests before it.
+                if (name.Length > 0) device = name;
+                return "session_boundary";
+            }
+            if (device.Length == 0 && name.Length > 0) device = name;
+            if (device.Length == 0) caroDevices.TryGetValue(pid, out device);
+            device = device ?? "";
+            if (Contains(message, "connect failed")) return "connection_failed";
+            if (Contains(message, "send cmd data failed") || CaroError.IsMatch(message)) return "command_failed";
+            return null;
         }
 
         public IEnumerable<Record> Flush()
         {
             var changed = new List<Record>();
-            foreach (var entry in blocks.ToArray()) End(entry.Key, entry.Value, changed);
+            foreach (var entry in blocks.ToArray())
+                if (blocks.ContainsKey(entry.Key)) End(entry.Key, entry.Value, changed);
             return changed;
         }
 
@@ -130,6 +178,7 @@ namespace Codex.Ble
             recent.Clear();
             starts.Clear();
             sessions.Clear();
+            caroDevices.Clear();
             lastStream = "";
             nextId = nextStart = 0;
         }
@@ -147,8 +196,11 @@ namespace Codex.Ble
                 // A log file writes each block whole, so one stream is enough. The tag sits outside the box here;
                 // it is moved inside ("│[SEND] ...") to read the same as logcat.
                 body = file.Groups["body"].Value;
-                if (body.StartsWith("│", StringComparison.Ordinal))
-                    body = "│[" + file.Groups["label"].Value.ToUpperInvariant() + "] " + body.Substring(1);
+                string label = "[" + file.Groups["label"].Value.ToUpperInvariant() + "] ";
+                if (body.Length > 0 && (body[0] == '│' || body[0] == '┃'))
+                    body = body[0] + label + body.Substring(1);
+                else if (body.Length > 0 && "┌├└".IndexOf(body[0]) < 0)
+                    body = label + body;
                 stream = pid = "file";
                 lastStream = stream;
                 DateTimeOffset written;
@@ -224,12 +276,14 @@ namespace Codex.Ble
 
         private static bool IsDetail(string text)
         {
-            return Regex.IsMatch(text, @"^(?:Cmd=|version=|commandSequence=|responseCmd=|length=|payload=|data=|caller=|Error code:|Description:|Explanation:|Location:|0x[\da-f]+$)", RegexOptions.IgnoreCase);
+            return Regex.IsMatch(text, @"^(?:Cmd=|version=|commandSequence=|responseCmd=|length=|payload=|data=|caller=|decryptData\s*[=:]|Error code:|Description:|Explanation:|Location:|0x[\da-f]+$)", RegexOptions.IgnoreCase);
         }
 
-        private static bool IsComplete(Block block)
+        private static bool IsComplete(Block block, bool caro)
         {
             string text = block.Text;
+            if (caro && (block.Kind == "send_frame" || block.Kind == "receive_frame")) return CaroPlain.IsMatch(text);
+            if (caro && block.Kind == "command_failed") return true;
             switch (block.Kind)
             {
                 case "command_start": return Contains(text, "caller=");
@@ -263,7 +317,9 @@ namespace Codex.Ble
             sessions.TryGetValue(baseScope, out session);
             if (block.Kind == "session_boundary")
             {
+                if (project.CaroLog) CompletePendingPinSends(block, device, changed);
                 if (device.Length != 0) sessions[baseScope] = session + 1;
+                if (project.CaroLog && Contains(block.Header, "device connected")) caroDevices[block.Pid] = device;
                 return;
             }
 
@@ -281,6 +337,21 @@ namespace Codex.Ble
                 return;
             }
 
+            if (project.CaroLog && (block.Kind == "send_frame" || block.Kind == "receive_frame"))
+            {
+                CaroTransfer(block, scope, device, changed);
+                return;
+            }
+            if (project.CaroLog && block.Kind == "command_failed")
+            {
+                CaroFailure(block, scope, device, changed);
+                return;
+            }
+            if (block.Kind == "pin_auth_result")
+            {
+                CaroPinAuth(block, scope, device, changed);
+                return;
+            }
             if (block.Kind == "send_frame" || block.Kind == "receive_frame")
             {
                 Transfer(block, scope, device, seq, cmd, caller, changed);
@@ -399,13 +470,210 @@ namespace Codex.Ble
                 target.State = "ParseError";
                 target.Error = "SDK 无法解析或解密该设备事件";
             }
-            // A V6 application reply can independently carry a device-reported failure bit.
+            // A V6 application reply can independently carry a device-reported failure bit; a failed setting also
+            // names its reason (protocol V1.14).
             if (quality == null && frame.ChecksumOk == true && frame.Command == 0x0A && frame.Bytes != null && frame.Bytes.Length >= 13 && (frame.Bytes[7] & 0x08) != 0)
+            {
+                target.State = "Failure";
+                target.Error = frame.Rejection.Length > 0 ? frame.Rejection : "充电桩应答标记执行失败";
+            }
+            Apply(target, block, changed);
+        }
+
+        private static byte[] HexBytes(string hex)
+        {
+            hex = Regex.Replace(hex ?? "", @"[^\da-fA-F]", "");
+            var bytes = new byte[hex.Length / 2];
+            for (int i = 0; i < bytes.Length; i++) bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            return bytes;
+        }
+
+        private static string HexText(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", ""); }
+
+        private static bool Within(DateTimeOffset? earlier, DateTimeOffset? later, int ms)
+        {
+            if (!earlier.HasValue || !later.HasValue) return true;
+            double gap = (later.Value - earlier.Value).TotalMilliseconds;
+            return gap >= -50 && gap <= ms;
+        }
+
+        // Replies to the app's requests; 07 and 09 come from the charger unasked (the app answers them with A7 / A9).
+        private static bool IsReplyCommand(Frame frame)
+        {
+            if (!frame.Command.HasValue) return false;
+            if (frame.Version == 3) return true;
+            int c = frame.Command.Value;
+            return c < 0xA0 && c != 0x07 && c != 0x09;
+        }
+
+        private static bool IsCaroReply(Frame request, Frame reply)
+        {
+            if (!request.Command.HasValue || !reply.Command.HasValue || request.Sequence != reply.Sequence || request.Version != reply.Version) return false;
+            int expected = request.Version == 6 && request.Command.Value >= 0xA0 ? request.Command.Value - 0xA0 : request.Command.Value;
+            return expected == reply.Command.Value;
+        }
+
+        private void CaroTransfer(Block block, string scope, string device, List<Record> changed)
+        {
+            // evchargo: the first line has the bytes on the air, decryptData the plain bytes. A plain link logs the FB
+            // frame twice; an encrypted request logs only its AC DC layer (the SDK fails to decrypt its own request);
+            // an encrypted reply logs the AES plaintext: Result, Reason, Length, Rsv[10], then the FB frame.
+            byte[] raw = HexBytes(CaroBytes.Match((block.Header ?? "").Trim()).Groups["hex"].Value);
+            byte[] plain = HexBytes(CaroPlain.Match(block.Text).Groups["hex"].Value);
+            bool send = block.Kind == "send_frame";
+            Frame frame = null;
+            if (plain.Length > 1 && plain[0] == 0xFB) frame = Protocol.Decode(HexText(plain));
+            else if (raw.Length > 1 && raw[0] == 0xFB) frame = Protocol.Decode(HexText(raw));
+            if (frame == null && !send) frame = Protocol.DecodePlaintext(plain);
+            if (frame == null && raw.Length > 1 && raw[0] == 0xAC && raw[1] == 0xDC) frame = Protocol.DecodeEnvelope(raw);
+            if (frame == null) frame = new Frame { Bytes = plain.Length > 0 ? plain : raw, Function = "无法识别的收发数据", Error = "既不是 FB 业务帧，也不是 AC DC 加密外层。" };
+            project.Annotate(frame);
+            bool secure = frame.IsEnvelope || frame.Layer.Length > 0;
+            bool outerFailed = frame.Layer.Length > 0 && plain.Length > 0 && plain[0] != 1;
+            bool malformed = frame.ChecksumOk == false || !String.IsNullOrEmpty(frame.Error);
+            if (send)
+            {
+                bool answer = frame.IsEnvelope ? frame.EnvelopeFlags == 4 : frame.Command == 0xA7 || frame.Command == 0xA9;
+                if (answer)
+                {
+                    // The app answers a charger report (07 / 09) at once with A7 / A9.
+                    Record report = recent.LastOrDefault(r => r.Scope.Equals(scope, StringComparison.OrdinalIgnoreCase) && r.Send == null && r.Receive != null &&
+                        (r.Receive.Command == 0x07 || r.Receive.Command == 0x09) && Within(r.ReceiveTime, block.Time, 3000) &&
+                        (frame.IsEnvelope || (frame.Command == r.Receive.Command + 0xA0 && frame.Sequence == r.Receive.Sequence)));
+                    if (report != null)
+                    {
+                        report.Send = frame;
+                        report.SendTime = block.Time;
+                        report.SendTransport = secure ? "secure" : "plain";
+                        report.ExpectsReply = false;
+                        Apply(report, block, changed);
+                        return;
+                    }
+                }
+                Record row = NewRecord(scope, device, block.Time, changed);
+                bool handshake = frame.IsEnvelope && frame.EnvelopeFlags != 4;
+                row.Send = frame;
+                row.SendTime = block.Time;
+                row.SendTransport = secure ? "secure" : "plain";
+                row.Sequence = frame.Sequence;
+                row.Command = frame.Command;
+                row.ExpectsReply = !handshake && frame.Command != 0xA7 && frame.Command != 0xA9;
+                row.State = malformed ? "ParseError" : handshake ? "Handshake" : row.ExpectsReply ? "Waiting" : "Sent";
+                row.Error = malformed ? frame.Error : null;
+                Apply(row, block, changed);
+                return;
+            }
+
+            if (frame.IsEnvelope)
+            {
+                // One part of a multi-packet reply: the SDK logs the decrypted reply with its last part.
+                Record part = NewRecord(scope, device, block.Time, changed);
+                part.Receive = frame;
+                part.ReceiveTime = block.Time;
+                part.State = malformed ? "ParseError" : "SecureEnvelope";
+                part.Error = malformed ? frame.Error : null;
+                Apply(part, block, changed);
+                return;
+            }
+            Record target = null;
+            if (IsReplyCommand(frame))
+            {
+                var pending = recent.Where(r => r.Scope.Equals(scope, StringComparison.OrdinalIgnoreCase) && r.Send != null && r.Receive == null &&
+                    r.ExpectsReply && r.State == "Waiting" && Within(r.SendTime, block.Time, CaroReplyMs)).ToList();
+                // A plain request is matched by sequence and command; an encrypted one (its command unknown) is the
+                // latest one still waiting, as the SDK sends one command at a time and waits for its reply.
+                target = pending.LastOrDefault(r => !r.Send.IsEnvelope && IsCaroReply(r.Send, frame)) ?? (secure ? pending.LastOrDefault(r => r.Send.IsEnvelope) : null);
+            }
+            target = target ?? NewRecord(scope, device, block.Time, changed);
+            target.Receive = frame;
+            target.ReceiveTime = block.Time;
+            target.Sequence = target.Sequence ?? frame.Sequence;
+            if (!target.Command.HasValue && frame.Command.HasValue)
+                target.Command = target.Send != null && frame.Version == 6 ? frame.Command + 0xA0 : frame.Command;
+            if (target.SendTime.HasValue && target.ReceiveTime.HasValue && target.ReceiveTime >= target.SendTime)
+                target.ElapsedMs = (target.ReceiveTime.Value - target.SendTime.Value).TotalMilliseconds;
+            target.State = outerFailed ? "Failure" : malformed ? "ParseError" : target.Send != null ? "Success" : IsReplyCommand(frame) ? "Unpaired" : "DeviceEvent";
+            target.Error = outerFailed || malformed ? frame.Error : null;
+            if (!malformed && frame.Rejection.Length > 0)
+            {
+                target.State = "Failure";
+                target.Error = frame.Rejection;
+            }
+            if (!malformed && frame.Rejection.Length == 0 && frame.Command == 0x0A && frame.Bytes.Length >= 13 && (frame.Bytes[7] & 0x08) != 0)
             {
                 target.State = "Failure";
                 target.Error = "充电桩应答标记执行失败";
             }
             Apply(target, block, changed);
+        }
+
+        private void CaroPinAuth(Block block, string scope, string device, List<Record> changed)
+        {
+            Match match = PinAuthLine.Match(block.Header);
+            int seconds;
+            if (!Int32.TryParse(match.Groups["seconds"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds)) return;
+
+            CompletePendingPinSends(block, device, changed);
+
+            bool success = match.Groups["result"].Value.Equals("true", StringComparison.OrdinalIgnoreCase);
+            string reason = match.Groups["reason"].Value.ToUpperInvariant();
+            string bleError = match.Groups["bleError"].Value;
+            string meaning;
+            if (success) meaning = "PIN 鉴权通过";
+            else if (reason == "LOCK_5" || reason == "LOCK_20")
+            {
+                meaning = reason == "LOCK_5" ? "PIN 已锁定 5 分钟" : "PIN 已锁定 24 小时";
+                meaning += seconds > 0 ? " · 剩余 " + FormatPinTime(seconds) : " · 剩余时间不可用";
+            }
+            else if (bleError.Length > 0) meaning = "蓝牙错误 " + bleError;
+            else meaning = reason == "NULL" ? "PIN 鉴权未通过" : "PIN 鉴权未通过（" + reason + "）";
+
+            Record row = recent.Where(r => r.Scope.Equals(scope, StringComparison.OrdinalIgnoreCase) &&
+                r.Send != null && r.Send.EnvelopeFlags == 5 && Within(r.SendTime, block.Time, CaroReplyMs)).OrderBy(r => r.SendTime).LastOrDefault();
+            if (row == null || row.PinAuth != null) row = NewRecord(scope, device, block.Time, changed);
+            row.PinAuth = new Check { Name = "PIN 鉴权", Position = "—", Raw = match.Groups["fields"].Value,
+                Meaning = meaning, Outcome = success ? "成功" : "失败", Failed = !success,
+                Source = "evchargo App 日志 logPinAuthResult（PinAuthLog.kt）：SDK 回调 AuthPINResult 的 result / error（LOCK_5、LOCK_20）/ time（剩余秒数）" };
+            row.State = success ? "Success" : "Failure";
+            row.Error = success ? null : meaning;
+            Apply(row, block, changed);
+        }
+
+        private void CompletePendingPinSends(Block next, string device, List<Record> changed)
+        {
+            // Without log boxes, a send on another thread can still be waiting for a decryptData line.
+            foreach (var request in blocks.Where(entry => IsPendingPinSend(entry.Value, next, device)).ToArray())
+                End(request.Key, request.Value, changed);
+        }
+
+        private static bool IsPendingPinSend(Block request, Block next, string device)
+        {
+            if (request.Box || request.Kind != "send_frame" || request.Pid != next.Pid ||
+                !String.Equals(request.Device, device, StringComparison.OrdinalIgnoreCase) || !Within(request.Time, next.Time, CaroReplyMs)) return false;
+            byte[] bytes = HexBytes(CaroBytes.Match(request.Header.Trim()).Groups["hex"].Value);
+            return bytes.Length >= 19 && bytes[0] == 0xAC && bytes[1] == 0xDC && bytes[6] == 5;
+        }
+
+        private static string FormatPinTime(int seconds)
+        {
+            var time = TimeSpan.FromSeconds(seconds);
+            if (seconds >= 3600) return (seconds / 3600) + " 小时 " + time.Minutes + " 分 " + time.Seconds + " 秒";
+            if (seconds >= 60) return time.Minutes + " 分 " + time.Seconds + " 秒";
+            return time.Seconds + " 秒";
+        }
+
+        private void CaroFailure(Block block, string scope, string device, List<Record> changed)
+        {
+            // A failed write, or the SDK's onError callback: it ends the command still waiting on that connection.
+            string text = block.Text;
+            Match error = CaroError.Match(text);
+            bool write = Contains(text, "send cmd data failed");
+            Record row = recent.LastOrDefault(r => r.Scope.Equals(scope, StringComparison.OrdinalIgnoreCase) && r.Send != null && r.Receive == null &&
+                r.State == "Waiting" && Within(r.SendTime, block.Time, CaroReplyMs)) ?? NewRecord(scope, device, block.Time, changed);
+            row.State = "Failure";
+            row.Error = write ? "蓝牙写入失败（send cmd data failed）"
+                : error.Success ? "SDK 回调 onError：" + error.Groups["name"].Value + "（" + error.Groups["code"].Value + "）" : block.Header;
+            Apply(row, block, changed);
         }
 
         private IEnumerable<Record> MatchingStarts(string scope, int? seq, int? cmd, Start start)

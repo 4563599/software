@@ -320,6 +320,10 @@ try {
             [string]$FileName = $state.AdbPath
         )
 
+        if ($script:DevToolsRustAndroidPath) {
+            $request = @{op='run'; path=$FileName; arguments=$Arguments; timeout=$TimeoutSeconds}
+            return Invoke-AndroidCore -Request $request -UiState $state
+        }
         # adb runs as a child process while the window keeps responding; it is stopped after the time limit.
         $info = New-Object System.Diagnostics.ProcessStartInfo
         $info.FileName = $FileName
@@ -1403,6 +1407,8 @@ try {
         # Processes of an Android Studio that runs as administrator refuse to be ended from here (Refused).
         $refused = @()
         foreach ($target in $targets) {
+            # The snapshot may be stale by the time Gradle classification finishes.
+            if (-not (Test-GradleTarget -Target $target)) { continue }
             try { Stop-Process -Id $target.ProcessId -Force -ErrorAction Stop }
             catch { if ($null -ne (Get-Process -Id $target.ProcessId -ErrorAction SilentlyContinue)) { $refused += $target } }
         }

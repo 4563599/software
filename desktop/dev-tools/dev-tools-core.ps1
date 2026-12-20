@@ -4,6 +4,72 @@ Set-StrictMode -Version Latest
 # Dot-source this file; it defines functions only and starts nothing.
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'csharp-loader.ps1')
 
+$script:DevToolsRustAndroidPath = $null
+if ($env:DESKTOP_RUST_BIN) {
+    $candidate = Join-Path $env:DESKTOP_RUST_BIN 'desktop-android.exe'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $script:DevToolsRustAndroidPath = $candidate }
+}
+
+# One UTF-8 JSON line per request. Screenshots follow it as raw BGRA. An adb
+# command returns unmodified stdout bytes and a separate JSON status on stderr.
+function Invoke-AndroidCore {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Request,
+        [byte[]]$Pixels,
+        $UiState
+    )
+
+    $isCommand = $Request.op -eq 'run'
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $script:DevToolsRustAndroidPath
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardErrorEncoding = $utf8
+    $header = $utf8.GetBytes((ConvertTo-Json -InputObject $Request -Compress -Depth 8) + [char]10)
+    $process = [Diagnostics.Process]::Start($info)
+    $buffer = New-Object IO.MemoryStream
+    try {
+        $readOutput = $process.StandardOutput.BaseStream.CopyToAsync($buffer)
+        $readError = $process.StandardError.ReadToEndAsync()
+        $pipe = $process.StandardInput.BaseStream
+        $pipe.Write($header, 0, $header.Length)
+        if ($null -ne $Pixels) { $pipe.Write($Pixels, 0, $Pixels.Length) }
+        $pipe.Flush()
+        if (-not $isCommand) { $process.StandardInput.Close() }
+        while (-not $process.WaitForExit(20)) {
+            if ($isCommand) {
+                [System.Windows.Forms.Application]::DoEvents()
+                if ($UiState.Closing) { $process.StandardInput.Close() }
+            }
+        }
+        $readOutput.GetAwaiter().GetResult() | Out-Null
+        $diagnostic = $readError.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw ('Android worker failed: ' + $diagnostic.Trim()) }
+        $bytes = $buffer.ToArray()
+        if ($isCommand) {
+            $status = ConvertFrom-Json -InputObject $diagnostic
+            return [pscustomobject]@{
+                ExitCode = $status.ExitCode
+                TimedOut = $status.TimedOut
+                TimeoutSeconds = $status.TimeoutSeconds
+                Bytes = $bytes
+                Output = $utf8.GetString($bytes)
+                Error = $status.Error
+            }
+        }
+        return (ConvertFrom-Json -InputObject $utf8.GetString($bytes)).value
+    }
+    finally {
+        $process.StandardInput.Close()
+        $process.Dispose()
+        $buffer.Dispose()
+    }
+}
+
 function Get-DevToolsDefaultSettings {
     $exportPath = 'E:\BLELogs'
     if (-not (Test-Path -LiteralPath 'E:\' -PathType Container)) {
@@ -46,6 +112,7 @@ function Find-AaptPath {
         [string]$AdbPath = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='find-aapt'; adb=$AdbPath} }
     # aapt reads an APK's package name and version. It ships with the SDK build-tools; the newest one wins.
     $roots = @()
     if ($AdbPath) { $roots += Split-Path -Parent (Split-Path -Parent $AdbPath) }
@@ -70,6 +137,7 @@ function ConvertFrom-ApkBadging {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='badging'; text=$Text} }
     # From "aapt dump badging app.apk".
     $info = [pscustomobject]@{ Package = ''; VersionCode = ''; VersionName = ''; Label = ''; MinSdk = ''; Debuggable = $false; TestOnly = $false }
     foreach ($line in ($Text -split "`r?`n")) {
@@ -92,6 +160,7 @@ function Test-ApkTestOnly {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='test-only'; text=$Text} }
     # From "aapt dump xmltree app.apk AndroidManifest.xml": Android Studio's run builds set android:testOnly to
     # true, which "dump badging" does not show; such an APK installs only with -t.
     return ($Text -match 'android:testOnly\(0x[0-9a-fA-F]+\)=\(type 0x12\)0xffffffff')
@@ -109,6 +178,9 @@ function Get-InstallWarnings {
         [string]$Flags = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) {
+        return Invoke-AndroidCore @{op='install-warnings'; flags=$Flags; apk=$Apk; installed=$Installed}
+    }
     # Options this APK needs on this phone but that are not ticked: "t", "r" or "d".
     # Clearing the data uninstalls the old version first, so -r and -d are not needed then.
     $needed = @()
@@ -130,6 +202,7 @@ function ConvertFrom-InstalledPackage {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='installed'; text=$Text} }
     # From "dumpsys package <name> | grep -E 'versionCode=|versionName='"; empty when the app is not installed.
     $code = ''
     $name = ''
@@ -150,6 +223,7 @@ function Get-InstallArguments {
         [string]$ApkPath
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='install-arguments'; flags=$Flags; apk=$ApkPath} }
     # "adb install" with the chosen options, always in the order -r -t -d. With "c" the old version is uninstalled first,
     # so keeping its data (-r) does not apply.
     $arguments = @('install')
@@ -167,6 +241,7 @@ function ConvertFrom-UninstallOutput {
         [int]$ExitCode = 0
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='outcome'; text=$Text; exit=$ExitCode; uninstall=$true} }
     # "adb uninstall <package>" prints "Success", or "Failure [DELETE_FAILED_INTERNAL_ERROR]", or
     # "Failure [not installed for 0]" when the phone does not have the app (nothing to remove, which is fine).
     $lines = @(($Text -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('*') })
@@ -192,6 +267,7 @@ function ConvertFrom-InstallOutput {
         [int]$ExitCode = 0
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='outcome'; text=$Text; exit=$ExitCode; uninstall=$false} }
     # adb prints "Success", or a line such as
     # "adb: failed to install app.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: ...]".
     # Code is the Android error name (or DEVICE / NO_FILE / UNKNOWN); Message is the English line to show as is.
@@ -352,6 +428,7 @@ function Set-DevProjectValue {
 }
 
 function Find-AdbPath {
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='find-adb'} }
     $command = Get-Command -Name 'adb.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $command) {
         return $command.Source
@@ -398,6 +475,7 @@ function ConvertFrom-AdbDeviceList {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='devices'; text=$Text} }
     $devices = @()
     foreach ($line in ($Text -split "`r?`n")) {
         $trimmed = $line.Trim()
@@ -457,6 +535,7 @@ function ConvertFrom-ActivityDump {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='activity'; text=$Text} }
     $lines = @($Text -split "`r?`n" | Where-Object { $_ -match '(?i)topResumedActivity|mResumedActivity|ResumedActivity' } | ForEach-Object { $_.Trim() })
     # The activity the user sees is the top resumed one; older Android versions only report mResumedActivity.
     foreach ($key in 'topResumedActivity', 'mResumedActivity', 'ResumedActivity') {
@@ -479,6 +558,7 @@ function ConvertFrom-WindowFocusDump {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='focus'; text=$Text} }
     $lines = @($Text -split "`r?`n" | Where-Object { $_ -match '(?i)mCurrentFocus|mFocusedApp' } | ForEach-Object { $_.Trim() })
     foreach ($line in $lines) {
         $component = Get-AndroidComponentFromRecord -Line $line
@@ -496,6 +576,7 @@ function ConvertFrom-TaskDump {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='tasks'; text=$Text} }
     # Task stacks from "dumpsys activity activities": each "Task{... #id ...}" (TaskRecord before Android 10)
     # is followed by its "Hist #n: ActivityRecord{...}" lines, top of the stack first. Tasks are listed most
     # recent first. Samsung prints the hierarchy a second time; a task seen before is not added again, and
@@ -559,6 +640,7 @@ function Find-SecureWindows {
         [string]$Text = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='secure-windows'; text=$Text} }
     # Windows on screen that forbid screen capture (flag SECURE), from
     # "dumpsys window windows | grep -E '^  Window #|fl=|isOnScreen='". While one is shown, Xiaomi phones
     # refuse every screenshot; "InputMethod" is the keyboard, e.g. MIUI's security keyboard on a password box.
@@ -645,6 +727,41 @@ function Select-GradleProcesses {
         [AllowEmptyCollection()]
         [object[]]$DaemonLogs = @()
     )
+
+    if ($script:DevToolsRustAndroidPath) {
+        # Keep the original timestamps for the Windows PID reuse check. Only Java
+        # command lines are needed by the classifier, not those of unrelated apps.
+        $createdById = @{}
+        $rows = @(foreach ($item in $Processes) {
+            if ($null -eq $item) { continue }
+            $created = Get-ProcessField $item 'CreationDate'
+            $createdById[[int]$item.ProcessId] = $created
+            $parent = Get-ProcessField $item 'ParentProcessId'
+            $command = ''
+            if ($item.Name -in @('java.exe','javaw.exe')) { $command = [string](Get-ProcessField $item 'CommandLine') }
+            @{
+                pid = [int]$item.ProcessId
+                parent = $parent
+                name = [string]$item.Name
+                command = $command
+                created = if ($null -ne $created) { ([datetime]$created).Ticks } else { $null }
+            }
+        })
+        $logs = @(foreach ($log in $DaemonLogs) {
+            $created = Get-ProcessField $log 'Created'
+            @{
+                pid = [int]$log.ProcessId
+                version = [string]$log.Version
+                home = [string](Get-ProcessField $log 'GradleHome')
+                created = if ($null -ne $created) { ([datetime]$created).Ticks } else { $null }
+            }
+        })
+        $targets = @(Invoke-AndroidCore @{op='gradle'; processes=$rows; logs=$logs; excluded=$ExcludeIds})
+        foreach ($target in $targets) {
+            Add-Member -InputObject $target -MemberType NoteProperty -Name Created -Value $createdById[[int]$target.ProcessId]
+        }
+        return $targets
+    }
 
     # Only build processes: Gradle daemons, wrappers and workers, and the Kotlin compile daemon they start.
     # Android Studio itself and unrelated Java programs are left running.
@@ -763,6 +880,7 @@ function Find-GradleLauncher {
         [AllowEmptyString()][string]$Version = ''
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='launcher'; home=$GradleHome; version=$Version} }
     # gradle.bat of exactly this version, as the Gradle wrapper unpacked it; empty when it is not there.
     if (-not $GradleHome -or $Version -notmatch '^\d+(?:\.\d+)+$') { return '' }
     $pattern = Join-Path $GradleHome ('wrapper\dists\gradle-' + $Version + '-*\*\gradle-' + $Version + '\bin\gradle.bat')
@@ -832,6 +950,11 @@ function ConvertFrom-RemoteFileStat {
         [string]$Root
     )
 
+    if ($script:DevToolsRustAndroidPath) {
+        $files = @(Invoke-AndroidCore @{op='file-listing'; text=$Text; directory=$Root; recursive=$true})
+        foreach ($file in $files) { $file.Modified = [DateTimeOffset]::FromUnixTimeSeconds([int64]$file.Modified).LocalDateTime }
+        return @($files | Sort-Object -Property Modified,Name -Descending)
+    }
     # Lines from: find <root> -type f -exec stat -c '%s %Y %n' {} +
     # The root may be relative, as in an app's own folder read through run-as ("cache/charger_logs").
     $prefix = $Root.TrimEnd('/') + '/'
@@ -920,6 +1043,11 @@ function ConvertFrom-RemoteDirListing {
         [string]$Directory
     )
 
+    if ($script:DevToolsRustAndroidPath) {
+        $entries = @(Invoke-AndroidCore @{op='file-listing'; text=$Text; directory=$Directory; recursive=$false})
+        foreach ($entry in $entries) { $entry.Modified = [DateTimeOffset]::FromUnixTimeSeconds([int64]$entry.Modified).LocalDateTime }
+        return @($entries | Sort-Object -Property @{ Expression='IsDirectory'; Descending=$true }, @{ Expression='Modified'; Descending=$true }, Name)
+    }
     # Lines from: cd <dir> && find . -mindepth 1 -maxdepth 1 -exec stat -L -c '%F|%s|%Y|%n' {} +
     # Folders come first, then files; both newest first, as logs are usually read from the latest.
     $entries = @()
@@ -980,6 +1108,11 @@ function Get-ImageRowHashes {
         $Bitmap.UnlockBits($data)
     }
 
+    if ($script:DevToolsRustAndroidPath) {
+        $query = @{op='hashes'; width=$width; height=$height; stride=$stride}
+        return ,([long[]]@(Invoke-AndroidCore -Request $query -Pixels $bytes))
+    }
+
     $left = 0
     $count = [Math]::Max(4, ([int]($width * 0.93)) * 4)
     $md5 = [System.Security.Cryptography.MD5]::Create()
@@ -1001,6 +1134,7 @@ function Get-StaticBottomRows {
         [object[]]$RowHashes
     )
 
+    if ($script:DevToolsRustAndroidPath) { return Invoke-AndroidCore @{op='bottom'; frames=$RowHashes} }
     # Rows at the bottom that never change between screens: the navigation bar, a bottom tab bar.
     $height = $RowHashes[0].Length
     $static = [int]($height / 3)
@@ -1031,6 +1165,9 @@ function Find-ScrollOffset {
         [int]$MinimumVotes = 8
     )
 
+    if ($script:DevToolsRustAndroidPath) {
+        return Invoke-AndroidCore @{op='offset'; previous=$Previous; next=$Next; bottom=$ContentBottom; minimum=$MinimumVotes}
+    }
     # A row that occurs exactly once on the previous screen and again on the next screen tells how far the
     # page moved. Blank rows occur many times and are ignored. The distance most rows agree on wins.
     $positions = @{}
@@ -1076,6 +1213,9 @@ function Get-JoinRow {
         [int]$Run = 6
     )
 
+    if ($script:DevToolsRustAndroidPath) {
+        return Invoke-AndroidCore @{op='join'; previous=$Previous; next=$Next; bottom=$ContentBottom; offset=$Offset; run=$Run}
+    }
     # The row of the previous screen where the next screen takes over: just below the lowest stretch where
     # both screens show the same page rows. Rows under it can carry effects drawn at the edge of a list
     # (Samsung rounds the list's corners there), which are not part of the page.
@@ -1112,9 +1252,16 @@ function Join-ScrollFrames {
     # and the last screen down to its bottom edge (which includes the fixed bottom bar once).
     $width = $Frames[0].Width
     $height = $Frames[0].Height
-    $total = $height
-    for ($i = 1; $i -lt $Frames.Count; $i++) {
-        $total += $Offsets[$i]
+    $layout = $null
+    if ($script:DevToolsRustAndroidPath) {
+        $layout = Invoke-AndroidCore @{op='layout'; height=$height; offsets=$Offsets; joins=$JoinRows}
+        $total = [int]$layout.Height
+    }
+    else {
+        $total = $height
+        for ($i = 1; $i -lt $Frames.Count; $i++) {
+            $total += $Offsets[$i]
+        }
     }
     $result = New-Object System.Drawing.Bitmap($width, $total, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $graphics = [System.Drawing.Graphics]::FromImage($result)
@@ -1123,9 +1270,16 @@ function Join-ScrollFrames {
         $pixel = [System.Drawing.GraphicsUnit]::Pixel
         $top = 0
         for ($i = 0; $i -lt $Frames.Count; $i++) {
-            $from = if ($i -eq 0) { 0 } else { $JoinRows[$i] - $Offsets[$i] }
-            $to = if ($i -eq $Frames.Count - 1) { $height } else { $JoinRows[$i + 1] }
-            $rows = $to - $from
+            if ($layout) {
+                $from = [int]$layout.Rows[$i].From
+                $rows = [int]$layout.Rows[$i].Count
+                $top = [int]$layout.Rows[$i].Top
+            }
+            else {
+                $from = if ($i -eq 0) { 0 } else { $JoinRows[$i] - $Offsets[$i] }
+                $to = if ($i -eq $Frames.Count - 1) { $height } else { $JoinRows[$i + 1] }
+                $rows = $to - $from
+            }
             if ($rows -gt 0) {
                 $graphics.DrawImage($Frames[$i], [System.Drawing.Rectangle]::new(0, $top, $width, $rows), [System.Drawing.Rectangle]::new(0, $from, $width, $rows), $pixel)
                 $top += $rows

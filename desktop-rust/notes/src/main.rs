@@ -1,0 +1,341 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod relay;
+mod store;
+mod windows;
+mod worker;
+
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::{to_bytes, Body};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, Method};
+use axum::response::Response;
+use axum::Router;
+use serde_json::{json, Value};
+use tokio::time::{sleep, timeout};
+
+use relay::Relay;
+use store::Store;
+use worker::Worker;
+
+const LIMIT: usize = 24 * 1024 * 1024;
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+type ApiResult = io::Result<Response>;
+
+struct Backend {
+    host: String,
+    origin: String,
+    csrf: String,
+    web: PathBuf,
+    open_log: Option<PathBuf>,
+    enrollment: PathBuf,
+    store: Arc<Mutex<Store>>,
+    relay: Option<Relay>,
+    worker: Option<Worker>,
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn desktop_source() -> io::Result<PathBuf> {
+    if let Some(path) = env_path("DESKTOP_SOURCE_DIR") {
+        return Ok(path);
+    }
+    let executable = env::current_exe()?;
+    let root = executable
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("desktop"))
+        .find(|path| path.join("t-notes/client/web/index.html").is_file());
+    root.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "Cannot find desktop/t-notes assets",
+        )
+    })
+}
+
+fn response(status: u16, content_type: &str, bytes: Vec<u8>) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(bytes))
+        .unwrap()
+}
+
+fn reply(status: u16, value: &Value) -> Response {
+    response(
+        status,
+        "application/json; charset=utf-8",
+        serde_json::to_vec(value).unwrap(),
+    )
+}
+
+fn error(status: u16, message: &str) -> Response {
+    reply(status, &json!({"error":message}))
+}
+
+fn text_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).map(|value| value.to_str().unwrap_or(""))
+}
+
+fn asset(path: &str) -> Option<(&str, &'static str)> {
+    match path {
+        "/" => Some(("index.html", "text/html; charset=utf-8")),
+        "/style.css" => Some(("style.css", "text/css; charset=utf-8")),
+        "/icon.svg" => Some(("icon.svg", "image/svg+xml; charset=utf-8")),
+        "/app.js" | "/rich.js" | "/crypto.js" | "/grammar.js" | "/lucide.js" => {
+            Some((&path[1..], "application/javascript; charset=utf-8"))
+        }
+        _ => None,
+    }
+}
+
+impl Backend {
+    async fn handle(&self, request: Request) -> ApiResult {
+        let (parts, body) = request.into_parts();
+        let headers = &parts.headers;
+        let method = &parts.method;
+        let path = parts.uri.path();
+        if text_header(headers, "host") != Some(self.host.as_str()) {
+            return Ok(error(403, "Invalid host"));
+        }
+        if path == "/health" {
+            return Ok(reply(200, &json!({"app":"TNotes","version":3})));
+        }
+        if method == Method::GET {
+            if let Some((file, mime)) = asset(path) {
+                let file_path = self.web.join(file);
+                let data = if file == "index.html" {
+                    tokio::fs::read_to_string(file_path)
+                        .await?
+                        .replacen("__CSRF__", &self.csrf, 1)
+                        .into_bytes()
+                } else {
+                    tokio::fs::read(file_path).await?
+                };
+                let mut res = response(200, mime, data);
+                res.headers_mut()
+                    .insert(header::CONTENT_SECURITY_POLICY, CSP.parse().unwrap());
+                res.headers_mut()
+                    .insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+                return Ok(res);
+            }
+        }
+        let wrong_origin =
+            text_header(headers, "origin").is_some_and(|origin| origin != self.origin);
+        if path == "/api/bootstrap" && method == Method::GET {
+            let wrong_site = text_header(headers, "sec-fetch-site")
+                .is_some_and(|v| !matches!(v, "same-origin" | "none"));
+            if wrong_origin || wrong_site {
+                return Ok(error(403, "不允许其他网站访问本机登录状态"));
+            }
+            return Ok(reply(200, &json!({"csrf":self.csrf,"version":3})));
+        }
+        if wrong_origin {
+            return Ok(reply(
+                403,
+                &json!({"error":"本机页面地址不一致，请从 T 按钮重新打开","code":"LOCAL_ORIGIN_MISMATCH"}),
+            ));
+        }
+        if text_header(headers, "x-tnotes-csrf") != Some(self.csrf.as_str()) {
+            return Ok(reply(
+                403,
+                &json!({"error":"本地服务已重启，页面校验已失效，请刷新后重试","code":"LOCAL_SESSION_STALE"}),
+            ));
+        }
+        if path == "/api/config" && method == Method::GET {
+            return Ok(reply(
+                200,
+                &json!({
+                    "remote": self.relay.as_ref().map(|r| r.origin.as_str()),
+                    "enrollment": self.enrollment.is_file(), "rememberSupported": cfg!(windows)
+                }),
+            ));
+        }
+        if path == "/api/grammar" && method == Method::GET {
+            let result = match &self.worker {
+                Some(worker) => worker.lessons().await?,
+                None => json!({"lessons":[], "updating":false}),
+            };
+            return Ok(reply(200, &result));
+        }
+        let bytes = match timeout(Duration::from_secs(15), to_bytes(body, LIMIT)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(_)) => return Ok(error(413, "Body too large")),
+            Err(_) => return Ok(error(408, "Request timeout")),
+        };
+        let input = if bytes.is_empty() {
+            Value::Null
+        } else {
+            match serde_json::from_slice(&bytes) {
+                Ok(data) => data,
+                Err(_) => return Ok(error(400, "Invalid JSON")),
+            }
+        };
+        match path {
+            "/api/session" | "/api/backup" | "/api/cache" => {
+                let store = self.store.clone();
+                let method = method.clone();
+                let path = path.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    store
+                        .lock()
+                        .map_err(|_| io::Error::other("Store unavailable"))?
+                        .request(&path, &method, input)
+                })
+                .await?
+            }
+            "/api/open-url" => {
+                if method != Method::POST {
+                    return Ok(error(405, "Method not allowed"));
+                }
+                let Some(url) = input["url"].as_str().and_then(windows::openable_url) else {
+                    return Ok(error(400, "只能用浏览器打开 http 或 https 开头的网页地址"));
+                };
+                let result = reply(200, &json!({"opened":url.as_str()}));
+                let log = self.open_log.clone();
+                tokio::task::spawn_blocking(move || windows::open_url(&url, log.as_deref()))
+                    .await??;
+                Ok(result)
+            }
+            "/v1/profile" | "/v1/register" | "/v1/login" | "/v1/records" => {
+                let Some(relay) = &self.relay else {
+                    return Ok(error(503, "服务器尚未配置"));
+                };
+                if !matches!(*method, Method::GET | Method::PUT | Method::POST) {
+                    return Ok(error(405, "Method not allowed"));
+                }
+                let payload = if *method == Method::GET {
+                    None
+                } else {
+                    Some(serde_json::to_vec(&input)?)
+                };
+                relay
+                    .send(
+                        method,
+                        &parts.uri,
+                        headers.get(header::AUTHORIZATION),
+                        payload,
+                    )
+                    .await
+            }
+            _ => Ok(error(404, "Not found")),
+        }
+    }
+}
+
+async fn dispatch(State(backend): State<Arc<Backend>>, request: Request) -> Response {
+    backend
+        .handle(request)
+        .await
+        .unwrap_or_else(|_| error(500, "本地操作失败，请检查磁盘空间和文件权限"))
+}
+
+fn same_directory(a: &Path, b: &Path) -> bool {
+    let normalized = |path: &Path| {
+        fs::canonicalize(path)
+            .unwrap_or_else(|_| path.to_owned())
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    normalized(a) == normalized(b)
+}
+
+async fn run() -> io::Result<()> {
+    let port: u16 = env::var("TNOTES_PORT")
+        .unwrap_or_else(|_| "47321".to_string())
+        .parse()
+        .map_err(|_| io::Error::other("Invalid TNOTES_PORT"))?;
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    let host = listener.local_addr()?.to_string();
+    let origin = format!("http://{host}");
+    let client = desktop_source()?.join("t-notes/client");
+    let profile = env_path("USERPROFILE")
+        .or_else(|| env_path("HOME"))
+        .ok_or_else(|| io::Error::other("No user profile"))?;
+    let standard = env_path("LOCALAPPDATA")
+        .unwrap_or_else(|| profile.clone())
+        .join("TNotes");
+    let data = env_path("TNOTES_DATA").unwrap_or_else(|| standard.clone());
+    fs::create_dir_all(&data)?;
+    let normal = same_directory(&standard, &data);
+    let backup = if normal {
+        profile.join("Documents/TNotes-Backups")
+    } else {
+        data.join("backups")
+    };
+    let config = env_path("TNOTES_CONFIG").unwrap_or_else(|| {
+        let private = data.join("server.json");
+        if private.exists() {
+            private
+        } else {
+            client.join("server.json")
+        }
+    });
+    let relay = Relay::load(&config, &data)?;
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|_| io::Error::other("Cannot generate token"))?;
+    let csrf = secret
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let store = Arc::new(Mutex::new(Store::load(data.clone(), backup)?));
+    let worker = if normal || env_path("TNOTES_AI_RECORDS").is_some() {
+        Some(Worker::start(
+            &client,
+            &data,
+            &config,
+            &origin,
+            &csrf,
+            relay.as_ref().map(|r| r.origin.as_str()),
+        ))
+    } else {
+        None
+    };
+    let backend = Arc::new(Backend {
+        host,
+        origin,
+        csrf,
+        store: store.clone(),
+        web: client.join("web"),
+        open_log: env_path("TNOTES_OPEN_LOG"),
+        enrollment: data.join("enrollment.once"),
+        relay,
+        worker,
+    });
+    tokio::spawn(async move {
+        sleep(Duration::from_secs(5)).await;
+        loop {
+            let next = store.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(mut state) = next.lock() {
+                    state.try_backup(false);
+                }
+            })
+            .await;
+            sleep(Duration::from_secs(600)).await;
+        }
+    });
+    let router = Router::new().fallback(dispatch).with_state(backend);
+    axum::serve(listener, router).await
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("TNotes startup failed ({:?})", error.kind());
+        std::process::exit(1);
+    }
+}

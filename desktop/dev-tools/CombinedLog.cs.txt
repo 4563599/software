@@ -120,6 +120,8 @@ namespace Codex.Combined
         /// <summary>Whether a logcat line belongs to either log (the live capture keeps only these).</summary>
         public static bool Relevant(string line)
         {
+            string route = RustLogs.Call(RustLogs.Route, line);
+            if (route != null) return route == "net" || route == "ble";
             return LogLine.Relevant(line) || (line != null && BleTag.IsMatch(line));
         }
 
@@ -128,7 +130,8 @@ namespace Codex.Combined
             var changed = new List<Step>();
             if (String.IsNullOrEmpty(line)) return changed;
             // HttpLog lines go to the network parser only: their box corners would open a block in the BLE parser.
-            if (LogLine.Relevant(line)) AddCalls(net.Feed(line), changed);
+            string route = RustLogs.Call(RustLogs.Route, line);
+            if (route != null ? route == "net" : LogLine.Relevant(line)) AddCalls(net.Feed(line), changed);
             else AddRecords(ble.Feed(WithYear(line)), changed);
             return changed;
         }

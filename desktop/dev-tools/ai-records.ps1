@@ -14,7 +14,7 @@ function Initialize-AiRecords {
 }
 
 function Add-AiRecordsTypes {
-    Import-CSharp -Name 'Codex.AiRecords' -Path @('AiRecords.cs.txt', 'AiRecordsWindow.cs.txt' | ForEach-Object { Join-Path $PSScriptRoot $_ }) -Reference @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll')
+    Import-CSharp -Name 'Codex.AiRecords' -Path @('AiRecords.cs.txt', 'AiRecordsWindow.cs.txt', 'RustLogs.cs.txt' | ForEach-Object { Join-Path $PSScriptRoot $_ }) -Reference @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll')
 }
 
 function Show-AiRecords {

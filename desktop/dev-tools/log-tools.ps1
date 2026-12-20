@@ -15,7 +15,7 @@ function Initialize-LogTools {
         'BleAnalyzerWindow.cs.txt', 'BleLogParser.cs.txt', 'BleProtocol.cs.txt', 'BleProjects.cs.txt', 'BleSources.cs.txt',
         'BleLogcatCapture.cs.txt', 'BleProtocolDoc.cs.txt',
         'NetLog.cs.txt', 'NetLogWindow.cs.txt',
-        'CombinedLog.cs.txt', 'CombinedLogWindow.cs.txt'
+        'CombinedLog.cs.txt', 'CombinedLogWindow.cs.txt', 'RustLogs.cs.txt'
     )
-    Import-CSharp -Name 'Codex.LogTools' -Path @($files | ForEach-Object { Join-Path $PSScriptRoot $_ }) -Reference @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xml.dll', 'System.IO.Compression.dll')
+    Import-CSharp -Name 'Codex.LogTools' -Path @($files | ForEach-Object { Join-Path $PSScriptRoot $_ }) -Reference @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Xml.dll', 'System.IO.Compression.dll', 'System.Web.Extensions.dll')
 }

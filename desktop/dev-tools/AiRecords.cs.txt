@@ -233,7 +233,13 @@ namespace Codex.AiRecords
             if (progress != null) progress("正在读取 Codex 对话记录…");
             try
             {
-                var start = new System.Diagnostics.ProcessStartInfo("node", "--no-warnings \"" + CodexExporter + "\" export \"" + ArchiveRoot + "\"")
+                string node = "node";
+                if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DESKTOP_RUST_BIN")))
+                {
+                    string bundled = Path.Combine(Path.GetDirectoryName(CodexExporter), "..", "runtime", "node.exe");
+                    if (File.Exists(bundled)) node = Path.GetFullPath(bundled);
+                }
+                var start = new System.Diagnostics.ProcessStartInfo(node, "--no-warnings \"" + CodexExporter + "\" export \"" + ArchiveRoot + "\"")
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
                 };
@@ -320,9 +326,55 @@ namespace Codex.AiRecords
             return text.ToString().ToLowerInvariant();
         }
 
+        private sealed class ParsedTranscript
+        {
+            public string Title { get; set; }
+            public string Cwd { get; set; }
+            public ParsedRound[] Records { get; set; }
+        }
+
+        private sealed class ParsedRound
+        {
+            public string Question { get; set; }
+            public string QuestionTime { get; set; }
+            public string AnswerTime { get; set; }
+            public List<string> Process { get; set; }
+            public string Answer { get; set; }
+            public bool Handed { get; set; }
+            public List<ChatWidget> Widgets { get; set; }
+        }
+
+        private static bool ReadNativeTranscript(ChatSessionArchive archive)
+        {
+            if (!RustLogs.Available) return false;
+            var parsed = RustLogs.Read<ParsedTranscript>(RustLogs.Transcript, Path.GetFullPath(archive.Transcript));
+            if (parsed == null) return false;
+            var records = new List<ChatRecord>();
+            foreach (var round in parsed.Records)
+            {
+                // Use the same URI decoding, wrapper removal and local clock as existing archives.
+                // If a wrapper-only turn disappears here, replay it with the managed turn boundaries.
+                string question = Clean(round.Question);
+                if (question.Length == 0) return false;
+                foreach (var widget in round.Widgets) widget.Caption = ChatWidget.CaptionOf(widget.Code);
+                records.Add(new ChatRecord {
+                    Question = question, QuestionTicks = Time(round.QuestionTime).Ticks,
+                    Answer = round.Answer, AnswerTicks = Time(round.AnswerTime).Ticks,
+                    Handed = round.Handed, Process = round.Process, Widgets = round.Widgets
+                });
+            }
+            archive.Title = parsed.Title;
+            archive.Cwd = parsed.Cwd;
+            archive.Project = parsed.Cwd.Length == 0 ? "" : ProjectName(parsed.Cwd);
+            if (archive.Project.Length == 0) archive.Project = ProjectName(Path.GetFileName(Path.GetDirectoryName(archive.Transcript)));
+            archive.Records = records;
+            return true;
+        }
+
         public static ChatSessionArchive ReadTranscript(string path, JavaScriptSerializer serializer)
         {
             var archive = new ChatSessionArchive { Session = Path.GetFileNameWithoutExtension(path), Transcript = path, Machine = Environment.MachineName, Format = ArchiveFormat };
+            if (ReadNativeTranscript(archive)) return archive;
             ChatRecord current = null;
             // A drawing written to the transcript twice (the same tool call id) is kept once.
             var drawings = new HashSet<string>(StringComparer.Ordinal);
@@ -505,8 +557,13 @@ namespace Codex.AiRecords
 
         private static DateTime Time(Dictionary<string, object> values)
         {
+            return Time(Text(values, "timestamp"));
+        }
+
+        private static DateTime Time(string timestamp)
+        {
             DateTime time;
-            return DateTime.TryParse(Text(values, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time)
+            return DateTime.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time)
                 ? time.ToLocalTime() : DateTime.MinValue;
         }
     }

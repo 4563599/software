@@ -190,6 +190,23 @@ namespace Codex.Ble
 
         private void SplitLine(string line, out string body, out string stream, out string pid, out DateTimeOffset? time)
         {
+            string result = RustLogs.Call(RustLogs.BleLine, line);
+            if (result != null)
+            {
+                string[] fields = result.Split(new[] { '\0' }, 5);
+                body = fields[4];
+                if (fields[0] == "raw")
+                {
+                    stream = lastStream;
+                    pid = stream.Split('/')[0];
+                    time = null;
+                    return;
+                }
+                pid = fields[2];
+                lastStream = stream = fields[0] == "file" ? "file" : pid + "/" + fields[3];
+                time = ReadTime(fields[1], fields[0] == "epoch");
+                return;
+            }
             Match file = FilePrefix.Match(line);
             if (file.Success)
             {
@@ -224,7 +241,12 @@ namespace Codex.Ble
             pid = match.Groups["pid"].Value;
             stream = pid + "/" + match.Groups["tid"].Value;
             lastStream = stream;
-            string stamp = match.Groups["time"].Value;
+            time = ReadTime(match.Groups["time"].Value, epoch);
+        }
+
+        private static DateTimeOffset? ReadTime(string stamp, bool epoch)
+        {
+            DateTimeOffset? time = null;
             decimal seconds;
             DateTimeOffset date;
             if (epoch && Decimal.TryParse(stamp, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out seconds))
@@ -234,6 +256,7 @@ namespace Codex.Ble
             }
             else if (DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out date))
                 time = date;
+            return time;
         }
 
         private static string ClearLabel(string body, out string device)
@@ -247,6 +270,11 @@ namespace Codex.Ble
 
         private static string EventKind(string text, string body)
         {
+            if (RustLogs.Available && body.IndexOf('\0') < 0)
+            {
+                string kind = RustLogs.Call(RustLogs.BleEvent, body + "\0" + text);
+                if (kind != null) return kind.Length == 0 ? null : kind;
+            }
             string evt = Marker.Match(text).Groups["event"].Value.ToLowerInvariant();
             if (evt == "connect_timeout" || Contains(text, "The BLE connection timed out.")) return "connection_timeout";
             if (evt == "connect_failed" || evt == "connect_gatt_failed" || evt == "connect_setup_failed" ||

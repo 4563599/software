@@ -98,26 +98,41 @@ namespace Codex.Ble
             new[] { "输入端子过温降载", "电压降载", "接地警告", "继电器过温降载", null, "拆机告警", null, null }
         };
 
+        private sealed class InspectedFrame
+        {
+            public bool Redacted { get; set; }
+            public bool TooLong { get; set; }
+            public bool Complete { get; set; }
+            public byte[] Bytes { get; set; }
+            public int Crc { get; set; }
+        }
+
         public static Frame Decode(string hex)
         {
             var frame = new Frame();
             string text = (hex ?? "").Trim();
-            frame.IsRedacted = Regex.IsMatch(text, "redact|脱敏|已隐藏|\\*\\*|••", RegexOptions.IgnoreCase);
+            var inspected = RustLogs.Read<InspectedFrame>(RustLogs.Frame, text);
+            frame.IsRedacted = inspected != null ? inspected.Redacted : Regex.IsMatch(text, "redact|脱敏|已隐藏|\\*\\*|••", RegexOptions.IgnoreCase);
             if (frame.IsRedacted)
             {
                 frame.Function = "报文内容已脱敏";
                 frame.Error = "日志未提供完整报文字节，无法校验或逐字段解析。";
                 return frame;
             }
-            text = Regex.Replace(Regex.Replace(text, "0x", "", RegexOptions.IgnoreCase), "[\\s:,_-]", "");
-            string prefix = Regex.Match(text, "^[0-9A-Fa-f]*").Value;
-            if (prefix.Length > 2048)
+            string prefix = null;
+            if (inspected == null)
+            {
+                text = Regex.Replace(Regex.Replace(text, "0x", "", RegexOptions.IgnoreCase), "[\\s:,_-]", "");
+                prefix = Regex.Match(text, "^[0-9A-Fa-f]*").Value;
+            }
+            if (inspected != null ? inspected.TooLong : prefix.Length > 2048)
             {
                 frame.Error = "报文超过协议上限 1024 字节。";
                 return frame;
             }
-            var b = new byte[prefix.Length / 2];
-            for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(prefix.Substring(i * 2, 2), 16);
+            var b = inspected != null ? inspected.Bytes : new byte[prefix.Length / 2];
+            if (inspected == null)
+                for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(prefix.Substring(i * 2, 2), 16);
             frame.Bytes = b;
             if (b.Length < 2 || b[0] != 0xFB)
             {
@@ -174,18 +189,22 @@ namespace Codex.Ble
             int length = (int)ReadNumber(b, 5, 2);
             Explain(Add(frame, 5, 2, "数据域长度", length + " 字节", "两字节小端。总帧长度为数据域长度加 9。", page, true),
                 NumberSteps(b, 5, 2, length).Concat(new[] { "数据域 " + length + " 字节；整帧 = 帧头 7 字节 + 数据域 " + length + " + CRC 2 字节 = " + (length + 9) + " 字节。" }).ToArray());
-            if (prefix.Length != text.Length || text.Length % 2 != 0 || b.Length != length + 9)
+            bool complete = inspected != null ? inspected.Complete : prefix.Length == text.Length && text.Length % 2 == 0;
+            if (!complete || b.Length != length + 9)
             {
                 frame.Error = "帧不完整或长度不匹配。预期 " + (length + 9) + " 字节，读取到 " + b.Length + " 个完整字节。";
                 AddCheck(frame, "帧长度", "5–6", b[5].ToString("X2") + " " + b[6].ToString("X2"), "数据域 " + length + " 字节，整帧应为 " + (length + 9) + " 字节，实际 " + b.Length + " 字节", "不完整", true, -1, true);
                 return frame;
             }
             int crcOffset = b.Length - 2;
-            int crc = 0;
-            for (int i = 0; i < crcOffset; i++)
+            int crc = inspected != null ? inspected.Crc : 0;
+            if (inspected == null)
             {
-                crc ^= b[i];
-                for (int bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xA001 : crc >> 1;
+                for (int i = 0; i < crcOffset; i++)
+                {
+                    crc ^= b[i];
+                    for (int bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xA001 : crc >> 1;
+                }
             }
             frame.ChecksumOk = ReadNumber(b, crcOffset, 2) == (ulong)crc;
             if (!frame.ChecksumOk.Value) frame.Error = "CRC16 校验不通过，业务字段仅供定位原始字节。";

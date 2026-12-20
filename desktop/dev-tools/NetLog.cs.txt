@@ -150,34 +150,23 @@ namespace Codex.NetLog
         {
             if (String.IsNullOrEmpty(text)) return null;
             var line = new LogLine();
+            string result = RustLogs.Call(RustLogs.NetworkLine, text);
+            if (result != null)
+            {
+                string[] fields = result.Split(new[] { '\0' }, 6);
+                line.SetTime(fields[0], fields[1]);
+                line.Process = fields[2];
+                line.Thread = fields[3];
+                line.Tag = fields[4];
+                line.Message = fields[5];
+                return line;
+            }
             Match match = EpochTime.Match(text);
-            if (match.Success)
-            {
-                double epoch;
-                if (Double.TryParse(match.Groups["epoch"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out epoch))
-                {
-                    line.Epoch = epoch;
-                    line.Time = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks((long)(epoch * TimeSpan.TicksPerSecond)).ToLocalTime();
-                }
-            }
+            if (match.Success) line.SetTime("epoch", match.Groups["epoch"].Value);
             else if ((match = ThreadTime.Match(text)).Success)
-            {
-                DateTime time;
-                string stamp = DateTime.Now.Year + "-" + match.Groups["date"].Value + " " + match.Groups["time"].Value;
-                if (DateTime.TryParseExact(stamp, new[] { "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd HH:mm:ss.ffffff", "yyyy-MM-dd HH:mm:ss.ff", "yyyy-MM-dd HH:mm:ss.f" },
-                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
-                {
-                    // A December log read in January belongs to last year.
-                    if (time > DateTime.Now.AddDays(2)) time = time.AddYears(-1);
-                    line.Time = time;
-                }
-            }
+                line.SetTime("thread", match.Groups["date"].Value + " " + match.Groups["time"].Value);
             else if ((match = Studio.Match(text)).Success)
-            {
-                DateTime time;
-                if (DateTime.TryParse(match.Groups["date"].Value + " " + match.Groups["time"].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
-                    line.Time = time;
-            }
+                line.SetTime("studio", match.Groups["date"].Value + " " + match.Groups["time"].Value);
             else if (!(match = Brief.Match(text)).Success)
             {
                 // Some other layout: still usable when it names the HttpLog tag; the message is what follows it.
@@ -201,6 +190,28 @@ namespace Codex.NetLog
                 line.Message = line.Message.Substring(2).TrimStart(':', ' ');
             }
             return line;
+        }
+
+        // Keep local clock and December rollover rules identical in both parsers.
+        private void SetTime(string kind, string stamp)
+        {
+            double epoch;
+            DateTime time;
+            if (kind == "epoch" && Double.TryParse(stamp, NumberStyles.Float, CultureInfo.InvariantCulture, out epoch))
+            {
+                Epoch = epoch;
+                if (epoch < 253402300800d)
+                    Time = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks((long)(epoch * TimeSpan.TicksPerSecond)).ToLocalTime();
+            }
+            else if (kind == "thread" && DateTime.TryParseExact(DateTime.Now.Year + "-" + stamp,
+                new[] { "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd HH:mm:ss.ffffff", "yyyy-MM-dd HH:mm:ss.ff", "yyyy-MM-dd HH:mm:ss.f" },
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
+            {
+                // A December log read in January belongs to last year.
+                Time = time > DateTime.Now.AddDays(2) ? time.AddYears(-1) : time;
+            }
+            else if (kind == "studio" && DateTime.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
+                Time = time;
         }
 
         /// <summary>Whether a raw line can be part of the network log at all (cheap test before parsing).</summary>
@@ -343,6 +354,19 @@ namespace Codex.NetLog
             waiting.Clear();
         }
 
+        private sealed class ParsedBox
+        {
+            public string Url { get; set; }
+            public string Method { get; set; }
+            public int? Code { get; set; }
+            public string StatusMessage { get; set; }
+            public bool? Ok { get; set; }
+            public long? Elapsed { get; set; }
+            public HttpHeader[] Headers { get; set; }
+            public string Body { get; set; }
+            public bool BodyOmitted { get; set; }
+        }
+
         private void Finish(string key, Block block, List<Exchange> changed)
         {
             open.Remove(key);
@@ -355,7 +379,20 @@ namespace Codex.NetLog
             long? elapsed = null;
             int index = 0;
             var lines = block.Lines;
-            while (index < lines.Count)
+            var parsed = RustLogs.Read<ParsedBox>(RustLogs.NetworkBox, lines);
+            if (parsed != null)
+            {
+                part.Url = parsed.Url;
+                part.Headers.AddRange(parsed.Headers);
+                part.Body = parsed.Body;
+                part.BodyOmitted = parsed.BodyOmitted;
+                method = parsed.Method;
+                code = parsed.Code;
+                statusMessage = parsed.StatusMessage;
+                ok = parsed.Ok;
+                elapsed = parsed.Elapsed;
+            }
+            else while (index < lines.Count)
             {
                 string text = lines[index];
                 Match match;

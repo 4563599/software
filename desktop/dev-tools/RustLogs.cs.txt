@@ -1,0 +1,93 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+
+namespace Codex
+{
+    // Compiled into each host assembly. No process-wide changes to the DLL search path.
+    internal static class RustLogs
+    {
+        internal const int NetworkLine = 1, NetworkBox = 2, Frame = 3, BleLine = 4,
+            BleEvent = 5, Route = 6, Transcript = 7;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+        private static extern IntPtr GetProcAddress(IntPtr module, string name);
+        [DllImport("kernel32.dll")]
+        private static extern bool FreeLibrary(IntPtr module);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate IntPtr Parse(int operation, [MarshalAs(UnmanagedType.LPWStr)] string input, int length, out int resultLength);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void Release(IntPtr data, int length);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int Sort([In] long[] times, [In] long[] arrivals, [Out] int[] indices, int count);
+        private static readonly Parse parse;
+        private static readonly Release release;
+        private static readonly Sort sort;
+
+        static RustLogs()
+        {
+            string root = Environment.GetEnvironmentVariable("DESKTOP_RUST_BIN");
+            if (String.IsNullOrWhiteSpace(root)) return;
+            IntPtr module = IntPtr.Zero;
+            try
+            {
+                if (!String.Equals(Path.GetFullPath(root), root, StringComparison.OrdinalIgnoreCase)) return;
+                string file = Path.Combine(root, "desktop_logs.dll");
+                if (!File.Exists(file)) return;
+                // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32.
+                module = LoadLibraryExW(file, IntPtr.Zero, 0x900);
+                if (module == IntPtr.Zero) return;
+                IntPtr call = GetProcAddress(module, "desktop_logs_call");
+                IntPtr free = GetProcAddress(module, "desktop_logs_free");
+                IntPtr order = GetProcAddress(module, "desktop_logs_order");
+                if (call == IntPtr.Zero || free == IntPtr.Zero || order == IntPtr.Zero) return;
+                release = (Release)Marshal.GetDelegateForFunctionPointer(free, typeof(Release));
+                sort = (Sort)Marshal.GetDelegateForFunctionPointer(order, typeof(Sort));
+                parse = (Parse)Marshal.GetDelegateForFunctionPointer(call, typeof(Parse));
+            }
+            catch (Exception) { /* A legacy installation can always use its managed parsers. */ }
+            finally { if (module != IntPtr.Zero && parse == null) FreeLibrary(module); }
+        }
+
+        internal static bool Available { get { return parse != null; } }
+
+        internal static string Call(int operation, string input)
+        {
+            if (parse == null || input == null) return null;
+            int size;
+            IntPtr data = parse(operation, input, input.Length, out size);
+            if (data == IntPtr.Zero) return null;
+            try { return size == 0 ? "" : Marshal.PtrToStringUni(data, size); }
+            finally { release(data, size); }
+        }
+
+        [ThreadStatic] private static JavaScriptSerializer serializer;
+        private static JavaScriptSerializer Json
+        {
+            get { return serializer ?? (serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue, RecursionLimit = 256 }); }
+        }
+
+        internal static T Read<T>(int operation, object input) where T : class
+        {
+            if (!Available) return null;
+            try
+            {
+                string result = Call(operation, input as string ?? Json.Serialize(input));
+                return result == null ? null : Json.Deserialize<T>(result);
+            }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+        }
+
+        internal static int[] Order(long[] times, long[] arrivals)
+        {
+            if (!Available || times.Length != arrivals.Length) return null;
+            int[] indices = new int[times.Length];
+            return sort(times, arrivals, indices, indices.Length) == 1 ? indices : null;
+        }
+    }
+}

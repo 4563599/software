@@ -1,0 +1,544 @@
+use crate::{
+    app::{wide, App},
+    studio,
+};
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    mem::size_of,
+    path::{Path, PathBuf},
+    process,
+    ptr::null_mut,
+    thread,
+    time::Duration,
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{Diagnostics::ToolHelp::*, Threading::*},
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+};
+
+pub const TITLES: [&str; 4] = [
+    "彻底关闭 Codex / ChatGPT / Claude",
+    "关闭 Android Studio",
+    "T Notes",
+    "开发工具",
+];
+const QUESTIONS:[&str;2]=[
+"将关闭 Codex、ChatGPT、Claude 及确认归属它们的后台进程。\n未保存的对话和任务状态可能丢失。\n需要管理员授权，悬浮栏和 T 记录工具会保留。",
+"将强制关闭 Android Studio、Gradle、模拟器和 ADB。\n未保存的修改可能丢失。"
+];
+
+pub fn confirm(owner: HWND, index: usize) -> bool {
+    index >= 2
+        || unsafe {
+            MessageBoxW(
+                owner,
+                wide(QUESTIONS[index]).as_ptr(),
+                wide(TITLES[index]).as_ptr(),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            ) == IDYES
+        }
+}
+
+pub fn work_area(point: POINT) -> RECT {
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            return info.rcWork;
+        }
+        RECT {
+            left: 0,
+            top: 0,
+            right: GetSystemMetrics(SM_CXSCREEN),
+            bottom: GetSystemMetrics(SM_CYSCREEN),
+        }
+    }
+}
+
+fn bounds(anchor: POINT, width: i32, height: i32, area: RECT, fit: bool) -> (i32, i32, i32, i32) {
+    let mut w = width;
+    let mut h = height;
+    let above = (anchor.y - 2 - area.top).max(0);
+    let below = (area.bottom - anchor.y - 54).max(0);
+    if fit {
+        w = w.min(area.right - area.left).max(1);
+        h = h.min(area.bottom - area.top).max(1);
+        let room = if above >= 240.min(h) || above >= below {
+            above
+        } else {
+            below
+        };
+        if room > 0 {
+            h = h.min(room);
+        }
+    }
+    let x = (anchor.x + 26 - w / 2).min(area.right - w).max(area.left);
+    let y = if above >= h {
+        anchor.y - 2 - h
+    } else if below >= h {
+        anchor.y + 54
+    } else {
+        area.top
+    };
+    (x, y, w, h)
+}
+
+fn arguments(command: &str) -> Vec<String> {
+    let mut count = 0;
+    let command = wide(command);
+    unsafe {
+        let args = CommandLineToArgvW(command.as_ptr(), &mut count);
+        if args.is_null() {
+            return Vec::new();
+        }
+        let mut result = Vec::new();
+        for arg in std::slice::from_raw_parts(args, count as usize) {
+            let mut len = 0;
+            while *arg.add(len) != 0 {
+                len += 1;
+            }
+            let value = String::from_utf16_lossy(std::slice::from_raw_parts(*arg, len));
+            result.push(value);
+        }
+        LocalFree(args.cast());
+        result
+    }
+}
+
+fn profile_matches(command: &str, profile: &Path) -> bool {
+    let args = arguments(command);
+    let expected = format!("--user-data-dir={}", profile.display()).replace('/', "\\");
+    !args.iter().any(|s| s.starts_with("--type="))
+        && args.iter().any(|s| {
+            s.replace('/', "\\")
+                .trim_end_matches('\\')
+                .eq_ignore_ascii_case(&expected)
+        })
+}
+
+fn devtools_matches(command: &str) -> bool {
+    arguments(command).windows(2).any(|pair| {
+        pair[0].eq_ignore_ascii_case("-File")
+            && pair[1]
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+                .ends_with(r"\dev-tools\devtools.ps1")
+    })
+}
+
+struct Search<'a> {
+    profile: Option<&'a Path>,
+    found: HWND,
+}
+
+unsafe extern "system" fn find(window: HWND, ctx: LPARAM) -> i32 {
+    let search = &mut *(ctx as *mut Search<'_>);
+    if IsWindowVisible(window) == 0 || !GetWindow(window, GW_OWNER).is_null() {
+        return 1;
+    }
+    let mut text = [0u16; 96];
+    if search.profile.is_some() {
+        let n = GetClassNameW(window, text.as_mut_ptr(), text.len() as i32);
+        if String::from_utf16_lossy(&text[..n as usize]) != "Chrome_WidgetWin_1" {
+            return 1;
+        }
+    } else {
+        let n = GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32);
+        if String::from_utf16_lossy(&text[..n as usize]) != TITLES[3] {
+            return 1;
+        }
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(window, &mut pid);
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if h.is_null() {
+        return 1;
+    }
+    let image = studio::image_path(h).to_ascii_lowercase();
+    let ok = match search.profile {
+        Some(profile) => {
+            (image.ends_with(r"\msedge.exe") || image.ends_with(r"\chrome.exe"))
+                && studio::command_line(h).is_some_and(|cmd| profile_matches(&cmd, profile))
+        }
+        None => {
+            image.ends_with(r"\powershell.exe")
+                && studio::command_line(h).is_some_and(|cmd| devtools_matches(&cmd))
+        }
+    };
+    CloseHandle(h);
+    if ok {
+        search.found = window;
+        0
+    } else {
+        1
+    }
+}
+
+pub fn window(app: &App, notes: bool) -> HWND {
+    let dir = app.data.join("browser-v3");
+    let mut search = Search {
+        profile: notes.then_some(dir.as_path()),
+        found: null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(find), (&mut search as *mut Search<'_>) as isize);
+    }
+    search.found
+}
+
+pub fn quit(app: &App, notes: bool) {
+    let target = window(app, notes);
+    if target.is_null() {
+        return;
+    }
+    unsafe {
+        if notes {
+            PostMessageW(target, WM_CLOSE, 0, 0);
+        } else {
+            let event = OpenEventW(EVENT_MODIFY_STATE, 0, w!("Local\\CodexDevToolsQuit"));
+            if !event.is_null() {
+                SetEvent(event);
+                CloseHandle(event);
+            }
+        }
+    }
+}
+
+fn position(target: HWND, anchor: POINT, notes: bool, toggle: bool) {
+    unsafe {
+        if notes {
+            let disable = 1i32;
+            DwmSetWindowAttribute(
+                target,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                (&disable as *const i32).cast(),
+                4,
+            );
+        }
+        if toggle && GetForegroundWindow() == target && IsIconic(target) == 0 {
+            ShowWindowAsync(target, SW_MINIMIZE);
+            return;
+        }
+        if IsIconic(target) != 0 {
+            ShowWindowAsync(target, SW_RESTORE);
+            for _ in 0..25 {
+                if IsIconic(target) == 0 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let mut rect = RECT::default();
+        if IsZoomed(target) == 0 && IsIconic(target) == 0 && GetWindowRect(target, &mut rect) != 0 {
+            let mut placement = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(target, &mut placement) != 0
+                && placement.rcNormalPosition.right > placement.rcNormalPosition.left
+            {
+                rect = placement.rcNormalPosition;
+            }
+            let (x, y, w, h) = bounds(
+                anchor,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                work_area(anchor),
+                notes,
+            );
+            SetWindowPos(
+                target,
+                null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
+            );
+        }
+        if SetForegroundWindow(target) == 0 {
+            for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                SetWindowPos(
+                    target,
+                    order,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+            SetForegroundWindow(target);
+        }
+    }
+}
+
+// Edge can keep the dedicated profile open after the last visible window
+// closes. In that case the running browser still owns Preferences.
+fn profile_in_use(profile: &Path) -> std::io::Result<bool> {
+    unsafe {
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if list == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut item = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(list, &mut item);
+        let mut found = false;
+        while ok != 0 {
+            let n = item
+                .szExeFile
+                .iter()
+                .position(|&v| v == 0)
+                .unwrap_or(item.szExeFile.len());
+            let name = String::from_utf16_lossy(&item.szExeFile[..n]).to_ascii_lowercase();
+            if matches!(name.as_str(), "msedge.exe" | "chrome.exe") {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, item.th32ProcessID);
+                if !process.is_null() {
+                    found = studio::command_line(process)
+                        .is_some_and(|cmd| profile_matches(&cmd, profile));
+                    CloseHandle(process);
+                    if found {
+                        break;
+                    }
+                }
+            }
+            ok = Process32NextW(list, &mut item);
+        }
+        CloseHandle(list);
+        Ok(found)
+    }
+}
+
+fn browser_preferences(profile: &Path) -> std::io::Result<()> {
+    let file = profile.join("Default/Preferences");
+    let mut config: Value = match fs::read(&file) {
+        Ok(raw) => serde_json::from_slice(&raw)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e),
+    };
+    if !config.is_object() {
+        return Err(std::io::Error::other("Invalid profile"));
+    }
+    let before = config.clone();
+    for key in ["profile", "autofill"] {
+        if !config[key].is_object() {
+            config[key] = json!({});
+        }
+    }
+    config["credentials_enable_service"] = json!(false);
+    config["credentials_enable_autosignin"] = json!(false);
+    config["profile"]["password_manager_enabled"] = json!(false);
+    config["autofill"]["profile_enabled"] = json!(false);
+    config["autofill"]["credit_card_enabled"] = json!(false);
+    if before != config && !profile_in_use(profile)? {
+        fs::create_dir_all(file.parent().unwrap())?;
+        let temp = file.with_extension("tnotes-tmp");
+        fs::write(&temp, serde_json::to_vec(&config)?)?;
+        fs::rename(temp, file)?;
+    }
+    Ok(())
+}
+
+fn open_notes(app: &App, anchor: POINT) -> Result<(), String> {
+    let browser = [
+        (
+            "ProgramFiles(x86)",
+            r"Microsoft\Edge\Application\msedge.exe",
+        ),
+        ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+        ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+        ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+    ]
+    .iter()
+    .filter_map(|(key, path)| env::var_os(key).map(|root| PathBuf::from(root).join(path)))
+    .find(|p| p.is_file())
+    .ok_or("请先安装 Microsoft Edge 或 Chrome。")?;
+    let profile = app.data.join("browser-v3");
+    browser_preferences(&profile)
+        .map_err(|e| format!("无法设置 T Notes 专用浏览器的隐私选项。\n{e}"))?;
+    let (x, y, w, h) = bounds(anchor, 470, 810, work_area(anchor), true);
+    app.command(browser)
+        .arg(format!("--app=http://127.0.0.1:{}/?v=4", app.port))
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args([
+            "--new-window",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-sync",
+        ])
+        .arg(format!("--window-position={x},{y}"))
+        .arg(format!("--window-size={w},{h}"))
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn launch(app: &App, anchor: POINT, notes: bool) -> Result<String, String> {
+    if notes {
+        app.ensure_backend()?;
+    }
+    let target = window(app, notes);
+    if !target.is_null() {
+        position(target, anchor, notes, true);
+        return Ok(String::new());
+    }
+    if notes {
+        open_notes(app, anchor)?;
+    } else {
+        app.command(app.powershell())
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "RemoteSigned",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(app.assets.join("dev-tools").join("DevTools.ps1"))
+            .arg("-Anchor")
+            .arg(format!("p{},{},52,52", anchor.x, anchor.y))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    for _ in 0..80 {
+        thread::sleep(Duration::from_millis(200));
+        let target = window(app, notes);
+        if !target.is_null() {
+            position(target, anchor, notes, false);
+            return Ok(String::new());
+        }
+    }
+    Err("未能打开窗口，请重试。".into())
+}
+
+// Keep the original audited, elevated cleanup worker and its multi-pass result checks.
+fn close_ai(app: &App) -> Result<String, String> {
+    let worker = app.assets.join("ai-process-cleanup-worker.ps1");
+    if !worker.is_file() {
+        return Err("未找到清理程序。".into());
+    }
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let result = app.assets.join(format!("ai-cleanup-result-{id:032x}.json"));
+    let params=wide(&format!("-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File \"{}\" -Mode Clean -ResultPath \"{}\" -ProtectedProcessId {}",worker.display(),result.display(),process::id()));
+    let exe = wide(&app.powershell().to_string_lossy());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: exe.as_ptr(),
+        lpParameters: params.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return Err("管理员授权已取消，或清理检查未完成。".into());
+        }
+        let wait = WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hProcess);
+        if wait != WAIT_OBJECT_0 {
+            return Err("清理检查未完成。".into());
+        }
+    }
+    let report: Value = fs::read(&result)
+        .ok()
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .ok_or("未收到清理结果。")?;
+    let count = report["ClosedCount"].as_u64().unwrap_or(0);
+    if report["Status"] == "Complete" {
+        let _ = fs::remove_file(result);
+        Ok(format!(
+            "已关闭 {count} 个相关进程，并完成多轮复查。\n悬浮栏和 T 记录工具保持运行。"
+        ))
+    } else {
+        Err(format!(
+            "未能确认全部关闭。结果文件位于\n{}",
+            result.display()
+        ))
+    }
+}
+
+pub fn run(app: &App, index: usize, anchor: POINT) -> Result<String, String> {
+    match index {
+        0 => close_ai(app),
+        1 => studio::close_studio(),
+        2 | 3 => launch(app, anchor, index == 2),
+        _ => Err("无效操作".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn devtools_script_must_be_the_launched_file() {
+        assert!(devtools_matches(
+            r#"powershell.exe -File "C:\Desktop Tools\dev-tools/DevTools.ps1" -Anchor p0,0,52,52"#
+        ));
+        assert!(devtools_matches(
+            r"powershell.exe -file C:\中文\dev-tools\DevTools.ps1"
+        ));
+        assert!(!devtools_matches(
+            r"powershell.exe -File C:\dev-tools\DevTools.ps1.bak"
+        ));
+        assert!(!devtools_matches(
+            r"powershell.exe -Command type C:\dev-tools\DevTools.ps1"
+        ));
+    }
+    #[test]
+    fn matches_only_dedicated_browser() {
+        let p = Path::new(r"C:\my notes\browser-v3");
+        assert!(profile_matches(
+            r#"chrome.exe "--user-data-dir=C:\my notes\browser-v3" --new-window"#,
+            p
+        ));
+        assert!(profile_matches(
+            r#"msedge.exe --user-data-dir="C:\my notes\browser-v3""#,
+            p
+        ));
+        assert!(!profile_matches(
+            r#"chrome.exe "--user-data-dir=C:\my notes\browser-v3-other""#,
+            p
+        ));
+        assert!(!profile_matches(
+            r#"chrome.exe "--user-data-dir=C:\my notes\browser-v3" --type=renderer"#,
+            p
+        ));
+    }
+    #[test]
+    fn notes_above_or_below_and_contained() {
+        let area = RECT {
+            left: -1200,
+            top: 0,
+            right: 0,
+            bottom: 900,
+        };
+        assert_eq!(
+            bounds(POINT { x: -100, y: 780 }, 470, 810, area, true),
+            (-470, 0, 470, 778)
+        );
+        assert_eq!(
+            bounds(POINT { x: -1199, y: 8 }, 470, 810, area, true),
+            (-1200, 62, 470, 810)
+        );
+        assert_eq!(
+            bounds(POINT { x: -600, y: 500 }, 360, 260, area, false),
+            (-754, 238, 360, 260)
+        );
+    }
+}

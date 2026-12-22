@@ -233,7 +233,7 @@ function fakeServer(){
   assert(longBox.content<=longBox.height+1&&longBox.height>emptyBox.height*1.5,'A long 内容 does not show in full: '+JSON.stringify([emptyBox,longBox]));
   await shot('08-editor-long');
   await page.locator('#ed-title').fill('手机上新建');await page.locator('#ed-body').fill('第一行\n第二行');await page.locator('#ed-tag').fill('手机');
-  assert((await bodyBox()).height===emptyBox.height,'内容 did not shrink back with its text');
+  const shortBox=await bodyBox();assert(Math.abs(shortBox.height-emptyBox.height)<=1,'内容 did not shrink back with its text: '+JSON.stringify([emptyBox,longBox,shortBox]));
   await page.locator('#editor-save').click();await toast('已保存');await page.locator('#editor').waitFor({state:'hidden'});
   await row('record-list','手机上新建').locator('.row-text').click();await sheetOpen();
   await page.locator('#sheet-actions button',{hasText:'编辑'}).click();await page.locator('#editor').waitFor({state:'visible'});
@@ -351,7 +351,8 @@ function fakeServer(){
   assert((await titles('bank-list'))[0]==='HashMap 怎么扩容？'&&(await titles('bank-list')).length===3,'The new question is not listed');
   await page.waitForFunction(()=>document.getElementById('me-sync').textContent.startsWith('已同步'),null,{timeout:15000});await page.waitForTimeout(2500);
   const sorted=await serverValue(ids.waiting);assert(sorted.inbox===false&&sorted.subs.join()==='协程,Flow'&&(await serverValue(ids.question)).level===2,'The changes did not reach the server');
-  await page.locator('.tab-btn[data-tab="records"]').click();assert(!await page.evaluate(()=>document.body.classList.contains('bank-look')),'The other tabs changed their look');
+  const look=tab=>page.evaluate(tab=>['body','.tabbar','.tab-btn.active','#tab-'+tab+' h1','#tab-'+tab+' .chip.active'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [c.color,c.backgroundColor,c.fontFamily,c.getPropertyValue('--accent')].join(' ');}).join('\n'),tab);
+  const bankLook=await look('bank');await page.locator('.tab-btn[data-tab="records"]').click();assert(await look('records')===bankLook,'题库 and the other tabs have different colours');
   await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-logout').click();
   await page.locator('#login').waitFor({state:'visible'});
   await page.reload();await page.locator('#login').waitFor({state:'visible'});

@@ -291,6 +291,26 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   await addRecord(c,'Links',async()=>{await c.locator('#body').fill(linkBody);});
   await addRecord(c,'Bank',async()=>{await c.locator('#kind').selectOption('password');await c.locator('#account').fill('qa');await c.locator('#site').fill('bank.example.com');});
   await addRecord(c,'Plain',async()=>{await c.locator('#body').fill('没有网址 app.js');});
+  // Selecting a run of one character says how long it is.
+  const runText='ble.pin\nAaaaaaaaaa111\nhello  world';
+  await addRecord(c,'Runs',async()=>{await c.locator('#body').fill(runText);});
+  await c.locator('[data-quick-filter="all"]').click();await row(c,'Runs').locator('.record-open').click();await c.locator('#read-content').waitFor({state:'visible'});
+  const runCount=c.locator('#run-count'),select=(from,to)=>c.evaluate(([from,to])=>{
+   const walker=document.createTreeWalker(document.getElementById('read-body'),NodeFilter.SHOW_TEXT),range=document.createRange();let at=0,node;
+   while((node=walker.nextNode())){const end=at+node.length;if(from>=at&&from<end)range.setStart(node,from-at);if(to>at&&to<=end)range.setEnd(node,to-at);at=end;}
+   getSelection().removeAllRanges();getSelection().addRange(range);const rect=[...range.getClientRects()].find(r=>r.width);return {text:getSelection().toString(),right:rect.right,top:rect.top};
+  },[from,to]);
+  const area=await select(9,18);assert(area.text==='a'.repeat(9),'The test selected other characters');await runCount.waitFor({state:'visible'});
+  assert(await runCount.innerText()==='连续 9 个 a','The repeated characters are counted wrongly');
+  const bubble=await runCount.boundingBox();assert(bubble.y+bubble.height<=area.top&&Math.abs(bubble.x-area.right)<12,'The count is not at the upper right of the selection');
+  if(shots)await c.screenshot({path:path.join(shots,'run-count.png')});
+  await select(8,21);await c.waitForFunction(()=>document.getElementById('run-count').textContent==='连续 9 个 a、3 个 1');
+  await select(27,29);await c.waitForFunction(()=>document.getElementById('run-count').textContent==='连续 2 个空格');
+  await select(22,27);await runCount.waitFor({state:'hidden'});
+  await select(9,18);await runCount.waitFor({state:'visible'});await c.locator('#read-title').click();await runCount.waitFor({state:'hidden'});
+  await c.locator('#edit').click();await c.locator('#body').evaluate(e=>{e.focus();e.setSelectionRange(18,21);});await c.waitForFunction(()=>!document.getElementById('run-count').hidden&&document.getElementById('run-count').textContent==='连续 3 个 1');
+  await c.keyboard.press('Escape');await runCount.waitFor({state:'hidden'});await c.locator('#read-content').waitFor({state:'visible'});await c.keyboard.press('Escape');
+  await c.locator('[data-quick-filter="all"]').click();
   await c.locator('[data-quick-filter="all"]').click();
   assert(await row(c,'Plain').getByRole('button',{name:'用默认浏览器打开链接',exact:true}).count()===0,'A record without an address offers to open a link');
   await row(c,'Links').locator('.record-open').click();await c.locator('#read-content').waitFor({state:'visible'});

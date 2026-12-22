@@ -355,8 +355,6 @@ let showDone=false;try{showDone=localStorage.getItem('tnotes-mobile-done-open')=
 function showTab(name){
  currentTab=name;
  for(const tab of ['records','todo','vault','bank','grammar','me'])$('tab-'+tab).hidden=tab!==name;
- // 题库 wears its own colours, its sheet and editor too.
- document.body.classList.toggle('bank-look',name==='bank');
  if(name==='grammar'){renderGrammar();void loadGrammar();}
  document.querySelectorAll('.tab-btn').forEach(b=>{const active=b.dataset.tab===name;b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false');});
  if(name==='me'){meView='home';$('me-home').hidden=false;$('me-sub').hidden=true;}

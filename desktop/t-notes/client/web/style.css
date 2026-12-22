@@ -73,6 +73,8 @@ pre.code{margin:0;padding:10px 12px 12px 8px;font-family:var(--mono);font-size:1
 @media(max-width:530px){body.library #workspace{overflow-y:auto}}
 /* Deleting all to-dos of the chosen tag: red, at the end of the tag row, and kept in view while the row scrolls. */
 .todo-tags button.todo-tag-delete{position:sticky;right:0;margin-left:auto;background:#fff;color:#b53b3b;border:1px solid #f0caca;box-shadow:-10px 0 8px #fff,16px 0 0 #fff}.todo-tags{scroll-padding-inline:16px 140px}.todo-tags button.todo-tag-delete:hover{background:#fdf1f1}.todo-tag-delete svg{width:13px;height:13px}
+/* How many times a selected character repeats, at the upper right of the selection. */
+#run-count{position:fixed;z-index:45;padding:2px 9px;border-radius:5px;background:#202b30;color:#fff;font-size:12px;line-height:20px;white-space:pre;pointer-events:none;user-select:none;box-shadow:0 2px 8px #0000002e}
 /* The right-click menu on list rows and to-do tags; the row it belongs to stays highlighted while it is open. */
 .row-menu{position:fixed;z-index:40;display:flex;flex-direction:column;min-width:150px;padding:5px;background:#fff;border:1px solid var(--line);border-radius:7px;box-shadow:0 8px 24px #0000002e}
 .row-menu button{justify-content:flex-start;gap:8px;border:0;border-radius:5px;background:transparent;min-height:34px;padding:6px 10px;font-size:13px;white-space:nowrap}.row-menu svg{width:15px;height:15px}
@@ -156,80 +158,54 @@ button.g-lesson-head{width:100%;justify-content:flex-start;gap:10px;border:0;bor
 .g-body .md-h{scroll-margin-top:12px}.g-flash{animation:g-flash 1.8s ease-out}@keyframes g-flash{from{background:#fff1b8}to{background:transparent}}
 /* kte keeps each code line whole with its // comment; a narrow window scrolls the block sideways instead of breaking lines. */
 .g-body .md-pre{white-space:pre;overflow-wrap:normal;overflow-x:auto}
-/* 题库. While it is open the whole window wears its own colours: warm paper, dark ink, clay for what can be pressed, and a
-   serif face for questions and headings. The other pages keep theirs. */
-:root{--paper:#fff;--ink:#202b30;--clay:#2563eb;--serif:Georgia,'Times New Roman','Microsoft YaHei',serif}
-body.bank-look{--accent:#b5532f;--line:#e6e2d6;--muted:#73716a;--tint:#f3e7df;--paper:#faf9f5;--ink:#141413;--clay:#d97757;--soft:#f0eee6;color:var(--ink);background:var(--paper)}
-body.bank-look :is(.appbar,footer,.todo-add,.quick-search input,.record.active){background:var(--paper)}
-body.bank-look .brand{background:var(--clay);color:#fff}
-body.bank-look :where(button:not(.primary,.text),input,textarea,select){background-color:#fff;border-color:var(--line);color:var(--ink)}
-body.bank-look :where(.appbar,footer,.recent-heading,.searchbar,.sidebar,.record,.editor-top) button:where(:not(.primary)){background:transparent}
-body.bank-look :is(.searchbar input,.kind-label){background:transparent}
-body.bank-look button:where(:not(.primary)):hover:where(:not(:disabled)){background-color:var(--soft)}body.bank-look button.text{color:var(--accent)}
-body.bank-look button.primary{border-radius:8px}body.bank-look button.primary:hover{background:#9f4727}
-body.bank-look :is(button,input,textarea,select):focus-visible{outline-color:var(--clay)}
-body.bank-look :is(input,textarea,select){border-radius:8px}body.bank-look .editor-actions button{border-radius:9px}
-body.bank-look .editor-actions button:hover:not(:disabled),body.bank-look .editor-actions button[aria-pressed=true]{background:var(--tint);border-color:#e5c9ba;color:var(--accent)}
-body.bank-look .quick-filters button{background:var(--soft);border:0}body.bank-look .quick-filters button.active,body.bank-look .todo-tags button.active{background:var(--tint);color:var(--accent)}
-body.bank-look .todo-tags button{background:var(--soft);border:0}body.bank-look .web-link:hover{color:#8f3f22}
-body.bank-look dialog{background:var(--paper);border-radius:14px}body.bank-look .row-menu{background:#fff;border-radius:10px}
-/* The three columns: categories, questions, the answer. */
-body.library.bank-look #workspace{grid-template-columns:216px 300px minmax(0,1fr)}
-body.library.bank-look .sidebar{background:#f5f4ed;border-color:var(--line)}body.library.bank-look .sidebar>button.active{background:transparent;color:var(--ink);font-weight:600}
-body.library.bank-look .index{border-color:var(--line)}body.library.bank-look .editor{--read-max:780px;padding:26px 34px 20px}
-body.library.bank-look .tag-search{display:none}
+/* 题库: the colours of the other pages, in three columns: categories, questions, the answer. */
+body.library.bank-open #workspace{grid-template-columns:216px 300px minmax(0,1fr)}
+body.library.bank-open .sidebar>button.active{background:transparent;font-weight:600}
+body.library.bank-open .editor{--read-max:780px;padding:26px 34px 20px}
+body.library.bank-open .tag-search{display:none}
 .bank-tree{margin:0 0 8px 12px;padding-left:6px;border-left:1px solid var(--line)}
-.bank-node{position:relative;display:flex;align-items:center;border-radius:7px;min-width:0}.bank-node:hover{background:#ebe8dd}.bank-node.active{background:#e8e4d6}.bank-node.active .bank-name{font-weight:600}
-.bank-node.menu-target{box-shadow:0 0 0 1px var(--clay) inset}
+.bank-node{position:relative;display:flex;align-items:center;border-radius:5px;min-width:0}.bank-node:hover{background:#eaeef0}.bank-node.active{background:#fff}.sidebar .bank-node.active button.bank-name{color:var(--accent);font-weight:600}
+.bank-node.menu-target{box-shadow:0 0 0 1px var(--accent) inset}
 .sidebar .bank-node button{min-height:30px;margin:0;border:0}.sidebar .bank-node button.bank-name{flex:1;min-width:0;padding:4px 8px 4px 7px;gap:7px;justify-content:flex-start;font-size:13px}
 .sidebar .bank-node button:is(.bank-fold,.bank-more){flex:none;width:22px;padding:0;justify-content:center;color:var(--muted)}.bank-node:has(.bank-fold) .bank-name{padding-left:2px!important}
 .sidebar .bank-node button:hover{background:transparent!important}.bank-name span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bank-name small{margin-left:auto;padding-left:6px;font-size:11px;font-weight:400;color:var(--muted)}.bank-name small.zero{opacity:.45}
-.bank-node svg{width:14px;height:14px;color:var(--muted)}.sidebar .bank-node button.bank-more{position:absolute;right:3px;opacity:0}.bank-node:hover .bank-more,.sidebar .bank-node button.bank-more:focus-visible{opacity:1!important}.bank-node:has(.bank-more):is(:hover,:has(.bank-more:focus-visible)) small{visibility:hidden}.bank-node.depth-1{margin-left:22px}.bank-node.depth-1 .bank-name{color:#4a4843!important}
+.bank-node svg{width:14px;height:14px;color:var(--muted)}.bank-node.active .bank-name svg{color:inherit}.sidebar .bank-node button.bank-more{position:absolute;right:3px;opacity:0}.bank-node:hover .bank-more,.sidebar .bank-node button.bank-more:focus-visible{opacity:1!important}.bank-node:has(.bank-more):is(:hover,:has(.bank-more:focus-visible)) small{visibility:hidden}.bank-node.depth-1{margin-left:22px}
 .sidebar .bank-tree button.bank-add{min-height:30px;margin:2px 0 0;padding:4px 8px;font-size:12px;color:var(--muted)}
 .bank-head{padding:0 14px 10px;border-bottom:1px solid var(--line)}.bank-head-line{display:flex;align-items:center;gap:8px;min-width:0}.bank-head-line+.bank-head-line{margin-top:8px}
-#bank-place{min-width:0;font-family:var(--serif);font-size:16px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#bank-count{flex:none;font-size:12px;color:var(--muted)}
-.bank-segment{display:flex;padding:2px;border-radius:8px;background:var(--soft)}body.bank-look .bank-segment button{min-height:26px;padding:2px 9px;border:0;border-radius:6px;background:transparent;font-size:12px;color:#5b5952}body.bank-look .bank-segment button.active{background:#fff;color:var(--ink);box-shadow:0 1px 2px #0000001f}
-#bank-level{margin-left:auto;padding:3px 4px;min-height:30px;font-size:12px;color:var(--muted)}#bank-level.chosen{color:var(--accent);border-color:var(--clay)}
+#bank-place{min-width:0;font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#bank-count{flex:none;font-size:12px;color:var(--muted)}
+.bank-segment{display:flex;padding:2px;border-radius:6px;background:#f3f5f7}.bank-segment button{min-height:26px;padding:2px 9px;border:0;border-radius:5px;background:transparent;font-size:12px;color:var(--muted)}.bank-segment button.active{background:#fff;color:var(--accent);box-shadow:0 1px 2px #0000001f}
+#bank-level{margin-left:auto;padding:3px 4px;min-height:30px;font-size:12px;color:var(--muted)}#bank-level.chosen{color:var(--accent);border-color:var(--accent)}
 .bank-quick .todo-tags{padding-bottom:8px}
 .record.question{min-height:0}.record.question strong{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-weight:500;line-height:1.5}
 .record.question .record-open{min-height:0;padding:12px 14px}.record.question .record-open>div{flex:1}.record.question .record-actions:empty{display:none}
-body.bank-look .record.question.active{background:#f0ede2}body.bank-look.quick-list:not(.library) .record.question.active{background:transparent}body.bank-look .record.question:hover{background:#f5f3ea}
 .bank-mark{display:inline-flex;align-items:center;gap:4px;margin-right:7px}.bank-mark::before,.level-row button::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--mark)}
 .level-0{--mark:#c2453b}.level-1{--mark:#d19a2a}.level-2{--mark:#4f8a5b}
 /* The question and its answer. */
 .read-bank{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-bottom:12px}
-.read-bank button.bank-crumb,body.bank-look .read-bank button.bank-crumb{min-height:26px;padding:2px 11px;border:0;border-radius:13px;background:var(--tint);color:var(--accent);font-size:12px}
-.bank-pill{padding:0 10px;border-radius:13px;background:#efede4;color:#56544d;font-size:12px;line-height:26px}.read-bank .g-source{line-height:22px;border-radius:11px;padding:0 9px}
-.read-inbox{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:18px;padding:11px 14px;border:1px solid #ead9c4;border-radius:12px;background:#fbf3e6;font-size:13px}
+.read-bank button.bank-crumb{min-height:26px;padding:2px 11px;border:0;border-radius:13px;background:var(--tint);color:var(--accent);font-size:12px}
+.bank-pill{padding:0 10px;border-radius:13px;background:#f3f5f7;color:#4b5963;font-size:12px;line-height:26px}.read-bank .g-source{line-height:22px;border-radius:11px;padding:0 9px}
+.read-inbox{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:18px;padding:11px 14px;border:1px solid #c7d7fb;border-radius:6px;background:var(--tint);font-size:13px}
 .read-inbox>div{display:flex;gap:6px}.read-inbox button{min-height:32px;padding:4px 12px;font-size:13px}
-#read-bank:not([hidden])~#read-title{font-family:var(--serif);font-size:25px;font-weight:600;line-height:1.4}
-.bank-answer{white-space:normal!important;font-size:15.5px;line-height:1.8!important;color:#262624}
-.bank-answer .bank-p{margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}.bank-answer .md-h{font-family:var(--serif);color:#141413;margin:26px 0 10px}.bank-answer>.md-h:first-child{margin-top:0}
-.bank-answer .md-h1{font-size:21px}.bank-answer .md-h2{font-size:19px}.bank-answer .md-h3{font-size:16.5px}
-.bank-answer .md-hr{margin:22px 0;border-color:#e6e2d6}.bank-answer strong{font-weight:600;color:#141413}
-.bank-list{margin:0 0 14px;padding-left:26px}.bank-list li{margin:5px 0;padding-left:3px}.bank-list li::marker{color:#8b887d}.bank-list li>.bank-p{margin:0 0 6px}.bank-list .bank-list{margin:4px 0 6px}
-.bank-quote{margin:0 0 14px;padding:2px 0 2px 16px;border-left:3px solid #ddd8c8;color:#5b5952}.bank-quote>:last-child{margin-bottom:0}
-.bank-answer .md-code{padding:1px 5px;border:1px solid #e6e2d6;border-radius:5px;background:#f5f3ec;color:#99391c;font-size:.87em}
-.bank-answer .md-table-wrap{margin:4px 0 18px;border:0;border-radius:0}.bank-answer .md-table{font-size:14.5px}
-.bank-answer .md-table th{padding:8px 12px 8px 0;background:none;border-bottom:1px solid #c9c4b4;color:#141413;font-size:14px}.bank-answer .md-table td{padding:9px 12px 9px 0;border-bottom:1px solid #e9e6db}.bank-answer .md-table tbody tr:hover td{background:none}
-/* A code block: its language and a copy button above, the code never wrapped, the colours of a light editor theme. */
-.bank-code{margin:4px 0 18px;border:1px solid #e3dfd2;border-radius:11px;background:#fff;overflow:hidden}
-.bank-code-head{display:flex;align-items:center;justify-content:space-between;min-height:34px;padding:2px 6px 0 15px;font-size:12px;color:#73716a}
-.bank-code-copy,body.bank-look .bank-code-copy{min-height:26px;padding:2px 9px;border:0;border-radius:6px;background:transparent;color:#73716a;font-size:12px}.bank-code-copy:hover{background:#f0eee6!important;color:#141413}
-.bank-pre{margin:0;padding:4px 16px 14px;overflow-x:auto;white-space:pre;font-family:var(--mono);font-size:13px;line-height:1.65;color:#383a42;tab-size:4}
-.bank-pre:focus-visible{outline:2px solid #d97757;outline-offset:-2px;border-radius:10px}
-.bank-pre .tk-comment{color:#8e908c;font-style:italic}.bank-pre .tk-string{color:#50803a}.bank-pre :is(.tk-key,.tk-attr){color:#986801}.bank-pre :is(.tk-number,.tk-literal){color:#b76b01}
-.bank-pre .tk-keyword{color:#a626a4}.bank-pre .tk-variable{color:#c8412f}.bank-pre .tk-func{color:#3568d4}.bank-pre .tk-type{color:#a86a00;font-weight:400}.bank-pre .tk-tag{color:#c8412f;font-weight:400}.bank-pre .tk-punct{color:#6b6d75}
+.bank-answer{white-space:normal!important;font-size:15px;line-height:1.8!important}
+.bank-answer .bank-p{margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}.bank-answer .md-h{margin:24px 0 10px}.bank-answer>.md-h:first-child{margin-top:0}
+.bank-answer .md-hr{margin:22px 0}.bank-answer strong{font-weight:600}.bank-answer .md-table-wrap{margin:4px 0 18px}
+.bank-list{margin:0 0 14px;padding-left:26px}.bank-list li{margin:5px 0;padding-left:3px}.bank-list li::marker{color:var(--muted)}.bank-list li>.bank-p{margin:0 0 6px}.bank-list .bank-list{margin:4px 0 6px}
+.bank-quote{margin:0 0 14px;padding:2px 0 2px 16px;border-left:3px solid var(--line);color:var(--muted)}.bank-quote>:last-child{margin-bottom:0}
+/* A code block: its language and a copy button above, the code never wrapped. */
+.bank-code{margin:4px 0 18px;border:1px solid var(--line);border-radius:6px;background:#f7f9fa;overflow:hidden}
+.bank-code-head{display:flex;align-items:center;justify-content:space-between;min-height:34px;padding:2px 6px 2px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+.bank-code-copy{min-height:26px;padding:2px 9px;border:0;background:transparent;color:var(--muted);font-size:12px}.bank-code-copy:hover{background:var(--tint);color:var(--accent)}
+.bank-pre{margin:0;padding:10px 14px 12px;overflow-x:auto;white-space:pre;font-family:var(--mono);font-size:13px;line-height:1.65;tab-size:4}
+.bank-pre:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:5px}
 /* How well it is known, right above the buttons. */
 .level-row{flex:none;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;max-width:var(--read-max,none);margin:12px auto 0}.level-row .muted{margin-right:4px}
-.level-row button{gap:6px;min-height:32px;padding:4px 14px;border-radius:16px;font-size:13px}.level-row button.active,body.bank-look .level-row button.active{border-color:var(--mark);background:#fff;box-shadow:0 0 0 1px var(--mark) inset;font-weight:600}
+.level-row button{gap:6px;min-height:32px;padding:4px 14px;border-radius:16px;font-size:13px}.level-row button.active{border-color:var(--mark);background:#fff;box-shadow:0 0 0 1px var(--mark) inset;font-weight:600}
 .level-row+.editor-actions{border-top:0;padding-top:0}
 /* Choosing a category while writing and in 改分类. */
 .bank-field{margin-bottom:13px}.bank-label{display:block;margin-bottom:6px;font-size:12px;color:var(--muted)}.bank-label small{margin-left:7px;opacity:.8}
-.bank-chips{display:flex;flex-wrap:wrap;gap:6px}.bank-chip,body.bank-look .bank-chip{min-height:30px;padding:3px 12px;border:1px solid var(--line);border-radius:15px;background:#fff;font-size:13px}
-.bank-chip.active,body.bank-look .bank-chip.active{border-color:var(--clay);background:var(--tint);color:var(--accent);font-weight:600}.bank-chip.add,body.bank-look .bank-chip.add{border-style:dashed;color:var(--muted);background:transparent}
+.bank-chips{display:flex;flex-wrap:wrap;gap:6px}.bank-chip{min-height:30px;padding:3px 12px;border:1px solid var(--line);border-radius:15px;background:#fff;font-size:13px}
+.bank-chip.active{border-color:var(--accent);background:var(--tint);color:var(--accent);font-weight:600}.bank-chip.add{border-style:dashed;color:var(--muted);background:transparent}
 .bank-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative;z-index:1;margin:0 0 -26px 40px}.bank-tools button{min-height:28px;padding:2px 8px;font-size:12px}.bank-tools svg{width:15px;height:15px}
 .dialog-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.small-dialog{width:min(360px,calc(100% - 28px))}.small-dialog input{margin-top:8px}
-@media(max-width:780px){body.library.bank-look #workspace{grid-template-columns:230px minmax(0,1fr)}.bank-tree{width:100%;margin:4px 0;border:0;display:flex;flex-wrap:wrap;gap:2px}body.library .sidebar .bank-node button{font-size:12px}}
-@media(max-width:530px){body.library.bank-look #workspace{display:block}body.library.bank-look .editor{padding:14px}}
-@container (max-width:560px){.bank-answer .md-table th{padding:8px 0}.bank-answer .md-table td{padding:3px 0;border:0}}
+@media(max-width:780px){body.library.bank-open #workspace{grid-template-columns:230px minmax(0,1fr)}.bank-tree{width:100%;margin:4px 0;border:0;display:flex;flex-wrap:wrap;gap:2px}body.library .sidebar .bank-node button{font-size:12px}}
+@media(max-width:530px){body.library.bank-open #workspace{display:block}body.library.bank-open .editor{padding:14px}}

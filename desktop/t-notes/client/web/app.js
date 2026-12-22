@@ -1,5 +1,5 @@
 import {derive,restore,encrypt,decrypt,randomSalt} from './crypto.js';
-import {detectLang,firstLink,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,setLinkOpener,shortTime,tabCells} from './rich.js';
+import {detectLang,firstLink,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
 import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,types} from './bank.js';
 const $=id=>document.getElementById(id);
@@ -503,7 +503,7 @@ function renderGrammar(){
 function renderList(){
  syncCategoryButtons();if(inBank())checkPlace();
  const grammarLibrary=library&&filter==='grammar',grammarQuick=!library&&quickFilter==='grammar';
- document.body.classList.toggle('bank-look',inBank());
+ document.body.classList.toggle('bank-open',inBank());
  document.body.classList.toggle('grammar-library',grammarLibrary);
  for(const [id,shown] of [['record-list',!grammarLibrary],['grammar-days',grammarLibrary],['grammar-page',grammarLibrary],['new-record',!grammarLibrary],['recent-list',!grammarQuick],['grammar-quick',grammarQuick],['quick-new',!grammarQuick]])$(id).hidden=!shown;
  // A tag filter whose to-dos are all gone shows everything again.
@@ -989,6 +989,22 @@ document.addEventListener('keydown',event=>{
  buttons[next]?.focus();
 },true);
 document.addEventListener('scroll',closeRowMenu,true);window.addEventListener('blur',closeRowMenu);window.addEventListener('resize',closeRowMenu);
+// Selecting a run of one character says how long it is, in a bubble at the upper right of the selection (of the box while
+// writing: the place of the text inside it is not known). A hidden password is not counted.
+function showRuns(){
+ const box=$('run-count'),field=document.activeElement,typing=!!field?.matches('textarea,input')&&field.selectionStart<field.selectionEnd,selection=getSelection();
+ const runs=field?.type==='password'?[]:sameRuns(typing?field.value.slice(field.selectionStart,field.selectionEnd):selection.toString());
+ const area=!runs.length?null:typing?field.getBoundingClientRect():[...selection.getRangeAt(0).getClientRects()].find(rect=>rect.width);
+ box.hidden=!area;if(!area)return;
+ const host=document.querySelector('dialog[open]')||document.body;if(box.parentElement!==host)host.append(box);
+ box.textContent='连续 '+runs.map(({char,count})=>count+' 个'+(char.trim()?' '+char:'空格')).join('、');
+ const {width,height}=box.getBoundingClientRect(),above=area.top-height-4;
+ box.style.left=Math.max(4,Math.min(typing?area.right-width:area.right-6,innerWidth-width-4))+'px';
+ box.style.top=(above<4?area.bottom+4:above)+'px';
+}
+let runsFrame=0;
+document.addEventListener('selectionchange',()=>{cancelAnimationFrame(runsFrame);runsFrame=requestAnimationFrame(showRuns);});
+for(const [target,type] of [[document,'scroll'],[document,'focusout'],[window,'resize']])target.addEventListener(type,()=>{$('run-count').hidden=true;},true);
 // The add box grows with its text up to about seven lines, then scrolls.
 function fitTodoBox(box){box.style.height='';if(box.value&&box.scrollHeight>box.clientHeight)box.style.height=Math.min(box.scrollHeight,180)+'px';}
 // A typed title is the to-do's title and the text box, all of it, its note. Without one, pasted text keeps its line

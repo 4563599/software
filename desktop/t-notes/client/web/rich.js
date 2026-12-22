@@ -406,4 +406,13 @@ function shortTime(ms){
  return d.getFullYear()===now.getFullYear()?(d.getMonth()+1)+'月'+d.getDate()+'日 '+hm:d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日';
 }
 function promptVariables(template){return [...new Set([...(template||'').matchAll(/\{\{([^{}]+)\}\}/g)].map(m=>m[1]))];}
-export {codeTokens,detectLang,fenceFormats,firstLink,formatNames,formatOf,formats,htmlToMarkdown,linkTarget,pasteRich,plainText,promptVariables,renderCode,renderInline,renderLinked,renderRich,renderSite,richPaste,shortTime,splitRow,tabCells,tableBlock,tableRule,tabsToMarkdown};
+// The runs of one repeated character in a selected piece of a line, longest first: all of it from two characters on, or
+// the runs of three and more (at most three of them, spaces left out) when the selection holds other characters too.
+function sameRuns(text){
+ text=text.replace(/^[\r\n]+|[\r\n]+$/g,'');if(/[\r\n]/.test(text))return [];
+ const runs=[];
+ for(const char of text){const last=runs.at(-1);if(last?.char===char)last.count++;else runs.push({char,count:1});}
+ if(runs.length===1)return runs[0].count>1?runs:[];
+ return runs.filter(({char,count})=>count>2&&char.trim()).sort((a,b)=>b.count-a.count).slice(0,3);
+}
+export {sameRuns,codeTokens,detectLang,fenceFormats,firstLink,formatNames,formatOf,formats,htmlToMarkdown,linkTarget,pasteRich,plainText,promptVariables,renderCode,renderInline,renderLinked,renderRich,renderSite,richPaste,shortTime,splitRow,tabCells,tableBlock,tableRule,tabsToMarkdown};

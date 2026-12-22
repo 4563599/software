@@ -197,7 +197,9 @@ async function twoComputers(browser){
   await a.setViewportSize({width:1320,height:880});await a.locator('#view').click();
 
   // 待整理: the named place is taken, otherwise one is guessed; keeping it moves on to the next one.
-  assert(await a.locator('body').evaluate(e=>e.classList.contains('bank-look')&&e.classList.contains('library')),'The bank did not open in the library');
+  assert(await a.locator('body').evaluate(e=>e.classList.contains('bank-open')&&e.classList.contains('library')),'The bank did not open in the library');
+  const look=()=>a.evaluate(()=>['body','.appbar','.brand','.sidebar','.index','#read-title'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [s,c.color,c.backgroundColor,c.borderColor,c.fontFamily,c.getPropertyValue('--accent')].join(' ');}));
+  const bankLook=await look();
   await a.locator('#record-list .record-open').nth(1).click();
   assert((await text('#read-inbox-text')).includes('Java › 面向对象')&&(await text('#read-bank')).includes('Claude'),'No place was suggested');
   same(await texts('#read-body .bank-code-head span'),['Java','Kotlin'],'Code languages were not named');
@@ -259,7 +261,8 @@ async function twoComputers(browser){
   await node('全部题目').locator('.bank-name').click();same((await titles()).length,4,'A question got lost');
   // The list of categories is never a record of its own, and questions stay out of the other lists.
   await a.locator('[data-filter="all"]').click();same(await titles(),[],'Questions show among the notes');
-  assert(!await a.locator('body').evaluate(e=>e.classList.contains('bank-look')),'The other pages changed their look');
+  assert(!await a.locator('body').evaluate(e=>e.classList.contains('bank-open')),'The other pages took over the columns of the bank');
+  same(await look(),bankLook,'The bank and the other pages have different colours');
   await a.locator('[data-filter="trash"]').click();same(await titles(),[],'The category list shows in the trash');
   await a.locator('[data-filter="question"]').click();
 

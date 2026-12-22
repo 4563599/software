@@ -49,7 +49,7 @@ try {
         powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File .\android\tests\bridge.tests.ps1
         if ($LASTEXITCODE) { throw 'Android bridge test failed.' }
     }
-    if (!$NoPackage) { & .\Package.ps1 -Offline:$Offline }
+    if (!$NoPackage) { & .\Package.ps1 }
 } finally {
     Pop-Location
     $env:PATH=$originalPath

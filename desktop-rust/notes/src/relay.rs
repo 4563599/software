@@ -188,6 +188,33 @@ impl Relay {
         Ok((status, body))
     }
 
+    /// One request of the AI records sync, which has its own way of trying again. Fails only when the server
+    /// cannot be reached. An answer that is no JSON counts as empty.
+    pub async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        token: Option<&str>,
+    ) -> io::Result<(u16, Value)> {
+        // Up to 200 KB either way, on a line that may be slow.
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.origin))
+            .timeout(Duration::from_secs(60))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            request = request.body(serde_json::to_vec(body)?);
+        }
+        let request = request.build().map_err(io::Error::other)?;
+        let answer = self.once(request).await;
+        let (status, body) = answer.map_err(|failure| io::Error::other(failure.code))?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
     pub async fn send(
         &self,
         method: &Method,

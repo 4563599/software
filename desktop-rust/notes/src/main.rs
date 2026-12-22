@@ -1,8 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod archive;
+mod blobs;
+mod codex;
+mod files;
+mod grammar;
 mod relay;
+mod sqlite;
 mod store;
+mod sync;
 mod windows;
 mod worker;
 
@@ -37,7 +43,7 @@ struct Backend {
     open_log: Option<PathBuf>,
     enrollment: PathBuf,
     store: Arc<Mutex<Store>>,
-    relay: Option<Relay>,
+    relay: Option<Arc<Relay>>,
     worker: Option<Worker>,
 }
 
@@ -166,11 +172,12 @@ impl Backend {
             ));
         }
         if path == "/api/grammar" && method == Method::GET {
-            let result = match &self.worker {
+            let page = match &self.worker {
                 Some(worker) => worker.lessons().await?,
-                None => json!({"lessons":[], "updating":false}),
+                None => r#"{"lessons":[],"updating":false}"#.to_owned(),
             };
-            return Ok(reply(200, &result));
+            let json = "application/json; charset=utf-8";
+            return Ok(response(200, json, page.into_bytes()));
         }
         let bytes = match timeout(Duration::from_secs(15), to_bytes(body, LIMIT)).await {
             Ok(Ok(bytes)) => bytes,
@@ -285,7 +292,7 @@ async fn run() -> io::Result<()> {
             client.join("server.json")
         }
     });
-    let relay = Relay::load(&config, &data)?;
+    let relay = Relay::load(&config, &data)?.map(Arc::new);
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|_| io::Error::other("Cannot generate token"))?;
     let csrf = secret
@@ -294,14 +301,7 @@ async fn run() -> io::Result<()> {
         .collect::<String>();
     let store = Arc::new(Mutex::new(Store::load(data.clone(), backup)?));
     let worker = if normal || env_path("TNOTES_AI_RECORDS").is_some() {
-        Some(Worker::start(
-            &client,
-            &data,
-            &config,
-            &origin,
-            &csrf,
-            relay.as_ref().map(|r| r.origin.as_str()),
-        ))
+        Some(Worker::start(store.clone(), relay.clone()))
     } else {
         None
     };
@@ -336,6 +336,23 @@ async fn run() -> io::Result<()> {
 // One local page and a few timers: a single thread is enough, disk work goes to helper threads.
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    // The AI records window has Codex's conversations exported before it loads.
+    let mut arguments = env::args_os().skip(1);
+    if arguments.next().is_some_and(|name| name == "export-codex") {
+        let sessions = arguments.next().map(PathBuf::from);
+        let exported = match sessions.filter(|path| path.is_absolute()) {
+            Some(sessions) => codex::export(&sessions),
+            None => Err(io::Error::other("Expected the sessions folder")),
+        };
+        match exported {
+            Ok(written) => println!("{written}"),
+            Err(error) => {
+                eprintln!("Codex export failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Err(error) = run().await {
         eprintln!("TNotes startup failed ({:?})", error.kind());
         std::process::exit(1);

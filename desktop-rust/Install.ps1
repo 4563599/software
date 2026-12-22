@@ -33,8 +33,7 @@ $knownTasks = @{
 }
 $required = @('Install.ps1', 'Restore.ps1', 'bin\desktop-tools.exe', 'bin\tnotes-backend.exe',
     'bin\desktop-android.exe', 'bin\desktop_logs.dll', 'desktop\icons\desktop-tools.ico',
-    'desktop\t-notes\runtime\node.exe', 'desktop\t-notes\client\web\index.html',
-    'desktop\dev-tools\DevTools.ps1', 'desktop\dev-tools\RustLogs.cs.txt', 'desktop\licenses\NODE-LICENSE.txt')
+    'desktop\t-notes\client\web\index.html', 'desktop\dev-tools\DevTools.ps1', 'desktop\dev-tools\RustLogs.cs.txt')
 
 function Read-InstallJson([string]$Path) {
     ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path))

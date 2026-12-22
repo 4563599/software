@@ -4,23 +4,22 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, Local};
 use desktop_logs::chat;
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use flate2::{read::GzDecoder, Compression};
 use regex::{Captures, Regex};
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 
 use crate::env_path;
+use crate::files::{self, UNIX_TICKS};
 
 // ChatArchive.ArchiveFormat in AiRecords.cs.txt.
 const FORMAT: i32 = 2;
-// .NET counts 100 ns ticks from the year 1.
-const UNIX_TICKS: i64 = 621_355_968_000_000_000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -68,7 +67,7 @@ struct Known {
     records: Vec<IgnoredAny>,
 }
 
-/// The same folder as ChatArchive.RecordsRoot and recordsRoot in ai-sync.cjs.
+/// The same folder as ChatArchive.RecordsRoot.
 pub fn records_root() -> Option<PathBuf> {
     if let Some(custom) = env_path("TNOTES_AI_RECORDS").filter(|path| path.is_absolute()) {
         return Some(custom);
@@ -171,7 +170,8 @@ impl Archiver {
             format: FORMAT,
             records,
         };
-        write(&target, &serde_json::to_vec(&archive)?)?;
+        let json = serde_json::to_vec(&archive)?;
+        files::replace(&target, &files::gzip(&json, Compression::default())?)?;
         Ok(true)
     }
 }
@@ -187,30 +187,6 @@ fn known(file: &Path) -> io::Result<Known> {
     let mut json = Vec::new();
     GzDecoder::new(File::open(file)?).read_to_end(&mut json)?;
     Ok(serde_json::from_slice(&json)?)
-}
-
-// Written beside the target and swapped in, so the sync never picks up half a file.
-fn write(target: &Path, json: &[u8]) -> io::Result<()> {
-    let mut temp = target.as_os_str().to_owned();
-    temp.push(format!(".{}.tmp", std::process::id()));
-    let temp = PathBuf::from(temp);
-    let result = (|| {
-        let mut output = GzEncoder::new(File::create(&temp)?, Compression::default());
-        output.write_all(json)?;
-        output.finish()?;
-        // The records window may be reading the old file for a moment.
-        for _ in 0..8 {
-            if fs::rename(&temp, target).is_ok() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        fs::rename(&temp, target)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
 }
 
 fn record(round: chat::Round) -> Option<Record> {

@@ -8,6 +8,8 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::blobs::Key;
+use crate::sync::Credentials;
 use crate::windows::session_bytes;
 use crate::{error, reply, ApiResult};
 
@@ -162,19 +164,51 @@ impl Store {
             })
     }
 
+    fn remembered(&self) -> io::Result<Option<Value>> {
+        let file = self.data.join("remembered-session.dpapi");
+        if !file.try_exists()? {
+            return Ok(None);
+        }
+        let encrypted = STANDARD
+            .decode(fs::read_to_string(&file)?.trim())
+            .map_err(|_| io::Error::other("Invalid protected session"))?;
+        let raw = session_bytes(&encrypted, false)?;
+        Ok(Some(serde_json::from_slice(&raw)?))
+    }
+
+    /// The remembered login for the AI records sync, or why there is none.
+    pub fn credentials(&self) -> Result<Credentials, &'static str> {
+        const MISMATCH: &str = "随手记的登录记忆和资料库不一致，请重新登录随手记";
+        let profile = &self.cache["data"]["profile"];
+        let Some(vault) = profile["id"].as_str() else {
+            return Err("随手记还没有登录过，暂不同步");
+        };
+        let session = self.remembered().map_err(|_| MISMATCH)?;
+        let session =
+            session.ok_or("随手记没有记住登录，暂不同步（登录随手记时勾选“记住这台电脑”即可）")?;
+        if !self.valid_session(&session) {
+            return Err(MISMATCH);
+        }
+        let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
+        let mut key = Key::default();
+        let size = STANDARD.decode_slice(text(&session["encryptionKey"]), &mut key[..]);
+        if size != Ok(key.len()) {
+            return Err(MISMATCH);
+        }
+        Ok(Credentials {
+            key,
+            auth: text(&session["auth"]),
+            vault: vault.to_owned(),
+            name: text(&profile["name"]),
+        })
+    }
+
     fn session(&self, method: &Method, input: Value) -> ApiResult {
         let file = self.data.join("remembered-session.dpapi");
         match *method {
             Method::GET => {
-                if !file.try_exists()? {
-                    return Ok(reply(200, &json!({"session":null})));
-                }
-                let encrypted = STANDARD
-                    .decode(fs::read_to_string(&file)?.trim())
-                    .map_err(|_| io::Error::other("Invalid protected session"))?;
-                let raw = session_bytes(&encrypted, false)?;
-                let session: Value = serde_json::from_slice(&raw)?;
-                if !self.valid_session(&session) {
+                let session = self.remembered()?;
+                if session.as_ref().is_some_and(|s| !self.valid_session(s)) {
                     return Ok(error(409, "本机登录记忆与资料库不匹配，请重新登录"));
                 }
                 Ok(reply(200, &json!({"session":session})))

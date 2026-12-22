@@ -70,7 +70,7 @@ namespace Codex.AiRecords
     public sealed class ChatSessionArchive
     {
         // Machine: the computer whose Claude transcript this is (archives synced from another computer keep its name).
-        // Source: "Codex" for conversations exported from Codex (t-notes\client\codex-records.cjs); empty means Claude.
+        // Source: "Codex" for conversations exported from Codex (see ExportCodex); empty means Claude.
         public string Session = "", Project = "", Title = "", Cwd = "", Transcript = "", Machine = "", Source = "";
         public long Length;
         public long Written;
@@ -94,7 +94,7 @@ namespace Codex.AiRecords
         }
 
         // Where the records are kept: TNOTES_AI_RECORDS when set, else E:\AIRecords on a computer with an E: drive,
-        // else beside the notes data. The notes backend (t-notes\client\ai-sync.cjs) syncs this folder with the same rule.
+        // else beside the notes data. The notes backend syncs this folder with the same rule.
         public static string RecordsRoot
         {
             get
@@ -223,8 +223,8 @@ namespace Codex.AiRecords
             return bytes >= 1024 * 1024 ? (bytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB" : Math.Max(1, (bytes + 512) / 1024) + " KB";
         }
 
-        // t-notes\client\codex-records.cjs, set by ai-records.ps1. Codex keeps its conversations in SQLite, which this
-        // code cannot read, so Node (already needed by the notes backend) exports them as archives first.
+        // Codex keeps its conversations in SQLite, which this code cannot read: the Rust notes backend exports them as
+        // archives first, or t-notes\client\codex-records.cjs run by Node without it. Set by ai-records.ps1.
         public static string CodexExporter = "";
 
         private static void ExportCodex(Action<string> progress)
@@ -233,13 +233,9 @@ namespace Codex.AiRecords
             if (progress != null) progress("正在读取 Codex 对话记录…");
             try
             {
-                string node = "node";
-                if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DESKTOP_RUST_BIN")))
-                {
-                    string bundled = Path.Combine(Path.GetDirectoryName(CodexExporter), "..", "runtime", "node.exe");
-                    if (File.Exists(bundled)) node = Path.GetFullPath(bundled);
-                }
-                var start = new System.Diagnostics.ProcessStartInfo(node, "--no-warnings \"" + CodexExporter + "\" export \"" + ArchiveRoot + "\"")
+                bool native = CodexExporter.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                string command = native ? "export-codex" : "--no-warnings \"" + CodexExporter + "\" export";
+                var start = new System.Diagnostics.ProcessStartInfo(native ? CodexExporter : "node", command + " \"" + ArchiveRoot + "\"")
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
                 };
@@ -250,7 +246,7 @@ namespace Codex.AiRecords
                     if (!child.WaitForExit(60000)) child.Kill();
                 }
             }
-            catch (Exception) { }   // no Node, or Codex not installed: Claude's records still load
+            catch (Exception) { }   // no exporter, or Codex not installed: Claude's records still load
         }
 
         public static List<ChatRecord> LoadAll(Action<string> progress)

@@ -1,13 +1,12 @@
 # Package a previously built Windows release. No working-tree directory is
 # copied recursively. Configuration, certificates, caches and logs stay local.
 [CmdletBinding(SupportsShouldProcess = $true)]
-param([string]$NodePath, [switch]$Offline)
+param()
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $desktop = Join-Path (Split-Path -Parent $PSScriptRoot) 'desktop'
 $release = Join-Path $PSScriptRoot 'target\release'
-$build = Join-Path $PSScriptRoot 'build'
 $dist = Join-Path $PSScriptRoot 'dist'
 $name = 'DesktopTools-Rust'
 $paths = [ordered]@{}
@@ -28,25 +27,11 @@ $assets = @(
     'dev-tools\DevTools.ps1', 'dev-tools\InstallerEcc.cs.txt', 'dev-tools\log-tools.ps1',
     'dev-tools\net-log.ps1', 'dev-tools\NetLog.cs.txt', 'dev-tools\NetLogWindow.cs.txt',
     'dev-tools\RustLogs.cs.txt', 'dev-tools\TaskbarLook.cs.txt', 'dev-tools\text.json',
-    't-notes\window.ps1', 't-notes\client\ai-sync.cjs', 't-notes\client\browser-prefs.cjs',
-    't-notes\client\codex-records.cjs', 't-notes\client\grammar.cjs',
-    't-notes\client\web\app.js', 't-notes\client\web\crypto.js', 't-notes\client\web\grammar.js',
+    't-notes\window.ps1', 't-notes\client\web\app.js', 't-notes\client\web\crypto.js', 't-notes\client\web\grammar.js',
     't-notes\client\web\icon.svg', 't-notes\client\web\index.html', 't-notes\client\web\LUCIDE-LICENSE.txt',
     't-notes\client\web\lucide.js', 't-notes\client\web\rich.js', 't-notes\client\web\style.css'
 )
 foreach ($file in $assets) { $paths["desktop\$file"] = Join-Path $desktop $file }
-if (!$NodePath) {
-    $NodePath = Join-Path $env:ProgramFiles 'nodejs\node.exe'
-    if (![IO.File]::Exists($NodePath)) { $NodePath = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source }
-}
-$node = Get-Item -LiteralPath $NodePath
-$version = $node.VersionInfo.ProductVersion
-if ($node.VersionInfo.ProductName -ne 'Node.js' -or $version -cnotmatch '^(22|24)\.\d+\.\d+$' -or [version]$version -lt [version]'22.14.0') {
-    throw 'Select a Windows Node.js 22 (22.14.0 or newer) or 24 runtime with -NodePath.'
-}
-$paths['desktop\t-notes\runtime\node.exe'] = $node.FullName
-$license = Join-Path $build "NODE-v$version-LICENSE.txt"
-$url = "https://raw.githubusercontent.com/nodejs/node/v$version/LICENSE"
 
 function Assert-PackageFile([string]$Path) {
     $file = Get-Item -LiteralPath $Path -Force
@@ -54,30 +39,9 @@ function Assert-PackageFile([string]$Path) {
         throw "Expected a regular, nonempty release file: $Path"
     }
 }
-function Assert-NodeLicense([string]$Path) {
-    Assert-PackageFile $Path
-    if (!(Get-Content -LiteralPath $Path -TotalCount 1).StartsWith('Node.js is licensed for use as follows:')) {
-        throw "Invalid Node.js license: $Path"
-    }
-    if ($version -eq '22.14.0' -and (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash -ne
-        '1474FEA5EFF88DC92763ACCA3CA1F54B51FA153BE1529EAE74ACE35957AEA9CE') {
-        throw "The cached Node.js v22.14.0 license differs from the official file at $url"
-    }
-}
 
 foreach ($path in $paths.Values) { Assert-PackageFile $path }
-if ([IO.File]::Exists($license)) { Assert-NodeLicense $license }
-elseif ($Offline) { throw "Missing cached license. Download $url to $license" }
-$paths['desktop\licenses\NODE-LICENSE.txt'] = $license
-if (!$PSCmdlet.ShouldProcess($dist, "Package $($paths.Count) files with Node v$version")) { return }
-
-if (![IO.File]::Exists($license)) {
-    [void][IO.Directory]::CreateDirectory($build)
-    $download = Join-Path $build ('license-' + [guid]::NewGuid().ToString('N') + '.tmp')
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $download -TimeoutSec 60
-    Assert-NodeLicense $download
-    [IO.File]::Move($download, $license)
-}
+if (!$PSCmdlet.ShouldProcess($dist, "Package $($paths.Count) files")) { return }
 
 # Finish and verify an independent staging directory before publishing. Keep
 # earlier bundles intact, including any user additions, under dist\archive.
@@ -146,5 +110,5 @@ try {
 [IO.Directory]::Delete($stage, $false)
 [pscustomobject]@{
     Folder = (Join-Path $dist $name); Archive = (Join-Path $dist ($name + '.zip'))
-    SHA256 = $sha; FileCount = $paths.Count; Node = $version
+    SHA256 = $sha; FileCount = $paths.Count
 }

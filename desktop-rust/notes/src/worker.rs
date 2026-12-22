@@ -1,94 +1,87 @@
-//! Keeps the AI records moving: archives new conversations here, and starts the Node worker
-//! (sync, Codex export, grammar lessons) only while there is something for it to do.
+//! Keeps the AI records moving: archives new conversations, takes over Codex's, syncs them with the other
+//! computers and answers the grammar page.
 
-use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use axum::http::Method;
+use serde_json::Value;
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval, sleep_until, timeout, Instant};
 
 use crate::archive::{records_root, Archiver};
-use crate::env_path;
+use crate::grammar::Grammar;
+use crate::relay::Relay;
+use crate::store::Store;
+use crate::sync::{self, Credentials, Host};
+use crate::{codex, env_path};
 
-type Reply = oneshot::Sender<io::Result<Value>>;
+type Reply = oneshot::Sender<String>;
 
 const SECOND: Duration = Duration::from_secs(1);
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
 const ARCHIVE_EVERY: Duration = Duration::from_secs(30 * 60);
-// The grammar page asks again every two minutes while it is on screen.
-const KEEP_FOR_PAGE: Duration = Duration::from_secs(150);
-const KEEP_AFTER_SYNC: Duration = Duration::from_secs(15);
-// A first upload may take minutes. A worker that never answers is stopped.
-const LONGEST_SYNC: Duration = Duration::from_secs(30 * 60);
 
 pub struct Worker {
     requests: mpsc::Sender<Reply>,
 }
 
-struct Config {
-    node: PathBuf,
-    client: PathBuf,
-    data: PathBuf,
-    config: PathBuf,
-    init: Vec<u8>,
+#[derive(Clone)]
+struct Backend {
+    store: Arc<Mutex<Store>>,
+    relay: Option<Arc<Relay>>,
+    runtime: Handle,
 }
 
-struct Node {
-    child: Child,
-    input: ChildStdin,
-    output: Lines<BufReader<ChildStdout>>,
-    lessons: VecDeque<(Reply, bool)>,
-    syncing: bool,
-    expires: Instant,
+impl Host for Backend {
+    fn credentials(&self) -> Result<Credentials, &'static str> {
+        if self.relay.is_none() {
+            return Err("未配置同步服务器，AI 记录只保存在本机");
+        }
+        let store = self.store.lock().unwrap_or_else(|lock| lock.into_inner());
+        store.credentials()
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        token: Option<&str>,
+    ) -> io::Result<(u16, Value)> {
+        let relay = self.relay.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        self.runtime.block_on(relay.call(method, path, body, token))
+    }
 }
 
 impl Worker {
-    pub fn start(
-        client: &Path,
-        data: &Path,
-        config: &Path,
-        origin: &str,
-        csrf: &str,
-        remote: Option<&str>,
-    ) -> Self {
-        let bundled = client.parent().unwrap().join("runtime/node.exe");
-        let installed = env_path("ProgramFiles").map(|dir| dir.join("nodejs/node.exe"));
-        let node = env_path("TNOTES_NODE")
-            .or_else(|| bundled.is_file().then_some(bundled))
-            .or_else(|| installed.filter(|p| p.is_file()))
-            .unwrap_or_else(|| "node".into());
-        let mut init =
-            serde_json::to_vec(&json!({ "origin": origin, "csrf": csrf, "remote":remote }))
-                .unwrap();
-        init.push(b'\n');
-        let config = Config {
-            node,
-            client: client.into(),
-            data: data.into(),
-            config: config.into(),
-            init,
-        };
+    pub fn start(store: Arc<Mutex<Store>>, relay: Option<Arc<Relay>>) -> Self {
         let (requests, reader) = mpsc::channel(8);
-        tokio::spawn(config.run(reader));
+        if let Some(root) = records_root() {
+            let backend = Backend {
+                store,
+                relay,
+                runtime: Handle::current(),
+            };
+            tokio::spawn(run(root, backend, reader));
+        }
         Self { requests }
     }
 
-    pub async fn lessons(&self) -> io::Result<Value> {
+    /// The grammar page's lessons, as JSON.
+    pub async fn lessons(&self) -> io::Result<String> {
         let (send, reply) = oneshot::channel();
         self.requests
             .try_send(send)
             .map_err(|_| io::Error::other("Worker busy"))?;
-        timeout(Duration::from_secs(20), reply)
+        timeout(20 * SECOND, reply)
             .await
             .map_err(|_| io::Error::other("Worker timeout"))?
-            .map_err(|_| io::Error::other("Worker stopped"))?
+            .map_err(|_| io::Error::other("AI archive unavailable"))
     }
 }
 
@@ -120,174 +113,102 @@ impl Watch {
     }
 }
 
-// Reading long transcripts gives way to whatever the person is doing.
-fn archive(mut archiver: Archiver) -> oneshot::Receiver<(Archiver, usize)> {
+// Long reads, packing and encrypting give way to whatever the person is doing.
+fn background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
     let (send, done) = oneshot::channel();
     std::thread::spawn(move || {
         crate::windows::background_thread();
-        let written = archiver.run();
-        let _ = send.send((archiver, written));
+        let _ = send.send(job());
     });
     done
 }
 
-async fn finished(
-    job: &mut Option<oneshot::Receiver<(Archiver, usize)>>,
-) -> Option<(Archiver, usize)> {
-    match job {
+fn archive(mut archiver: Archiver) -> oneshot::Receiver<(Archiver, usize)> {
+    background(move || {
+        let written = archiver.run();
+        (archiver, written)
+    })
+}
+
+// Waits for a job to end and clears it away. None if it broke off.
+async fn finished<T>(job: &mut Option<oneshot::Receiver<T>>) -> Option<T> {
+    let result = match job {
         Some(job) => job.await.ok(),
         None => std::future::pending().await,
-    }
+    };
+    *job = None;
+    result
 }
 
-async fn line(node: &mut Option<Node>) -> Option<Value> {
-    match node {
-        Some(node) => {
-            let line = node.output.next_line().await.ok().flatten()?;
-            serde_json::from_str(&line).ok()
-        }
-        None => std::future::pending().await,
+async fn run(root: PathBuf, backend: Backend, mut requests: mpsc::Receiver<Reply>) {
+    let automatic = env_path("TNOTES_NO_AI_SYNC").is_none();
+    let sessions = root.join("sessions");
+    if automatic {
+        let _ = fs::create_dir_all(&sessions);
     }
-}
-
-impl Config {
-    async fn run(self, mut requests: mpsc::Receiver<Reply>) {
-        let root = records_root().filter(|_| env_path("TNOTES_NO_AI_SYNC").is_none());
-        let sessions = root.as_ref().map(|root| root.join("sessions"));
-        if let Some(sessions) = &sessions {
-            let _ = fs::create_dir_all(sessions);
-        }
-        let mut watch = root.as_deref().map(Watch::new);
-        let new_archiver = || {
-            let home = env_path("USERPROFILE").or_else(|| env_path("HOME"))?;
-            let projects = home.join(".claude").join("projects");
-            Some(Archiver::new(projects, sessions.clone()?))
-        };
-        let mut archiver = new_archiver();
-        let mut archiving = None;
-        let mut node: Option<Node> = None;
-        let start = Instant::now();
-        let mut sync_at = start + 20 * SECOND;
-        let mut archive_at = start + 60 * SECOND;
-        let mut look = interval(5 * SECOND);
-        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let automatic = root.is_some();
-        loop {
-            let expires = node.as_ref().map_or(start, |node| node.expires);
-            tokio::select! {
-                reply = requests.recv() => {
-                    let Some(reply) = reply else { break };
-                    // New conversations are archived first; the page then asks again a little later.
-                    if archiver.as_ref().is_some_and(|archiver| !archiver.changed().is_empty()) {
-                        archiving = archiver.take().map(archive);
-                    }
-                    let updating = archiving.is_some();
-                    if let Some(node) = self.open(&mut node).await {
-                        node.expires = node.expires.max(Instant::now() + KEEP_FOR_PAGE);
-                        node.lessons.push_back((reply, updating));
-                        node.send(b"lessons\n").await;
-                    }
+    let new_archiver = || {
+        let home = env_path("USERPROFILE").or_else(|| env_path("HOME"))?;
+        let projects = home.join(".claude").join("projects");
+        automatic.then(|| Archiver::new(projects, sessions.clone()))
+    };
+    let grammar = Arc::new(Grammar::new(root.clone()));
+    let mut watch = Watch::new(&root);
+    let mut archiver = new_archiver();
+    let mut archiving = None;
+    let mut syncing = None;
+    let start = Instant::now();
+    let mut sync_at = start + 20 * SECOND;
+    let mut archive_at = start + 60 * SECOND;
+    let mut look = interval(5 * SECOND);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            reply = requests.recv() => {
+                let Some(reply) = reply else { break };
+                // New conversations are archived first; the page then asks again a little later.
+                if archiver.as_ref().is_some_and(|archiver| !archiver.changed().is_empty()) {
+                    archiving = archiver.take().map(archive);
                 }
-                _ = look.tick(), if automatic => {
-                    if watch.as_mut().is_some_and(Watch::changed) {
-                        sync_at = sync_at.min(Instant::now() + 4 * SECOND);
-                    }
-                }
-                _ = sleep_until(sync_at), if automatic && !node.as_ref().is_some_and(|node| node.syncing) => {
-                    sync_at = Instant::now() + SYNC_EVERY;
-                    if let Some(node) = self.open(&mut node).await {
-                        node.syncing = true;
-                        node.expires = Instant::now() + LONGEST_SYNC;
-                        node.send(b"sync\n").await;
-                    }
-                }
-                _ = sleep_until(archive_at), if automatic => {
-                    archive_at = Instant::now() + ARCHIVE_EVERY;
-                    if let Some(archiver) = archiver.take() {
-                        archiving = Some(archive(archiver));
-                    }
-                }
-                done = finished(&mut archiving) => {
-                    archiving = None;
-                    let (idle, written) = done.map_or((new_archiver(), 0), |(idle, written)| (Some(idle), written));
-                    archiver = idle;
-                    if written > 0 {
-                        sync_at = sync_at.min(Instant::now() + 4 * SECOND);
-                    }
-                }
-                message = line(&mut node) => match (message, &mut node) {
-                    (Some(message), Some(worker)) => {
-                        if message["synced"] == true {
-                            worker.syncing = false;
-                            let keep = if worker.lessons.is_empty() { KEEP_AFTER_SYNC } else { KEEP_FOR_PAGE };
-                            worker.expires = Instant::now() + keep;
-                            if message["more"] == true {
-                                sync_at = sync_at.min(Instant::now() + 65 * SECOND);
-                            }
-                        } else if let Some((reply, updating)) = worker.lessons.pop_front() {
-                            let _ = reply.send(if message["lessons"].is_array() {
-                                Ok(json!({"lessons": message["lessons"], "updating": updating}))
-                            } else {
-                                Err(io::Error::other("AI archive unavailable"))
-                            });
-                        }
-                    }
-                    // It ended by itself; the next request or sync starts another one.
-                    _ => node = None,
-                },
-                _ = sleep_until(expires), if node.is_some() => {
-                    if let Some(node) = node.take() {
-                        tokio::spawn(node.close());
-                    }
+                let updating = archiving.is_some();
+                let grammar = grammar.clone();
+                tokio::task::spawn_blocking(move || reply.send(grammar.page(updating)));
+            }
+            _ = look.tick(), if automatic => {
+                if watch.changed() {
+                    sync_at = sync_at.min(Instant::now() + 4 * SECOND);
                 }
             }
+            _ = sleep_until(sync_at), if automatic && syncing.is_none() => {
+                sync_at = Instant::now() + SYNC_EVERY;
+                let (root, sessions) = (root.clone(), sessions.clone());
+                let (grammar, backend) = (grammar.clone(), backend.clone());
+                syncing = Some(background(move || {
+                    let exported = codex::export(&sessions).unwrap_or(0);
+                    sync::run(&root, &grammar, &backend, exported)
+                }));
+            }
+            more = finished(&mut syncing) => {
+                if more == Some(true) {
+                    sync_at = sync_at.min(Instant::now() + 65 * SECOND);
+                }
+            }
+            _ = sleep_until(archive_at), if automatic => {
+                archive_at = Instant::now() + ARCHIVE_EVERY;
+                if let Some(archiver) = archiver.take() {
+                    archiving = Some(archive(archiver));
+                }
+            }
+            done = finished(&mut archiving) => {
+                archiver = match done {
+                    Some((idle, written)) => {
+                        if written > 0 {
+                            sync_at = sync_at.min(Instant::now() + 4 * SECOND);
+                        }
+                        Some(idle)
+                    }
+                    None => new_archiver(),
+                };
+            }
         }
-    }
-
-    async fn open<'a>(&self, node: &'a mut Option<Node>) -> Option<&'a mut Node> {
-        if node.is_none() {
-            *node = self.spawn().await.ok();
-        }
-        node.as_mut()
-    }
-
-    async fn spawn(&self) -> io::Result<Node> {
-        let mut cmd = Command::new(&self.node);
-        cmd.arg("-e")
-            .arg(include_str!("ai-worker.cjs"))
-            .arg(&self.client)
-            .env("TNOTES_DATA", &self.data)
-            .env("TNOTES_CONFIG", &self.config)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        let mut child = cmd.spawn()?;
-        let mut input = child.stdin.take().unwrap();
-        // The local CSRF token is sent only through an inherited pipe.
-        input.write_all(&self.init).await?;
-        Ok(Node {
-            input,
-            output: BufReader::new(child.stdout.take().unwrap()).lines(),
-            child,
-            lessons: VecDeque::new(),
-            syncing: false,
-            expires: Instant::now(),
-        })
-    }
-}
-
-impl Node {
-    // A broken pipe shows up as the end of the worker's output.
-    async fn send(&mut self, command: &[u8]) {
-        let _ = self.input.write_all(command).await;
-    }
-
-    // The worker leaves by itself when its input closes.
-    async fn close(mut self) {
-        drop(self.input);
-        let _ = timeout(2 * SECOND, self.child.wait()).await;
     }
 }

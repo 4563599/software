@@ -33,7 +33,7 @@ def extract(archive, destination):
             assert target.suffix.lower() not in {".pem", ".key", ".dpapi", ".log", ".sqlite3", ".db"}
             if name.endswith(".json"):
                 assert name == "desktop/dev-tools/text.json", name
-            if name.startswith("desktop/") and not name.startswith(("desktop/t-notes/runtime/", "desktop/licenses/")):
+            if name.startswith("desktop/"):
                 original = ROOT.parent / name
                 assert package.read(name) == original.read_bytes(), name
         package.extractall(destination)

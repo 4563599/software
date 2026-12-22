@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -256,22 +257,38 @@ fn malformed_cache_is_preserved_and_startup_fails_closed() {
     panic!("Unexpected startup with corrupted cache");
 }
 
-// The worker needs Node, which the package brings along. Without it on this computer there is nothing to test.
 #[tokio::test]
-async fn grammar_page_starts_the_worker_when_asked() {
-    if Command::new("node").arg("--version").output().is_err() {
-        return;
-    }
+async fn grammar_page_shows_lessons_from_new_archives() {
     let tmp = TempDir::new().unwrap();
     let records = tmp.path().join("records");
     std::fs::create_dir_all(records.join("sessions")).unwrap();
     let f = Fixture::launch_with(tmp.path(), &[("TNOTES_AI_RECORDS", records.as_path())]).await;
-    let slow = Duration::from_secs(20);
-    for _ in 0..2 {
-        let request = f.request(Method::GET, "/api/grammar").timeout(slow);
-        let response = request.send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let page: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        assert_eq!(page, json!({"lessons": [], "updating": false}));
-    }
+    let page = f.json(Method::GET, "/api/grammar", Value::Null, 200).await;
+    assert_eq!(page, json!({"lessons": [], "updating": false}));
+
+    let answer = "> **功能**：列表页\n\n## 语法学习\n\n#### 1. 枚举类（Kotlin 独有）\n讲解\n";
+    let record = json!({"Answer": answer, "QuestionTicks": 639_000_000_000_000_000_i64});
+    let archive = json!({"Session": "s1", "Records": [record]}).to_string();
+    let file = std::fs::File::create(records.join("sessions/s1.json.gz")).unwrap();
+    let mut file = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    file.write_all(archive.as_bytes()).unwrap();
+    file.finish().unwrap();
+    let page = f.json(Method::GET, "/api/grammar", Value::Null, 200).await;
+    assert_eq!(page["lessons"][0]["feature"], "列表页");
+    assert_eq!(page["lessons"][0]["syntax"][0]["name"], "枚举类");
+}
+
+#[test]
+fn codex_export_without_codex_writes_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let export = |folder: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tnotes-backend"));
+        command.env("CODEX_HOME", tmp.path());
+        command.arg("export-codex").arg(folder).output().unwrap()
+    };
+    let output = export(&tmp.path().join("sessions"));
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"0\n");
+    assert!(!export(Path::new("sessions")).status.success());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }

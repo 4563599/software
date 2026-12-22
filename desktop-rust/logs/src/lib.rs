@@ -4,7 +4,7 @@
 use std::{panic::catch_unwind, ptr, slice};
 
 mod bluetooth;
-mod chat;
+pub mod chat;
 mod logcat;
 mod network;
 

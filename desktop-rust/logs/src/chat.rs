@@ -4,33 +4,34 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
+use std::path::Path;
 use std::sync::LazyLock;
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
-struct Transcript {
-    title: String,
-    cwd: String,
-    records: Vec<Round>,
+pub struct Transcript {
+    pub title: String,
+    pub cwd: String,
+    pub records: Vec<Round>,
 }
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
-struct Round {
-    question: String,
-    question_time: String,
-    answer_time: String,
-    process: Vec<String>,
-    answer: String,
-    handed: bool,
-    widgets: Vec<Widget>,
+pub struct Round {
+    pub question: String,
+    pub question_time: String,
+    pub answer_time: String,
+    pub process: Vec<String>,
+    pub answer: String,
+    pub handed: bool,
+    pub widgets: Vec<Widget>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
-struct Widget {
-    name: String,
-    code: String,
+pub struct Widget {
+    pub name: String,
+    pub code: String,
 }
 
 static ONLY_WIDGETS: LazyLock<Regex> =
@@ -163,10 +164,13 @@ fn parse(reader: impl BufRead) -> io::Result<Transcript> {
     Ok(archive)
 }
 
+/// Also used by the notes backend, which archives conversations without a window.
+pub fn read(path: &Path) -> io::Result<Transcript> {
+    parse(BufReader::with_capacity(256 * 1024, File::open(path)?))
+}
+
 pub fn transcript(path: &str) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let archive = parse(BufReader::new(file)).ok()?;
-    serde_json::to_string(&archive).ok()
+    serde_json::to_string(&read(Path::new(path)).ok()?).ok()
 }
 
 #[cfg(test)]

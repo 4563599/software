@@ -8,12 +8,16 @@ publish = false
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+desktop-logs = { path = "../logs" }
+flate2 = "1"
 getrandom = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync", "process", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt", "net", "macros", "time", "sync", "process", "io-util", "fs"] }
 zeroize = "1"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

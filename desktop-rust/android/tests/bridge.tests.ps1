@@ -68,6 +68,7 @@ $end = $tests.IndexOf('# Settings: saved values')
 if ($start -lt 0 -or $end -le $start) { throw 'The synthetic Android fixture boundaries changed.' }
 $cases = [scriptblock]::Create($tests.Substring($start, $end - $start))
 $savedBin = $env:DESKTOP_RUST_BIN
+$savedAndroid = $env:DESKTOP_RUST_ANDROID
 $savedChild = $env:DESKTOP_ANDROID_TEST_CHILD
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('android-mock-' + [guid]::NewGuid().ToString('N'))
 $fake = Join-Path $dir 'adb.exe'
@@ -76,6 +77,7 @@ try {
     Copy-Item -LiteralPath $fixture -Destination $fake
     foreach ($useRust in $false, $true) {
         $env:DESKTOP_RUST_BIN = if ($useRust) { Split-Path -Parent $worker } else { $null }
+        $env:DESKTOP_RUST_ANDROID = if ($useRust) { '1' } else { $null }
         . (Join-Path $root 'dev-tools\dev-tools-core.ps1')
         if ([bool]$script:DevToolsRustAndroidPath -ne $useRust) { throw 'Wrong Android backend selected.' }
         & $cases
@@ -85,6 +87,7 @@ try {
 }
 finally {
     $env:DESKTOP_RUST_BIN = $savedBin
+    $env:DESKTOP_RUST_ANDROID = $savedAndroid
     $env:DESKTOP_ANDROID_TEST_CHILD = $savedChild
     if (Test-Path -LiteralPath $fake) { Remove-Item -LiteralPath $fake }
     [IO.Directory]::Delete($dir, $false)

@@ -1,5 +1,7 @@
 // Keep the existing archive, grammar and encrypted blob formats during migration.
-// Only the parent process owns the public T Notes loopback endpoint and DPAPI.
+// Only the parent process owns the public T Notes loopback endpoint and DPAPI. It also keeps the
+// timers and archives Claude conversations: this process runs only while it has work, on request.
+// Input: one JSON line to begin with, then "sync" or "lessons". Each is answered with one JSON line.
 const fs = require("node:fs");
 const path = require("node:path");
 const https = require("node:https");
@@ -19,7 +21,6 @@ function profile() {
 }
 
 function start({ origin, csrf, remote }) {
-    if (process.env.TNOTES_NO_AI_SYNC) return;
     const ca = remote
         ? fs.readFileSync(path.join(path.dirname(process.env.TNOTES_CONFIG), "server-ca.pem"))
         : null;
@@ -78,26 +79,21 @@ function start({ origin, csrf, remote }) {
         return null;
     }
 
-    sync = createAiSync({
-        grammar, root, request, unavailable, credentials,
-        archiver:path.resolve(client, "../../dev-tools/ai-records.ps1")
-    });
-    sync.start();
+    sync = createAiSync({ grammar, root, request, unavailable, credentials });
 }
 
+const answer = value => process.stdout.write(JSON.stringify(value) + "\n");
 const input = readline.createInterface({input: process.stdin});
-let initialized = false;
-input.on("line", line => {
-    if (!initialized) {
+input.on("line", async line => {
+    if (!sync) {
         start(JSON.parse(line));
-        initialized = true;
+    } else if (line === "sync") {
+        const status = await sync.sync();
+        answer({ synced: true, more: !!status?.more });
     } else if (line === "lessons") {
-        try {
-            const updating = !!sync?.archive();
-            process.stdout.write(JSON.stringify({lessons:grammar.lessons(), updating}) + "\n");
-        } catch {
-            process.stdout.write("{}\n");
-        }
+        let lessons = null;
+        try { lessons = grammar.lessons(); } catch {}
+        answer({ lessons });
     }
 });
 input.on("close", () => process.exit(0));

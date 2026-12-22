@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod archive;
 mod relay;
 mod store;
 mod windows;
@@ -332,7 +333,8 @@ async fn run() -> io::Result<()> {
     axum::serve(listener, router).await
 }
 
-#[tokio::main(worker_threads = 2)]
+// One local page and a few timers: a single thread is enough, disk work goes to helper threads.
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     if let Err(error) = run().await {
         eprintln!("TNotes startup failed ({:?})", error.kind());

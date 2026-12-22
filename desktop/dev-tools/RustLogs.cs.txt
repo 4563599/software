@@ -55,6 +55,10 @@ namespace Codex
 
         internal static bool Available { get { return parse != null; } }
 
+        // HTTP boxes and BLE frames are small and come back as JSON: turning that into objects takes longer than
+        // parsing them here. The native versions run only when asked for, as in desktop-rust\logs\tests.
+        internal static readonly bool Structured = Environment.GetEnvironmentVariable("DESKTOP_RUST_LOGS_ALL") == "1";
+
         internal static string Call(int operation, string input)
         {
             if (parse == null || input == null) return null;

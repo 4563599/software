@@ -195,6 +195,26 @@ pub fn window(app: &App, notes: bool) -> HWND {
     search.found
 }
 
+unsafe fn signal(name: *const u16) {
+    let event = OpenEventW(EVENT_MODIFY_STATE, 0, name);
+    if !event.is_null() {
+        SetEvent(event);
+        CloseHandle(event);
+    }
+}
+
+/// Closes a window nobody has looked at for a while. T Notes asks first when something is not
+/// saved. The dev tools stay when they are busy or have another window open.
+pub fn retire(target: HWND, notes: bool) {
+    unsafe {
+        if notes {
+            PostMessageW(target, WM_CLOSE, 0, 0);
+        } else {
+            signal(w!("Local\\CodexDevToolsIdle"));
+        }
+    }
+}
+
 pub fn quit(app: &App, notes: bool) {
     let target = window(app, notes);
     if target.is_null() {
@@ -204,11 +224,7 @@ pub fn quit(app: &App, notes: bool) {
         if notes {
             PostMessageW(target, WM_CLOSE, 0, 0);
         } else {
-            let event = OpenEventW(EVENT_MODIFY_STATE, 0, w!("Local\\CodexDevToolsQuit"));
-            if !event.is_null() {
-                SetEvent(event);
-                CloseHandle(event);
-            }
+            signal(w!("Local\\CodexDevToolsQuit"));
         }
     }
 }

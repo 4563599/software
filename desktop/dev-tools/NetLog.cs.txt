@@ -379,7 +379,7 @@ namespace Codex.NetLog
             long? elapsed = null;
             int index = 0;
             var lines = block.Lines;
-            var parsed = RustLogs.Read<ParsedBox>(RustLogs.NetworkBox, lines);
+            var parsed = RustLogs.Structured ? RustLogs.Read<ParsedBox>(RustLogs.NetworkBox, lines) : null;
             if (parsed != null)
             {
                 part.Url = parsed.Url;

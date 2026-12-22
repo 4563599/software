@@ -1126,6 +1126,20 @@ try{
  $mixWindow.Close()
 }finally{[Codex.Combined.CombinedLogWindow]::Prepare=$null;$mixOwner.Close()}
 
+# Fast startup: the hibernation file says whether hibernation is on, whatever Windows' own switch says.
+$powerRoot=Join-Path ([IO.Path]::GetTempPath()) ('dev-tools-power-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($powerRoot)
+try{
+ $power=Get-FastStartupState -Root $powerRoot -Boot 1
+ if($power.Hibernation -or $power.FastStartup){throw 'Without the hibernation file fast startup must be off.'}
+ $file=[IO.File]::Create((Join-Path $powerRoot 'hiberfil.sys'));try{$file.SetLength(1288490189)}finally{$file.Dispose()}
+ $power=Get-FastStartupState -Root $powerRoot -Boot 1
+ if(-not $power.Hibernation -or -not $power.FastStartup -or $power.Size -ne '1.2 GB' -or $power.Drive -ne $powerRoot.Substring(0,1)){throw 'The hibernation file and its size must be found.'}
+ $power=Get-FastStartupState -Root $powerRoot -Boot 0
+ if(-not $power.Hibernation -or $power.FastStartup){throw 'Fast startup turned off on its own must leave hibernation on.'}
+ if(-not (Get-FastStartupState -Root $powerRoot -Boot $null).FastStartup){throw 'Fast startup is on unless Windows says otherwise.'}
+}finally{[IO.Directory]::Delete($powerRoot,$true)}
+
 # Every text the window uses exists in text.json.
 $text=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json
 $source=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\DevTools.ps1'))+[IO.File]::ReadAllText((Join-Path $root 'codex-floating-button.ps1'))

@@ -55,6 +55,7 @@ try {
         Tasks = $null
         Install = $null
         Account = $null
+        More = $null
         AaptPath = $null
         Cancel = $false
         Quit = $false
@@ -116,6 +117,7 @@ try {
         Bluetooth = [string][char]0xE702
         Globe = [string][char]0xE774
         Timeline = [string][char]0xE81C
+        Power = [string][char]0xE7E8
     }
     $doubleBuffered = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic, Instance')
     $newline = [Environment]::NewLine
@@ -277,6 +279,24 @@ try {
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Glyph, $fonts.Icon, [System.Drawing.Rectangle]::new(16, $top, $size, $size), $(if ($enabled) { $theme.Accent } else { $theme.Disabled }), $centered)
             $left = 16 + $size + 14
             $width = $sender.Width - $left - 12
+            if ($null -ne $tile.On) {
+                # A switch at the right end, for a tile that turns something on and off.
+                $width -= 58
+                $switchLeft = $sender.Width - 60
+                $switchTop = [int](($sender.Height - 22) / 2)
+                $track = New-RoundedPath -X $switchLeft -Y $switchTop -Width 42 -Height 22 -Radius 11
+                $trackFill = New-Object System.Drawing.SolidBrush($(if ($tile.On -and $enabled) { $theme.Accent } else { $theme.Disabled }))
+                $knobFill = New-Object System.Drawing.SolidBrush($theme.Card)
+                try {
+                    $graphics.FillPath($trackFill, $track)
+                    $graphics.FillEllipse($knobFill, $switchLeft + $(if ($tile.On) { 23 } else { 3 }), $switchTop + 3, 16, 16)
+                }
+                finally {
+                    $knobFill.Dispose()
+                    $trackFill.Dispose()
+                    $track.Dispose()
+                }
+            }
             $middle = [int]($sender.Height / 2)
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Title, $fonts.TileTitle, [System.Drawing.Rectangle]::new($left, $middle - 22, $width, 22), $(if ($enabled) { $theme.Text } else { $theme.Disabled }), $line)
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Hint, $fonts.TileHint, [System.Drawing.Rectangle]::new($left, $middle + 1, $width, 20), $(if ($enabled) { $theme.Muted } else { $theme.Disabled }), $line)
@@ -290,11 +310,12 @@ try {
     }
 
     function New-ActionTile {
-        param([string]$Glyph, [string]$Title, [string]$Hint, [scriptblock]$Action)
+        # On: $true or $false draws a switch in that position; without it the tile is a plain button.
+        param([string]$Glyph, [string]$Title, [string]$Hint, [scriptblock]$Action, $On = $null)
 
         $panel = New-Object System.Windows.Forms.Panel
         $panel.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action }
+        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action; On = $On }
         $doubleBuffered.SetValue($panel, $true, $null)
         $panel.Add_Paint($tilePaint)
         $panel.Add_MouseEnter({ param($sender, $eventArgs) $sender.Tag.Hover = $true; $sender.Invalidate() })
@@ -464,6 +485,15 @@ try {
         }
     })
     $refreshButton = New-SmallButton -Text $T.Refresh
+    # What is seldom needed has a window of its own.
+    $moreLink = New-Object System.Windows.Forms.LinkLabel
+    $moreLink.Text = $T.More
+    $moreLink.Font = $fonts.Body
+    $moreLink.LinkColor = $theme.Accent
+    $moreLink.ActiveLinkColor = $theme.AccentDark
+    $moreLink.LinkBehavior = [System.Windows.Forms.LinkBehavior]::HoverUnderline
+    $moreLink.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+    $moreLink.Add_LinkClicked({ Open-MoreWindow })
 
     # Pairs: the app on screen, installing and building, screenshots, Bluetooth logs, the two log analyzers and under
     # them, on a row of its own, the combined log of both; then the installer account and the AI records.
@@ -532,7 +562,7 @@ try {
     $output = New-FramedRichText
 
     $form.Controls.AddRange([System.Windows.Forms.Control[]]@(
-        $phoneCaption, $phoneBox, $refreshButton,
+        $phoneCaption, $moreLink, $phoneBox, $refreshButton,
         $pathCaption, $projectLabel, $projectBox, $remoteLabel, $remoteField.Frame, $defaultButton, $packageLabel, $packageField.Frame, $packageDefaultButton, $exportLabel, $exportField.Frame, $browseButton,
         $statusLabel, $clearButton, $stopButton, $output.Frame
     ))
@@ -546,7 +576,8 @@ try {
         $inner = $width - 2 * $pad
         $buttonWidth = 76
 
-        $phoneCaption.SetBounds($pad, 14, $inner, 20)
+        $phoneCaption.SetBounds($pad, 14, $inner - 110, 20)
+        $moreLink.SetBounds($width - $pad - 100, 12, 100, 22)
         $phoneBox.SetBounds($pad, 38, $inner - $buttonWidth - 10, 30)
         $refreshButton.SetBounds($width - $pad - $buttonWidth, 37, $buttonWidth, 32)
 
@@ -1373,24 +1404,131 @@ try {
         }
     }
 
-    function Stop-GradleAsAdministrator {
-        param([object[]]$Targets = @())
+    function Move-OverToolWindow {
+        param([System.Windows.Forms.Form]$Child)
+
+        # Centred over the tool window, kept on its screen.
+        $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
+        $left = [Math]::Max($area.Left, [Math]::Min($form.Left + [int](($form.Width - $Child.Width) / 2), $area.Right - $Child.Width))
+        $top = [Math]::Max($area.Top, [Math]::Min($form.Top + [int](($form.Height - $Child.Height) / 2), $area.Bottom - $Child.Height))
+        $Child.Location = New-Object System.Drawing.Point($left, $top)
+    }
+
+    function Invoke-AsAdministrator {
+        # A program from System32.
+        param([string]$Program, [string[]]$Arguments)
 
         # Windows asks for permission; false when it was not given.
-        Set-Status -Text $T.GradleAdmin
-        $arguments = @('/F') + @($Targets | ForEach-Object { '/PID'; [string]$_.ProcessId })
         try {
-            $killer = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\taskkill.exe') -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -PassThru
+            $process = Start-Process -FilePath (Join-Path $env:WINDIR ('System32\' + $Program)) -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -PassThru
         }
         catch { return $false }
         try {
-            while (-not $killer.HasExited) {
+            while (-not $process.HasExited) {
                 [System.Windows.Forms.Application]::DoEvents()
                 Start-Sleep -Milliseconds 50
             }
         }
-        finally { $killer.Dispose() }
+        finally { $process.Dispose() }
         return $true
+    }
+
+    function Stop-GradleAsAdministrator {
+        param([object[]]$Targets = @())
+
+        Set-Status -Text $T.GradleAdmin
+        return (Invoke-AsAdministrator -Program 'taskkill.exe' -Arguments (@('/F') + @($Targets | ForEach-Object { '/PID'; [string]$_.ProcessId })))
+    }
+
+    function New-MoreWindow {
+        $moreForm = New-Object System.Windows.Forms.Form
+        $moreForm.Text = $T.More
+        $moreForm.Font = $fonts.Body
+        $moreForm.BackColor = $theme.Page
+        $moreForm.ForeColor = $theme.Text
+        $moreForm.ClientSize = New-Object System.Drawing.Size(560, 300)
+        $moreForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
+        $moreForm.MaximizeBox = $false
+        $moreForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $moreForm.Icon = $form.Icon
+        $powerTile = New-ActionTile -Glyph $glyphs.Power -Title $T.FastStartup -On $false -Action { Invoke-DevAction -Title $T.FastStartup -Body { Switch-FastStartup } }
+        $powerTile.SetBounds(18, 18, 524, 64)
+        $result = New-FramedRichText
+        $result.Frame.SetBounds(18, 94, 524, 188)
+        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]]@($powerTile, $result.Frame))
+        # It may have been changed elsewhere while another window was in front.
+        $moreForm.Add_Activated({ if (-not $state.Busy) { Update-FastStartupTile } })
+        $moreForm.Add_FormClosed({ $state.More = $null })
+        return [pscustomobject]@{ Form = $moreForm; Power = $powerTile; Result = $result.Box }
+    }
+
+    function Open-MoreWindow {
+        if ($null -eq $state.More) {
+            $state.More = New-MoreWindow
+            Update-FastStartupTile
+        }
+        $window = $state.More
+        if (-not $window.Form.Visible) {
+            Move-OverToolWindow -Child $window.Form
+            $window.Form.Show()
+            $window.Form.ActiveControl = $null
+        }
+        if ($window.Form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) {
+            $window.Form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        }
+        $window.Form.Activate()
+    }
+
+    function Update-FastStartupTile {
+        param($Power = (Get-FastStartupState), [string]$Hint = '')
+
+        if ($null -eq $state.More) { return }
+        $powerTile = $state.More.Power
+        $powerTile.Tag.On = $Power.Hibernation
+        $powerTile.Tag.Hint = if ($Hint) { $Hint }
+            elseif (-not $Power.Hibernation) { $T.FastStartupOff }
+            elseif ($Power.FastStartup) { $T.FastStartupOn -f $Power.Drive, $Power.Size }
+            else { $T.FastStartupAlone -f $Power.Drive, $Power.Size }
+        $powerTile.Invalidate()
+    }
+
+    function Switch-FastStartup {
+        # Fast startup is a kind of hibernation, so both go off and on together, and the hibernation file with them.
+        $before = Get-FastStartupState
+        $word = if ($before.Hibernation) { 'off' } else { 'on' }
+        Update-FastStartupTile -Power $before -Hint $T.FastStartupAsking
+        $allowed = Invoke-AsAdministrator -Program 'powercfg.exe' -Arguments @('/h', $word)
+        $after = Get-FastStartupState
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($allowed -and $after.Hibernation -eq $before.Hibernation -and $watch.Elapsed.TotalSeconds -lt 5) {
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 100
+            $after = Get-FastStartupState
+        }
+        Update-FastStartupTile -Power $after
+        $box = if ($null -ne $state.More) { $state.More.Result } else { $output.Box }
+        if ($after.Hibernation -eq $before.Hibernation) {
+            if (-not $allowed) {
+                Write-Result -Title $T.FastStartup -Lines @((New-ResultLine -Label $T.LabelResult -Value $T.FastStartupDeclined -Style Muted)) -Success $false -Summary $T.FastStartupDeclined -Word $T.Cancelled -Box $box
+                return
+            }
+            $summary = $T.FastStartupFailed -f $word
+            Write-Result -Title $T.FastStartup -Lines @((New-ResultLine -Label $T.LabelResult -Value $summary -Style Error)) -Success $false -Summary $summary -Box $box
+            return
+        }
+        $lines = New-Object System.Collections.Generic.List[object]
+        if ($after.Hibernation) {
+            $summary = $(if ($after.FastStartup) { $T.FastStartupTurnedOn } else { $T.FastStartupHibernation }) -f $after.Drive, $after.Size
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Strong))
+            if (-not $after.FastStartup) { $lines.Add((New-ResultLine -Label $T.LabelNote -Value $T.FastStartupStillOff)) }
+        }
+        else {
+            $summary = $T.FastStartupTurnedOff -f $before.Drive, $before.Size
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Strong))
+            $lines.Add((New-ResultLine -Label $T.LabelNote -Value $T.FastStartupOffNote))
+            $lines.Add((New-ResultLine -Label $T.LabelNote -Value $T.FastStartupBattery))
+        }
+        Write-Result -Title $T.FastStartup -Lines $lines.ToArray() -Success $true -Summary $summary -Box $box
     }
 
     function Invoke-GradleStop {
@@ -2593,11 +2731,7 @@ try {
         }
         $window = $state.Install
         if (-not $window.Form.Visible) {
-            # Centred over the tool window, kept on its screen.
-            $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-            $left = [Math]::Max($area.Left, [Math]::Min($form.Left + [int](($form.Width - $window.Form.Width) / 2), $area.Right - $window.Form.Width))
-            $top = [Math]::Max($area.Top, [Math]::Min($form.Top + [int](($form.Height - $window.Form.Height) / 2), $area.Bottom - $window.Form.Height))
-            $window.Form.Location = New-Object System.Drawing.Point($left, $top)
+            Move-OverToolWindow -Child $window.Form
             $window.Form.Show()
             Update-InstallLayout
         }
@@ -3859,11 +3993,7 @@ try {
         }
         $window = $state.Account
         if (-not $window.Form.Visible) {
-            # Centred over the tool window, kept on its screen.
-            $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-            $left = [Math]::Max($area.Left, [Math]::Min($form.Left + [int](($form.Width - $window.Form.Width) / 2), $area.Right - $window.Form.Width))
-            $top = [Math]::Max($area.Top, [Math]::Min($form.Top + [int](($form.Height - $window.Form.Height) / 2), $area.Bottom - $window.Form.Height))
-            $window.Form.Location = New-Object System.Drawing.Point($left, $top)
+            Move-OverToolWindow -Child $window.Form
             $window.Form.Show()
             Update-AccountLayout
             $window.Form.ActiveControl = $window.Login
@@ -3943,12 +4073,22 @@ try {
     # everything as it was. It closes for good with Shift held while clicking it, with Alt+F4, with the toolbar's
     # quit item (a named signal, checked a few times a second) and when Windows shuts down.
     $quitSignal = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'Local\CodexDevToolsQuit')
+    # The toolbar signals this one when the window has been tucked away for a while (its menu has the choice).
+    $idleSignal = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'Local\CodexDevToolsIdle')
     $quitTimer = New-Object System.Windows.Forms.Timer
     $quitTimer.Interval = 300
     $quitTimer.Add_Tick({
         if ($quitSignal.WaitOne(0)) {
             $state.Quit = $true
             $form.Close()
+        }
+        elseif ($idleSignal.WaitOne(0) -and $state.Minimized -and -not $state.Busy) {
+            # A log or preview window that is still open keeps the tools running, with its capture.
+            $others = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Visible -and $_ -ne $form })
+            if ($others.Count -eq 0) {
+                $state.Quit = $true
+                $form.Close()
+            }
         }
     })
     $form.Add_Shown({ $quitTimer.Start() })
@@ -3989,6 +4129,9 @@ try {
         }
         if ($null -ne $state.Account) {
             $state.Account.Form.Close()
+        }
+        if ($null -ne $state.More) {
+            $state.More.Form.Close()
         }
     })
 

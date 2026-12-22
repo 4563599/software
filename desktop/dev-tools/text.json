@@ -335,5 +335,19 @@
   "ViewerAnalyze": "蓝牙解析",
   "ViewerAnalyzeTip": "把右边正在看的日志交给「蓝牙日志解析」，逐条解析收发报文、指令和字段",
   "AiRecords": "AI 对话记录",
-  "AiRecordsHint": "按项目查看、搜索 AI 帮你做过的事"
+  "AiRecordsHint": "按项目查看、搜索 AI 帮你做过的事",
+  "More": "更多工具",
+  "FastStartup": "快速启动",
+  "FastStartupOn": "已开启，休眠文件占用 {0} 盘 {1}。点一下连休眠一起关闭",
+  "FastStartupOff": "已关闭，关机就是彻底关机。点一下连休眠一起打开",
+  "FastStartupAlone": "快速启动已单独关闭，休眠还占用 {0} 盘 {1}。点一下关闭休眠",
+  "FastStartupAsking": "修改要管理员权限，请在弹出的窗口里点“是”…",
+  "FastStartupTurnedOff": "已关闭快速启动和休眠，{0} 盘多出 {1}",
+  "FastStartupTurnedOn": "已打开休眠和快速启动，休眠文件占用 {0} 盘 {1}",
+  "FastStartupHibernation": "已打开休眠，休眠文件占用 {0} 盘 {1}",
+  "FastStartupStillOff": "快速启动在 Windows 的电源选项里是单独关掉的，要用的话请到那里勾选。",
+  "FastStartupOffNote": "以后“关机”是彻底关机，开机会慢一些；“休眠”选项会消失，“睡眠”还能用。",
+  "FastStartupBattery": "不插电长时间睡眠时，电量耗尽会丢失没保存的内容，直接关机更稳妥。",
+  "FastStartupDeclined": "没有改动：这次没有允许管理员权限",
+  "FastStartupFailed": "没有改成，休眠状态没有变化。可以在管理员终端里运行 powercfg /h {0} 看原因"
 }

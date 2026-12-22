@@ -43,6 +43,7 @@ if ($Engine -eq 'Compare') {
 
 $env:CODEX_CSHARP_LIBRARIES = Join-Path $output 'compiled'
 $env:DESKTOP_RUST_BIN = if ($Engine -eq 'Native') { $Bin } else { $null }
+$env:DESKTOP_RUST_LOGS_ALL = if ($Engine -eq 'Native') { '1' } else { $null }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Web.Extensions
 . (Join-Path $tools 'log-tools.ps1')
 . (Join-Path $tools 'ai-records.ps1')

@@ -1,6 +1,6 @@
 # 桌面小工具 Rust 版
 
-适用于 Windows 10 / 11 x64，沿用 C、AS、T 和扳手四个按钮。T Notes 仍使用原网页，开发工具继续用原 WinForms 窗口。使用 T Notes 需要安装 Microsoft Edge 或 Chrome，开发工具需要系统自带的 Windows PowerShell 5.1。Android 功能沿用本机 SDK、ADB 和 aapt。压缩包已附带 Node.js 22 和对应许可证。
+适用于 Windows 10 / 11 x64，沿用 C、AS、T 和扳手四个按钮。T Notes 仍使用原网页，开发工具继续用原 WinForms 窗口。使用 T Notes 需要安装 Microsoft Edge 或 Chrome，开发工具需要系统自带的 Windows PowerShell 5.1。Android 功能沿用本机 SDK、ADB 和 aapt。压缩包已附带 Node.js 和对应许可证。
 
 ## 启动和安装
 
@@ -21,6 +21,8 @@
 - 悬浮栏沿用 248 × 68 的原尺寸，按钮位置、文字、图标、悬停、按下和进度动画在构建时使用原 GDI+ 绘图逻辑生成。拖动后继续保存到 `%LOCALAPPDATA%\TNotes\toolbar.json`。
 - T 按钮打开、收起或恢复专用浏览器窗口。点关闭按钮收起窗口，按住 Shift 再点关闭或从右键菜单退出可真正关闭窗口。右键菜单也能退出开发工具或悬浮栏。通过启动项运行时，退出悬浮栏会保留后台笔记服务。
 - 笔记沿用 `%LOCALAPPDATA%\TNotes`、本地端口 47321、原有加密格式和 Windows 当前用户的 DPAPI 登录会话。服务配置和 CA 分别从数据目录中的 `server.json` 和 `server-ca.pem` 读取。安装包不包含这些文件，也不包含本机的笔记、AI 记录或浏览器配置。
+- 右键菜单的“收起 30 分钟后自动退出”默认关闭。勾选后，T 笔记和开发工具收起满 30 分钟会真正退出，释放内存，下次打开稍慢。T 笔记有未保存内容时会先询问；开发工具正在操作手机，或日志、预览等窗口还开着时不退出。
+- 新的 Claude 对话由笔记服务直接存档。同步、Codex 导出和语法学习仍用 Node.js，但只在需要时启动，完成后自动退出。
 - C 和 AS 需要用户确认。强制关闭程序可能造成未保存的工作丢失。AS 按进程创建时间和 PID 复核目标。C 继续使用原版需要管理员授权的清理脚本。
 
 ## 五阶段的实现范围
@@ -28,14 +30,16 @@
 | 阶段 | 已接入的 Rust 功能 | 保留的组件 |
 | --- | --- | --- |
 | 1 | Win32 悬浮栏、托盘、拖动、启动、守护、窗口管理、AS 进程筛选与关闭 | 原图标与绘制素材、AI 进程清理脚本 |
-| 2 | 本地 HTTP 接口、缓存、备份、DPAPI、TLS 同步转发 | 原网页加密和编辑器、AI 归档及语法 Node 组件、原有远端服务 |
-| 3 | ADB 和 aapt 调用、设备与任务解析、APK 参数和结果、截图拼接计算、Gradle 匹配 | WinForms 窗口及部分操作编排 |
+| 2 | 本地 HTTP 接口、缓存、备份、DPAPI、TLS 同步转发、Claude 对话归档 | 原网页加密和编辑器、AI 同步、Codex 导出及语法 Node 组件、原有远端服务 |
+| 3 | ADB 和 aapt 调用、设备与任务解析、APK 参数和结果、截图拼接计算、Gradle 匹配（默认不启用，见下） | WinForms 窗口及部分操作编排 |
 | 4 | 蓝牙帧检查、网络日志解析、综合日志排序、会话解析等原生 DLL 接口 | 原 C# 窗口、协议说明、部分配对及会话整理 |
 | 5 | Windows 发布程序、启动和服务自检 | PowerShell 构建、打包、安装和回退脚本 |
 
+每次解析都启动 `desktop-android.exe` 比在窗口内完成慢（实测约 70 毫秒对 2 毫秒），因此开发工具默认使用窗口内的 PowerShell 解析。HTTP 日志块和蓝牙帧默认也在 C# 中解析，省去 JSON 转换。对照测试通过 `DESKTOP_RUST_ANDROID=1` 和 `DESKTOP_RUST_LOGS_ALL=1` 启用对应的 Rust 实现。
+
 ## 从源码构建和验证
 
-在仓库的 `desktop-rust` 目录执行。需要稳定版 Rust、rustfmt、Clippy 与 Windows 工具链。GNU 工具链需要 PATH 中有 MinGW-w64 的 `as.exe` 和 `dlltool.exe`，也可放到 `build\mingw64\bin`。打包需要本机 Node.js 22.14.0 或更新的 22.x 版本，首次会从 Node.js 官方仓库获取对应许可证。无需设置全局环境变量。
+在仓库的 `desktop-rust` 目录执行。需要稳定版 Rust、rustfmt、Clippy 与 Windows 工具链。GNU 工具链需要 PATH 中有 MinGW-w64 的 `as.exe` 和 `dlltool.exe`，也可放到 `build\mingw64\bin`。没有 MinGW 时，可用 `rustup component add llvm-tools` 安装 LLVM 工具，把其中的 `llvm-ar.exe` 复制为 PATH 中的 `dlltool.exe`，构建脚本会自动改用 `rust-lld` 链接。打包需要本机 Node.js 22.14.0 或更新的 22.x 版本，也可用 24.x，首次会从 Node.js 官方仓库获取对应许可证。无需设置全局环境变量。
 
 ```powershell
 .\Build.ps1

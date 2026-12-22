@@ -41,8 +41,8 @@ if (!$NodePath) {
 }
 $node = Get-Item -LiteralPath $NodePath
 $version = $node.VersionInfo.ProductVersion
-if ($node.VersionInfo.ProductName -ne 'Node.js' -or $version -cnotmatch '^22\.\d+\.\d+$' -or [version]$version -lt [version]'22.14.0') {
-    throw 'Select a Windows Node.js 22 runtime (22.14.0 or newer) with -NodePath.'
+if ($node.VersionInfo.ProductName -ne 'Node.js' -or $version -cnotmatch '^(22|24)\.\d+\.\d+$' -or [version]$version -lt [version]'22.14.0') {
+    throw 'Select a Windows Node.js 22 (22.14.0 or newer) or 24 runtime with -NodePath.'
 }
 $paths['desktop\t-notes\runtime\node.exe'] = $node.FullName
 $license = Join-Path $build "NODE-v$version-LICENSE.txt"

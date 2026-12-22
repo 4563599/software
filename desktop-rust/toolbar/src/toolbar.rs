@@ -11,7 +11,7 @@ use std::{
     mem::size_of,
     ptr::{null, null_mut},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows_sys::{
     core::w,
@@ -47,17 +47,15 @@ fn clamp(p: POINT, r: RECT) -> POINT {
     }
 }
 
-fn initial(app: &App) -> POINT {
-    if let Some(saved) = fs::read(app.data.join("toolbar.json"))
-        .ok()
-        .and_then(|s| serde_json::from_slice::<serde_json::Value>(&s).ok())
-        .and_then(|j| {
-            Some(POINT {
-                x: i32::try_from(j["X"].as_i64()?).ok()?,
-                y: i32::try_from(j["Y"].as_i64()?).ok()?,
-            })
-        })
-    {
+fn settings(app: &App) -> serde_json::Value {
+    let text = fs::read(app.data.join("toolbar.json")).unwrap_or_default();
+    serde_json::from_slice(&text).unwrap_or_default()
+}
+
+fn initial(settings: &serde_json::Value) -> POINT {
+    let number = |key: &str| i32::try_from(settings[key].as_i64()?).ok();
+    if let (Some(x), Some(y)) = (number("X"), number("Y")) {
+        let saved = POINT { x, y };
         let p = clamp(saved, work_area(saved));
         if saved.x.abs_diff(p.x) < WIDTH as u32 && saved.y.abs_diff(p.y) < HEIGHT as u32 {
             return p;
@@ -220,10 +218,10 @@ impl Drop for Tray {
     }
 }
 
-unsafe fn popup(win: HWND, app: &App) -> bool {
+unsafe fn popup(win: HWND, app: &App, idle_exit: bool) -> i32 {
     let menu = CreatePopupMenu();
     if menu.is_null() {
-        return false;
+        return 0;
     }
     for (id, label) in [(1, "退出 T 笔记"), (2, "退出开发工具")] {
         let flags = if actions::window(app, id == 1).is_null() {
@@ -233,6 +231,9 @@ unsafe fn popup(win: HWND, app: &App) -> bool {
         };
         AppendMenuW(menu, flags, id, wide(label).as_ptr());
     }
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    let flags = if idle_exit { MF_CHECKED } else { MF_STRING };
+    AppendMenuW(menu, flags, 4, w!("收起 30 分钟后自动退出"));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, 3, w!("退出悬浮按钮"));
     let p = cursor();
@@ -251,7 +252,7 @@ unsafe fn popup(win: HWND, app: &App) -> bool {
     if action == 1 || action == 2 {
         actions::quit(app, action == 1);
     }
-    action == 3
+    action
 }
 
 struct Drag {
@@ -276,9 +277,37 @@ struct Bar {
     job: Option<Job>,
     ended: Option<u32>,
     error: Option<(usize, Instant)>,
+    // Close T Notes and the dev tools once they have been minimized for a while: they are far
+    // larger than this bar. Off until it is chosen in the menu.
+    idle_exit: bool,
+    minimized: [Option<Instant>; 2],
+}
+
+const IDLE: Duration = Duration::from_secs(30 * 60);
+
+// Whether a window has been minimized long enough. The wait starts over after each answer of yes.
+fn idle(since: &mut Option<Instant>, minimized: bool, now: Instant) -> bool {
+    if !minimized {
+        *since = None;
+        return false;
+    }
+    let start = *since.get_or_insert(now);
+    let due = now.duration_since(start) >= IDLE;
+    if due {
+        *since = Some(now);
+    }
+    due
 }
 
 impl Bar {
+    fn save(&self) {
+        let settings = serde_json::json!({
+            "X": self.pos.x, "Y": self.pos.y, "IdleExit": self.idle_exit
+        });
+        let _ = fs::create_dir_all(&self.app.data);
+        let _ = fs::write(self.app.data.join("toolbar.json"), settings.to_string());
+    }
+
     fn paint(&self) -> bool {
         let i = match &self.drag {
             Some(d) if !d.moved => 5 + d.button,
@@ -414,7 +443,17 @@ impl Bar {
                     {
                         self.restore();
                     }
-                    guard::target(actions::window(&self.app, true));
+                    let notes = actions::window(&self.app, true);
+                    guard::target(notes);
+                    if self.idle_exit {
+                        let tools = actions::window(&self.app, false);
+                        for (i, window) in [notes, tools].into_iter().enumerate() {
+                            let minimized = !window.is_null() && IsIconic(window) != 0;
+                            if idle(&mut self.minimized[i], minimized, Instant::now()) {
+                                actions::retire(window, i == 0);
+                            }
+                        }
+                    }
                 }
                 WM_TIMER if w == PROGRESS => self.tick(),
                 WM_DISPLAYCHANGE | REVEAL => self.restore(),
@@ -422,8 +461,14 @@ impl Bar {
                 TRAY | WM_RBUTTONUP
                     if !busy && (msg == WM_RBUTTONUP || l as u32 == WM_RBUTTONUP) =>
                 {
-                    if popup(self.win, &self.app) {
-                        return false;
+                    match popup(self.win, &self.app, self.idle_exit) {
+                        3 => return false,
+                        4 => {
+                            self.idle_exit = !self.idle_exit;
+                            self.minimized = [None; 2];
+                            self.save();
+                        }
+                        _ => {}
                     }
                 }
                 WM_LBUTTONDOWN if accept_press(busy, self.ended, time) => {
@@ -481,11 +526,7 @@ impl Bar {
                         self.hover = hit(p);
                         self.paint();
                         if d.moved {
-                            let _ = fs::create_dir_all(&self.app.data);
-                            let _ = fs::write(
-                                self.app.data.join("toolbar.json"),
-                                format!(r#"{{"X":{},"Y":{}}}"#, self.pos.x, self.pos.y),
-                            );
+                            self.save();
                         } else if !busy && hit(p) == Some(d.button) {
                             self.click(d.button);
                         }
@@ -546,10 +587,15 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
         if win.is_null() || card.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
+        let settings = if test {
+            serde_json::Value::Null
+        } else {
+            settings(&app)
+        };
         let pos = if test {
             POINT::default()
         } else {
-            initial(&app)
+            initial(&settings)
         };
         let mut bar = Bar {
             app,
@@ -562,6 +608,8 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
             job: None,
             ended: None,
             error: None,
+            idle_exit: settings["IdleExit"] == true,
+            minimized: [None; 2],
         };
         if !bar.paint() {
             return Err(std::io::Error::last_os_error().to_string());
@@ -649,6 +697,19 @@ mod tests {
         assert!(accept_press(false, Some(100), 101));
         assert!(accept_press(false, Some(u32::MAX), 4));
         assert!(!accept_press(false, Some(4), u32::MAX));
+    }
+    #[test]
+    fn idle_windows_are_retired_after_the_wait() {
+        let start = Instant::now();
+        let mut since = None;
+        assert!(!idle(&mut since, true, start));
+        assert!(!idle(&mut since, true, start + IDLE / 2));
+        assert!(!idle(&mut since, false, start + IDLE / 2));
+        assert!(!idle(&mut since, true, start + IDLE));
+        assert!(idle(&mut since, true, start + IDLE * 2));
+        // A window that refused to close is asked again only after another full wait.
+        assert!(!idle(&mut since, true, start + IDLE * 2 + IDLE / 2));
+        assert!(idle(&mut since, true, start + IDLE * 3));
     }
     #[test]
     fn exact_gaps_and_edges() {

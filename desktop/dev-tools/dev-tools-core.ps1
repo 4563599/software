@@ -4,8 +4,11 @@ Set-StrictMode -Version Latest
 # Dot-source this file; it defines functions only and starts nothing.
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'csharp-loader.ps1')
 
+# desktop-android.exe can do the parsing below as well, but starting a program for each small text takes about
+# 70 ms (more with a virus scanner) against 2 ms in this process, and the window waits for it. It is used only
+# when asked for, as the comparison in desktop-rust\android\tests does.
 $script:DevToolsRustAndroidPath = $null
-if ($env:DESKTOP_RUST_BIN) {
+if ($env:DESKTOP_RUST_BIN -and $env:DESKTOP_RUST_ANDROID -eq '1') {
     $candidate = Join-Path $env:DESKTOP_RUST_BIN 'desktop-android.exe'
     if (Test-Path -LiteralPath $candidate -PathType Leaf) { $script:DevToolsRustAndroidPath = $candidate }
 }
@@ -1304,6 +1307,25 @@ function Format-ByteSize {
         return ('{0:N0} KB' -f [Math]::Ceiling($Bytes / 1KB))
     }
     return ([string]$Bytes + ' B')
+}
+
+function Get-FastStartupState {
+    param(
+        [string]$Root = ($env:SystemDrive + '\'),
+
+        # Windows' own switch for fast startup; it only counts while hibernation is on.
+        $Boot = [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Power', 'HiberbootEnabled', $null)
+    )
+
+    # Hibernation is on as long as its file is there. Listing the folder shows it without administrator rights.
+    $files = @([IO.DirectoryInfo]::new($Root).GetFiles('hiberfil.sys'))
+    $bytes = if ($files.Count) { $files[0].Length } else { 0 }
+    return [pscustomobject]@{
+        Hibernation = ($files.Count -gt 0)
+        FastStartup = ($files.Count -gt 0 -and $Boot -ne 0)
+        Drive = $Root.Substring(0, 1)
+        Size = '{0:N1} GB' -f ($bytes / 1GB)
+    }
 }
 
 function Format-LogLines {

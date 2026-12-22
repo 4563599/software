@@ -41,13 +41,22 @@ struct Fixture {
 
 impl Fixture {
     async fn launch(dir: &Path) -> Self {
+        Self::launch_with(dir, &[]).await
+    }
+
+    async fn launch_with(dir: &Path, extra: &[(&str, &Path)]) -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
             .port();
         let base = format!("http://127.0.0.1:{port}");
-        let mut process = Running(command(dir, port).spawn().unwrap());
+        let mut process = Running(
+            command(dir, port)
+                .envs(extra.iter().copied())
+                .spawn()
+                .unwrap(),
+        );
         let client = Client::builder()
             .timeout(Duration::from_secs(3))
             .no_proxy()
@@ -245,4 +254,24 @@ fn malformed_cache_is_preserved_and_startup_fails_closed() {
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("Unexpected startup with corrupted cache");
+}
+
+// The worker needs Node, which the package brings along. Without it on this computer there is nothing to test.
+#[tokio::test]
+async fn grammar_page_starts_the_worker_when_asked() {
+    if Command::new("node").arg("--version").output().is_err() {
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let records = tmp.path().join("records");
+    std::fs::create_dir_all(records.join("sessions")).unwrap();
+    let f = Fixture::launch_with(tmp.path(), &[("TNOTES_AI_RECORDS", records.as_path())]).await;
+    let slow = Duration::from_secs(20);
+    for _ in 0..2 {
+        let request = f.request(Method::GET, "/api/grammar").timeout(slow);
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(page, json!({"lessons": [], "updating": false}));
+    }
 }

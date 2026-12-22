@@ -20,6 +20,17 @@ pub fn openable_url(text: &str) -> Option<Url> {
     .then_some(url)
 }
 
+/// Lets the calling thread use the processor and the disk only when nothing else wants them.
+pub fn background_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
+
 pub fn open_url(url: &Url, log: Option<&Path>) -> io::Result<()> {
     if let Some(file) = log {
         let mut out = OpenOptions::new().create(true).append(true).open(file)?;

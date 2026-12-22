@@ -111,7 +111,7 @@ namespace Codex.Ble
         {
             var frame = new Frame();
             string text = (hex ?? "").Trim();
-            var inspected = RustLogs.Read<InspectedFrame>(RustLogs.Frame, text);
+            var inspected = RustLogs.Structured ? RustLogs.Read<InspectedFrame>(RustLogs.Frame, text) : null;
             frame.IsRedacted = inspected != null ? inspected.Redacted : Regex.IsMatch(text, "redact|脱敏|已隐藏|\\*\\*|••", RegexOptions.IgnoreCase);
             if (frame.IsRedacted)
             {

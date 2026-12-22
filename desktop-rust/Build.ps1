@@ -5,6 +5,8 @@ param([switch]$Offline,[switch]$SkipTests,[switch]$NoPackage)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $originalPath=$env:PATH
+$originalLinker=$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER
+$originalFlags=$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS
 Push-Location $PSScriptRoot
 try {
     if (!(Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
@@ -14,7 +16,15 @@ try {
     if ((rustc.exe -vV) -match '^host: x86_64-pc-windows-gnu') {
         $local=Join-Path $PSScriptRoot 'build\mingw64\bin'
         if (Test-Path -LiteralPath (Join-Path $local 'as.exe')) { $env:PATH=$local+';'+$env:PATH }
-        foreach ($tool in 'dlltool.exe','as.exe') {
+        $needed=@('dlltool.exe','as.exe')
+        # LLVM's dlltool (llvm-ar.exe from rustup's llvm-tools, copied as dlltool.exe) works without as.exe. Its import
+        # libraries need rust-lld: GNU ld links them without an error, but the programs crash when they start.
+        if ((cmd.exe /c 'dlltool.exe --help 2>&1' | Out-String) -match 'llvm-dlltool') {
+            $needed=@('dlltool.exe')
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER='rust-lld'
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS='-Clinker-flavor=ld.lld'
+        }
+        foreach ($tool in $needed) {
             if (!(Get-Command $tool -ErrorAction SilentlyContinue)) { throw 'Add MinGW-w64 binutils to PATH or use the Rust MSVC toolchain and Visual Studio Build Tools.' }
         }
     }
@@ -43,4 +53,6 @@ try {
 } finally {
     Pop-Location
     $env:PATH=$originalPath
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$originalLinker
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS=$originalFlags
 }

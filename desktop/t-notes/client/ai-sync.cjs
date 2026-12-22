@@ -284,7 +284,7 @@ function createAiSync({root = recordsRoot(), request, unavailable = () => null, 
     }
     if (busy) { clearTimeout(retryTimer); retryTimer = setTimeout(sync, 65000); }
     return writeStatus({state: 'ok', message: busy ? '已同步一部分，稍后自动继续' : '已同步到服务器', uploaded, downloaded, stored, limit,
-      ...(grammarProblem ? {grammar: grammarProblem} : {})});
+      ...(busy ? {more: true} : {}), ...(grammarProblem ? {grammar: grammarProblem} : {})});
   }
 
   function failure(res) {

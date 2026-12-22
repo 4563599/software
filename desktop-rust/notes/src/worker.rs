@@ -1,5 +1,5 @@
 //! Keeps the AI records moving: archives new conversations, takes over Codex's, syncs them with the other
-//! computers and answers the grammar page.
+//! computers and answers the grammar page and the question bank.
 
 use std::fs;
 use std::io;
@@ -14,20 +14,28 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval, sleep_until, timeout, Instant};
 
 use crate::archive::{records_root, Archiver};
+use crate::bank::Bank;
 use crate::grammar::Grammar;
 use crate::relay::Relay;
 use crate::store::Store;
 use crate::sync::{self, Credentials, Host};
 use crate::{codex, env_path};
 
-type Reply = oneshot::Sender<String>;
+/// What the notes page asks for. `fresh`: conversations that have moved on are archived first.
+#[derive(Clone, Copy)]
+pub enum Page {
+    Lessons,
+    Rounds { fresh: bool },
+}
+
+type Asked = (Page, oneshot::Sender<String>);
 
 const SECOND: Duration = Duration::from_secs(1);
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
 const ARCHIVE_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub struct Worker {
-    requests: mpsc::Sender<Reply>,
+    requests: mpsc::Sender<Asked>,
 }
 
 #[derive(Clone)]
@@ -72,11 +80,11 @@ impl Worker {
         Self { requests }
     }
 
-    /// The grammar page's lessons, as JSON.
-    pub async fn lessons(&self) -> io::Result<String> {
+    /// The grammar page's lessons or the question bank's rounds, as JSON.
+    pub async fn page(&self, page: Page) -> io::Result<String> {
         let (send, reply) = oneshot::channel();
         self.requests
-            .try_send(send)
+            .try_send((page, send))
             .map_err(|_| io::Error::other("Worker busy"))?;
         timeout(20 * SECOND, reply)
             .await
@@ -140,7 +148,7 @@ async fn finished<T>(job: &mut Option<oneshot::Receiver<T>>) -> Option<T> {
     result
 }
 
-async fn run(root: PathBuf, backend: Backend, mut requests: mpsc::Receiver<Reply>) {
+async fn run(root: PathBuf, backend: Backend, mut requests: mpsc::Receiver<Asked>) {
     let automatic = env_path("TNOTES_NO_AI_SYNC").is_none();
     let sessions = root.join("sessions");
     if automatic {
@@ -152,6 +160,7 @@ async fn run(root: PathBuf, backend: Backend, mut requests: mpsc::Receiver<Reply
         automatic.then(|| Archiver::new(projects, sessions.clone()))
     };
     let grammar = Arc::new(Grammar::new(root.clone()));
+    let bank = Arc::new(Bank::new(root.clone()));
     let mut watch = Watch::new(&root);
     let mut archiver = new_archiver();
     let mut archiving = None;
@@ -163,15 +172,19 @@ async fn run(root: PathBuf, backend: Backend, mut requests: mpsc::Receiver<Reply
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            reply = requests.recv() => {
-                let Some(reply) = reply else { break };
+            asked = requests.recv() => {
+                let Some((page, reply)) = asked else { break };
+                let fresh = !matches!(page, Page::Rounds { fresh: false });
                 // New conversations are archived first; the page then asks again a little later.
-                if archiver.as_ref().is_some_and(|archiver| !archiver.changed().is_empty()) {
+                if fresh && archiver.as_ref().is_some_and(|archiver| !archiver.changed().is_empty()) {
                     archiving = archiver.take().map(archive);
                 }
                 let updating = archiving.is_some();
-                let grammar = grammar.clone();
-                tokio::task::spawn_blocking(move || reply.send(grammar.page(updating)));
+                let (grammar, bank) = (grammar.clone(), bank.clone());
+                tokio::task::spawn_blocking(move || reply.send(match page {
+                    Page::Lessons => grammar.page(updating),
+                    Page::Rounds { .. } => bank.page(updating),
+                }));
             }
             _ = look.tick(), if automatic => {
                 if watch.changed() {

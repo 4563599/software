@@ -344,8 +344,10 @@ namespace Codex.AiRecords
         // Above the round: 重点收藏, its tags, and a button to edit them.
         private readonly Button star = new Button();
         private readonly Button editTags = new Button();
+        private readonly Button bankPick = new Button();
         private readonly FlowLayoutPanel tagStrip = new FlowLayoutPanel();
         private ChatFavoriteList favorites = new ChatFavoriteList();
+        private ChatFavoriteList bankPicks = new ChatFavoriteList();
         private readonly Timer typing = new Timer { Interval = 300 };
         // The notes backend rewrites sync-status.json after each sync; a short delay lets the write finish.
         private readonly Timer syncChanged = new Timer { Interval = 600 };
@@ -546,6 +548,7 @@ namespace Codex.AiRecords
                     if (loaded == null) { status.Text = "读取失败：" + failure; return; }
                     all = loaded;
                     favorites = ChatFavorites.Load();
+                    bankPicks = ChatBank.Load();
                     ChatFavorites.Apply(favorites, all);
                     ShowProjects();
                     // Archives are written now; the backend uploads what changed and fetches other computers' records.
@@ -875,18 +878,23 @@ namespace Codex.AiRecords
             BarButton(editTags);
             editTags.Text = "＋ 标签";
             editTags.Click += delegate { EditTags(); };
+            BarButton(bankPick);
+            bankPick.Click += delegate { ToggleBank(); };
             tagStrip.AutoSize = true;
             tagStrip.WrapContents = false;
             tagStrip.Margin = new Padding(4, 3, 0, 0);
             tagStrip.BackColor = Paper;
             bar.Controls.Add(star);
             bar.Controls.Add(editTags);
+            bar.Controls.Add(bankPick);
             bar.Controls.Add(tagStrip);
             bar.Paint += delegate(object sender, PaintEventArgs args)
             {
                 using (var line = new Pen(Border)) args.Graphics.DrawLine(line, 0, bar.Height - 1, bar.Width, bar.Height - 1);
             };
-            new ToolTip().SetToolTip(star, "重点收藏这一轮对话（Ctrl+D）。收藏和标签只存在这台电脑：" + ChatFavorites.FilePath);
+            var tips = new ToolTip();
+            tips.SetToolTip(star, "重点收藏这一轮对话（Ctrl+D）。收藏和标签只存在这台电脑：" + ChatFavorites.FilePath);
+            tips.SetToolTip(bankPick, "把这一轮的问题和回答放进随手记的题库，打开随手记后在“题库 › 待整理”里确认分类。");
             return bar;
         }
 
@@ -913,6 +921,10 @@ namespace Codex.AiRecords
             star.ForeColor = starred ? Gold : Accent;
             star.BackColor = starred ? GoldBack : Paper;
             star.FlatAppearance.BorderColor = starred ? GoldBorder : Border;
+            bool picked = has && ChatFavorites.Find(bankPicks, shown) != null;
+            bankPick.Enabled = has && !String.IsNullOrWhiteSpace(shown.Answer);
+            bankPick.Text = picked ? "✓ 已加入题库" : "＋ 加入题库";
+            bankPick.BackColor = picked ? Selected : Paper;
             tagStrip.SuspendLayout();
             foreach (Control old in tagStrip.Controls.Cast<Control>().ToList()) old.Dispose();
             tagStrip.Controls.Clear();
@@ -943,6 +955,18 @@ namespace Codex.AiRecords
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             ChatFavorites.Toggle(favorites, shown);
             SaveFavorites();
+        }
+
+        // The notes page takes a picked round over when it next looks; what it already has stays there.
+        private void ToggleBank()
+        {
+            if (shown == null) return;
+            try
+            {
+                status.Text = ChatBank.Toggle(bankPicks, shown) ? "已加入题库。打开随手记，在“题库 › 待整理”里确认分类。" : "已取消加入。随手记里已经收到的，请在题库里删除。";
+            }
+            catch (Exception error) { bankPicks = ChatBank.Load(); MessageBox.Show(this, "没有加入题库：" + error.Message, "AI 对话记录", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            UpdateFavoriteBar();
         }
 
         private void EditTags()

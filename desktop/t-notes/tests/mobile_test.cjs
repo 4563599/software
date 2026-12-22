@@ -7,7 +7,7 @@ const {chromium,devices}=require(path.join(__dirname,'..','..','node_modules','p
 const root=path.join(__dirname,'..'),shots=process.env.TNOTES_MOBILE_SHOTS||'';
 // The same headers server.py sends with the page, so the page is tested under the same rules.
 const policy="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
-const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js':'mobile/app.js','/style.css':'mobile/style.css','/manifest.webmanifest':'mobile/manifest.webmanifest','/crypto.js':'client/web/crypto.js','/rich.js':'client/web/rich.js','/grammar.js':'client/web/grammar.js','/icon.svg':'client/web/icon.svg'};
+const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js':'mobile/app.js','/style.css':'mobile/style.css','/manifest.webmanifest':'mobile/manifest.webmanifest','/crypto.js':'client/web/crypto.js','/rich.js':'client/web/rich.js','/grammar.js':'client/web/grammar.js','/bank.js':'client/web/bank.js','/icon.svg':'client/web/icon.svg'};
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
 
 function fakeServer(){
@@ -70,7 +70,11 @@ function fakeServer(){
   todo1:{...base,kind:'todo',title:'设置页添加2项',body:table,tag:'2.9.5',created:now-1000,updated:now-1000},
   todo2:{...base,kind:'todo',title:'买牛奶',created:now-2000,updated:now-2000},
   todo3:{...base,kind:'todo',title:'发布测试包',tag:'工作',done:true,doneAt:now-500,created:now-3000,updated:now-500},
-  old:{...base,kind:'note',title:'旧笔记',body:'不要了',deleted:true,created:now-10000,updated:now-10000}
+  old:{...base,kind:'note',title:'旧笔记',body:'不要了',deleted:true,created:now-10000,updated:now-10000},
+  // 题库: the list of categories (never shown itself), one question sorted, one waiting in 待整理.
+  catalog:{...base,kind:'bank-catalog',title:'题库分类',body:'',categories:[{name:'Java',subs:['面向对象','集合']},{name:'Kotlin',subs:['协程']}],created:now-9500,updated:now-9500},
+  question:{...base,kind:'question',title:'抽象类与接口的区别？',body:'抽象类回答“**它是什么**”。\n\n## 语法区别\n\n| 对比 | 抽象类 | 接口 |\n| --- | --- | --- |\n| 关键字 | `abstract class` | `interface` |\n| 使用 | `extends`，只能继承一个 | `implements`，可以实现多个 |\n\n```java\npublic abstract class Animal {\n    protected String name;              // 可以有普通成员变量\n\n    public abstract void speak();       // 子类必须实现\n}\n```\n\n1. 有共同代码用抽象类\n2. 只约定能力用接口',category:'Java',subs:['面向对象'],qtype:'interview',level:1,from:'Claude',created:now-9100,updated:now-9100},
+  waiting:{...base,kind:'question',title:'协程是什么？',body:'挂起函数不阻塞线程。\n\n```\nsuspend fun load() = delay(100)\n```',category:'Kotlin',subs:['协程'],qtype:'point',from:'Codex',inbox:true,created:now-9200,updated:now-9200}
  };
  const ids={};
  for(const [key,value] of Object.entries(seed)){const id=crypto.randomUUID();ids[key]=id;state.records.set(id,{id,rev:1,envelope:await encrypt(keys.key,profile.id,id,value),updated:now});}
@@ -106,7 +110,7 @@ function fakeServer(){
   const context=await browser.newContext({...devices['Pixel 7'],locale:'zh-CN'});
   await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
   const page=await context.newPage();
-  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});page.on('dialog',d=>d.accept());
+  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});let typed='';page.on('dialog',d=>d.type()==='prompt'?d.accept(typed):d.accept());
   const shot=async name=>{if(shots)await page.screenshot({path:path.join(shots,name+'.png')});};
   // Windows hands clipboard text back with CRLF line ends.
   const clipboard=async()=>(await page.evaluate(()=>navigator.clipboard.readText())).replace(/\r\n/g,'\n');
@@ -314,11 +318,45 @@ function fakeServer(){
   assert(state.blobGets===bookReads,'Unchanged grammar books were downloaded again');
   await page.locator('.tab-btn[data-tab="records"]').click();
   // Logging out forgets the phone: the next visit asks for the master password.
+  // 题库: categories with their sub-categories, an answer with its code coloured, 待整理, and a pasted answer.
+  assert(!(await titles('record-list')).some(t=>/接口|协程|题库/.test(t)),'Questions show among the records');
+  await page.locator('.tab-btn[data-tab="bank"]').click();
+  const chips=async id=>(await page.locator('#'+id+' button').allInnerTexts()).map(t=>t.trim().replace(/\s*(\d+)$/,' $1'));
+  assert(JSON.stringify(await chips('bank-chips'))===JSON.stringify(['全部','待整理 1','Java 1','Kotlin']),'Bank categories are wrong: '+await chips('bank-chips'));
+  assert(JSON.stringify(await titles('bank-list'))===JSON.stringify(['抽象类与接口的区别？']),'What waits in 待整理 should not be in the list yet');
+  await page.locator('#bank-chips button',{hasText:'Java'}).click();
+  assert(JSON.stringify(await chips('bank-subs'))===JSON.stringify(['面向对象 1','集合']),'Sub-categories are wrong');
+  await shot('30-bank');
+  await row('bank-list','抽象类').locator('.row-main').click();await page.locator('#sheet-layer.show').waitFor();await page.waitForTimeout(350);
+  assert(await page.locator('.bank-code-head span').innerText()==='Java'&&await page.locator('.bank-pre .tk-keyword').count()>=5&&await page.locator('.bank-pre .tk-comment').count()===2,'The code is not coloured');
+  assert(await page.locator('.bank-answer ol>li').count()===2&&await page.locator('.bank-answer tbody tr').count()===2,'The answer lost its form');
+  await shot('31-bank-sheet');
+  await page.locator('.bank-code-copy').click();await toast('已复制代码');assert((await clipboard()).startsWith('public abstract class Animal {\n    protected String name;'),'The code was not copied');
+  await page.locator('.level-row .level-2').click();await page.waitForFunction(()=>document.querySelector('.level-row .level-2').getAttribute('aria-pressed')==='true');
+  await page.locator('.level-row').scrollIntoViewIfNeeded();await shot('32-bank-code');
+  await page.goBack();await page.locator('#sheet-layer').waitFor({state:'hidden'});
+  await page.locator('#bank-level').selectOption('2');assert((await titles('bank-list')).length===1,'Filter by level');await page.locator('#bank-level').selectOption('');
+  await page.locator('#bank-chips button',{hasText:'待整理'}).click();await row('bank-list','协程是什么').locator('.row-main').click();await page.locator('.read-inbox').waitFor();await page.waitForTimeout(350);
+  assert(await page.locator('.bank-code-head span').innerText()==='Kotlin','Code without a language was not named');await shot('33-bank-inbox');
+  await page.locator('.read-inbox button',{hasText:'换个分类'}).click();typed='Flow';await page.locator('.place-panel .bank-chip',{hasText:'新子分类'}).click();
+  await page.locator('.place-panel .bank-chip.active',{hasText:'Flow'}).waitFor();await shot('34-bank-place');
+  await page.locator('.place-buttons .primary').click();await toast('Kotlin › 协程、Flow');await page.locator('#sheet-layer').waitFor({state:'hidden'});
+  await page.locator('#bank-chips button',{hasText:'Kotlin'}).click();assert((await chips('bank-subs')).join()==='协程 1,Flow 1','A question should be in both sub-categories');
+  await page.locator('#bank-chips button',{hasText:'全部'}).click();await page.locator('#new-question').click();
+  await page.evaluate(()=>{const data=new DataTransfer();data.setData('text/plain','HashMap 怎么扩容？\n\n容量翻倍并重新分布。\n\nfinal Node<K,V>[] resize() {\n    int newCap = oldCap << 1;\n    return newTab;\n}');const box=document.getElementById('ed-body');box.focus();box.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));});
+  assert(await page.locator('#ed-title').inputValue()==='HashMap 怎么扩容？'&&(await page.locator('#ed-body').inputValue()).includes('```java\nfinal Node'),'The pasted answer was not split into question and code');
+  assert((await page.locator('#ed-bank .bank-chip.active').allInnerTexts()).join()==='Java,集合,面试题'&&(await page.locator('#ed-bank-hint').innerText()).includes('1 段代码：Java'),'No category or language was suggested');
+  await shot('35-bank-editor');
+  await page.locator('#editor-save').click();await toast('已保存');
+  assert((await titles('bank-list'))[0]==='HashMap 怎么扩容？'&&(await titles('bank-list')).length===3,'The new question is not listed');
+  await page.waitForFunction(()=>document.getElementById('me-sync').textContent.startsWith('已同步'),null,{timeout:15000});await page.waitForTimeout(2500);
+  const sorted=await serverValue(ids.waiting);assert(sorted.inbox===false&&sorted.subs.join()==='协程,Flow'&&(await serverValue(ids.question)).level===2,'The changes did not reach the server');
+  await page.locator('.tab-btn[data-tab="records"]').click();assert(!await page.evaluate(()=>document.body.classList.contains('bank-look')),'The other tabs changed their look');
   await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-logout').click();
   await page.locator('#login').waitFor({state:'visible'});
   await page.reload();await page.locator('#login').waitFor({state:'visible'});
   assert(await page.locator('#login-name').inputValue()==='qa-phone','The vault name is not offered again');
   assert(!errors.length,'The page reported errors: '+errors.join(' | '));
-  console.log(JSON.stringify({mobile_login:'passed',mobile_lists:'passed',mobile_sheet:'passed',mobile_swipe:'passed',mobile_accounts:'passed',mobile_prompt:'passed',mobile_config:'passed',mobile_todos:'passed',mobile_editor:'passed',mobile_sync:'passed',mobile_grammar:'passed',mobile_remember:'passed'}));
+  console.log(JSON.stringify({mobile_login:'passed',mobile_lists:'passed',mobile_sheet:'passed',mobile_swipe:'passed',mobile_accounts:'passed',mobile_prompt:'passed',mobile_config:'passed',mobile_todos:'passed',mobile_editor:'passed',mobile_sync:'passed',mobile_grammar:'passed',mobile_bank:'passed',mobile_remember:'passed'}));
  }finally{await browser.close();server.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

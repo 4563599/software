@@ -592,12 +592,14 @@ namespace Codex.AiRecords
             return new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
         }
 
-        public static ChatFavoriteList Load()
+        public static ChatFavoriteList Load() { return Read(FilePath); }
+
+        internal static ChatFavoriteList Read(string path)
         {
             try
             {
-                if (!File.Exists(FilePath)) return new ChatFavoriteList();
-                var list = NewSerializer().Deserialize<ChatFavoriteList>(File.ReadAllText(FilePath, Encoding.UTF8)) ?? new ChatFavoriteList();
+                if (!File.Exists(path)) return new ChatFavoriteList();
+                var list = NewSerializer().Deserialize<ChatFavoriteList>(File.ReadAllText(path, Encoding.UTF8)) ?? new ChatFavoriteList();
                 if (list.Items == null) list.Items = new List<ChatFavorite>();
                 foreach (var item in list.Items) if (item.Tags == null) item.Tags = new List<string>();
                 list.Items.RemoveAll(item => String.IsNullOrEmpty(item.Session));
@@ -606,15 +608,17 @@ namespace Codex.AiRecords
             catch (Exception) { return new ChatFavoriteList(); }
         }
 
-        public static void Save(ChatFavoriteList list)
+        public static void Save(ChatFavoriteList list) { Write(FilePath, list); }
+
+        internal static void Write(string path, ChatFavoriteList list)
         {
             Directory.CreateDirectory(ChatArchive.RecordsRoot);
-            string temp = FilePath + "." + System.Diagnostics.Process.GetCurrentProcess().Id + ".tmp";
+            string temp = path + "." + System.Diagnostics.Process.GetCurrentProcess().Id + ".tmp";
             try
             {
                 File.WriteAllText(temp, NewSerializer().Serialize(list), new UTF8Encoding(false));
-                if (File.Exists(FilePath)) File.Replace(temp, FilePath, null);
-                else File.Move(temp, FilePath);
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
             }
             finally
             {
@@ -692,10 +696,29 @@ namespace Codex.AiRecords
             return clean;
         }
 
-        private static string FirstLine(string text)
+        internal static string FirstLine(string text)
         {
             string line = (text ?? "").Replace("\r", "").Split('\n').Select(item => item.Trim()).FirstOrDefault(item => item.Length > 0) ?? "";
             return line.Length > 80 ? line.Substring(0, 80) : line;
+        }
+    }
+
+    // Rounds picked for the question bank of T Notes, in <records>\bank.json. The notes backend (desktop-rust\notes\src\bank.rs)
+    // hands them to the notes page, which puts them under 待整理.
+    public static class ChatBank
+    {
+        public static string FilePath { get { return Path.Combine(ChatArchive.RecordsRoot, "bank.json"); } }
+
+        public static ChatFavoriteList Load() { return ChatFavorites.Read(FilePath); }
+
+        /// <summary>Picks a round or takes it back, and saves; returns whether it is picked now.</summary>
+        public static bool Toggle(ChatFavoriteList list, ChatRecord record)
+        {
+            var item = ChatFavorites.Find(list, record);
+            if (item != null) list.Items.Remove(item);
+            else list.Items.Add(new ChatFavorite { Session = record.Session, QuestionTicks = record.QuestionTicks, AddedTicks = DateTime.Now.Ticks, Question = ChatFavorites.FirstLine(record.Question) });
+            ChatFavorites.Write(FilePath, list);
+            return item == null;
         }
     }
 }

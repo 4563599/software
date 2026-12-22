@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod archive;
+mod bank;
 mod blobs;
 mod codex;
 mod files;
@@ -29,7 +30,7 @@ use tokio::time::{sleep, timeout};
 
 use relay::Relay;
 use store::Store;
-use worker::Worker;
+use worker::{Page, Worker};
 
 const LIMIT: usize = 24 * 1024 * 1024;
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -102,7 +103,7 @@ fn asset(path: &str) -> Option<(&str, &'static str)> {
         "/" => Some(("index.html", "text/html; charset=utf-8")),
         "/style.css" => Some(("style.css", "text/css; charset=utf-8")),
         "/icon.svg" => Some(("icon.svg", "image/svg+xml; charset=utf-8")),
-        "/app.js" | "/rich.js" | "/crypto.js" | "/grammar.js" | "/lucide.js" => {
+        "/app.js" | "/rich.js" | "/crypto.js" | "/grammar.js" | "/bank.js" | "/lucide.js" => {
             Some((&path[1..], "application/javascript; charset=utf-8"))
         }
         _ => None,
@@ -171,10 +172,18 @@ impl Backend {
                 }),
             ));
         }
-        if path == "/api/grammar" && method == Method::GET {
+        let page = match path {
+            "/api/grammar" => Some((Page::Lessons, r#"{"lessons":[],"updating":false}"#)),
+            "/api/bank" => {
+                let fresh = parts.uri.query() == Some("fresh=1");
+                Some((Page::Rounds { fresh }, r#"{"rounds":[],"updating":false}"#))
+            }
+            _ => None,
+        };
+        if let (Some((page, nothing)), &Method::GET) = (page, method) {
             let page = match &self.worker {
-                Some(worker) => worker.lessons().await?,
-                None => r#"{"lessons":[],"updating":false}"#.to_owned(),
+                Some(worker) => worker.page(page).await?,
+                None => nothing.to_owned(),
             };
             let json = "application/json; charset=utf-8";
             return Ok(response(200, json, page.into_bytes()));

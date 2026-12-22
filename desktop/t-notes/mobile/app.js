@@ -5,10 +5,11 @@
 import {derive,encrypt,decrypt,unb64} from './crypto.js';
 import {detectLang,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderRich,renderSite,richPaste,shortTime,tabCells} from './rich.js';
 import {entrySummary,fetchBooks,groupEntries,readBooks,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
+import {catalogKind,catalogOf,codeHint,countOf,countPlaces,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
 
 const $=id=>document.getElementById(id);
-const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置'};
-const marks={note:'记',prompt:'词',password:'账',config:'码',todo:'办'};
+const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
+const marks={note:'记',prompt:'词',password:'账',config:'码',todo:'办',question:'题'};
 const recordChips=[['all','全部'],['note','备忘录'],['prompt','提示词'],['password','账号'],['config','配置'],['pinned','置顶']];
 
 // Icons: lucide shapes (ISC licence, see LUCIDE-LICENSE.txt on the desktop), drawn as inline SVG.
@@ -36,6 +37,8 @@ const ICONS={
  'graduation-cap':'<path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>',
  refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
  'chevron-down':'<path d="m6 9 6 6 6-6"/>',
+ library:'<path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>',
+ 'square-code':'<path d="M10 9.5 8 12l2 2.5"/><path d="m14 9.5 2 2.5-2 2.5"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
  dices:'<rect width="12" height="12" x="2" y="10" rx="2" ry="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/><path d="M6 18h.01"/><path d="M10 14h.01"/><path d="M15 6h.01"/><path d="M18 9h.01"/>',
  link:'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
  braces:'<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>'
@@ -168,7 +171,7 @@ async function syncInner(manual=false,retried=false){
  try{
   if(!token)token=(await api('/v1/login',{method:'POST',body:{name:cache.profile.name,auth:keys.auth}})).token;
   const remote=(await api('/v1/records')).items;
-  const remoteMap=new Map(remote.map(r=>[r.id,r]));let conflicts=0;
+  const remoteMap=new Map(remote.map(r=>[r.id,r])),changed=cache.items.some(r=>r.pending);let conflicts=0;
   for(const item of cache.items.filter(r=>r.pending)){
    const other=remoteMap.get(item.id);
    if(other&&other.envelope.iv===item.envelope.iv&&other.envelope.data===item.envelope.data){item.rev=other.rev;item.pending=false;continue;}
@@ -185,7 +188,8 @@ async function syncInner(manual=false,retried=false){
    catch(e){if(e.status!==409)throw e;}
    await saveCache();
   }
-  const incoming=(await api('/v1/records')).items,verified=new Map();
+  // Asked again only when something went up; otherwise the list from above still stands.
+  const incoming=changed?(await api('/v1/records')).items:remote,verified=new Map();
   for(const item of incoming)verified.set(item.id,await decrypt(keys.key,cache.profile.id,item.id,item.envelope));
   // A change still being saved on the phone is newer than anything the server has.
   for(const item of incoming){
@@ -262,10 +266,11 @@ function copyRecord(r){
 }
 
 // ---- Shared record helpers (the same rules as the desktop)
-const separateKinds=new Set(['todo','config']);
+const separateKinds=new Set(['todo','config','question']);
 function inCategory(r,category){return category==='trash'||(separateKinds.has(category)?r.kind===category:!separateKinds.has(r.kind));}
 function matches(r,query){return !query||[r.title,r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
-const ordered=()=>[...plain].sort((a,b)=>Number(!!b[1].pinned)-Number(!!a[1].pinned)||b[1].updated-a[1].updated);
+// The bank's list of categories is a record too, but never one to show.
+const ordered=()=>[...plain].filter(([,r])=>r.kind!==catalogKind).sort((a,b)=>Number(!!b[1].pinned)-Number(!!a[1].pinned)||b[1].updated-a[1].updated);
 const isWaiting=id=>!!cache?.items.find(x=>x.id===id)?.pending;
 const firstLine=text=>(text||'').split('\n').find(line=>line.trim())||'';
 function todoTime(r){return r.done?'完成于 '+shortTime(r.doneAt||r.updated):shortTime(r.created||r.updated);}
@@ -349,7 +354,9 @@ let currentTab='records',recordFilter='all',todoTag='',meView='home';
 let showDone=false;try{showDone=localStorage.getItem('tnotes-mobile-done-open')==='1';}catch{}
 function showTab(name){
  currentTab=name;
- for(const tab of ['records','todo','vault','grammar','me'])$('tab-'+tab).hidden=tab!==name;
+ for(const tab of ['records','todo','vault','bank','grammar','me'])$('tab-'+tab).hidden=tab!==name;
+ // 题库 wears its own colours, its sheet and editor too.
+ document.body.classList.toggle('bank-look',name==='bank');
  if(name==='grammar'){renderGrammar();void loadGrammar();}
  document.querySelectorAll('.tab-btn').forEach(b=>{const active=b.dataset.tab===name;b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false');});
  if(name==='me'){meView='home';$('me-home').hidden=false;$('me-sub').hidden=true;}
@@ -361,7 +368,7 @@ function render(){
  if(!cache)return;
  if(sliding||openRow){renderQueued=true;renderBadges();return;}
  renderQueued=false;
- renderRecords();renderTodos();renderVault();renderMe();renderBadges();
+ renderRecords();renderTodos();renderVault();renderBank();renderMe();renderBadges();
 }
 function renderRecords(){
  const chips=$('record-chips');chips.replaceChildren(...recordChips.map(([value,label])=>button({class:'chip'+(value===recordFilter?' active':''),'aria-pressed':String(value===recordFilter),onClick:()=>{recordFilter=value;renderRecords();}},label)));
@@ -415,6 +422,68 @@ function renderVault(){
  const rows=ordered().filter(([,r])=>!r.deleted&&r.kind==='password'&&matches(r,query));
  $('vault-list').replaceChildren(...(rows.length?rows.map(([id,r])=>recordRow(id,r)):[emptyRow(query?'没有找到匹配的账号':'还没有账号密码')]));
 }
+// ---- 题库: the questions and answers kept on the computer or added here (bank.js), by category and sub-category.
+let bankPlace={inbox:false,category:'',sub:''},bankShow={type:'',level:''};
+const equal=(a,b)=>a.toLowerCase()===b.toLowerCase();
+const bankCatalog=()=>catalogOf(plain.values());
+const askName=async title=>prompt(title);
+function chooseBank(place){bankPlace={inbox:false,category:'',sub:'',...place};renderBank();$('tab-bank').scrollTop=0;}
+function renderBank(){
+ const catalog=bankCatalog(),counts=countPlaces(plain.values()),waiting=counts.get('inbox')||0,loose=countOf(counts,none);
+ // A place renamed or deleted on the computer shows everything again.
+ let at=catalog.find(item=>equal(item.name,bankPlace.category));
+ if(bankPlace.category&&bankPlace.category!==none&&!at)bankPlace={inbox:false,category:'',sub:''};
+ else if(bankPlace.sub&&!at?.subs.some(sub=>equal(sub,bankPlace.sub)))bankPlace.sub='';
+ const {inbox,category,sub}=bankPlace;
+ const chip=(label,count,active,run)=>button({class:'chip'+(active?' active':''),'aria-pressed':String(active),onClick:run},label,count?el('small',{text:String(count)}):null);
+ $('bank-chips').replaceChildren(chip('全部',0,!inbox&&!category,()=>chooseBank({})),
+  ...(waiting||inbox?[chip('待整理',waiting,inbox,()=>chooseBank({inbox:true}))]:[]),
+  ...catalog.map(({name})=>chip(name,countOf(counts,name),!inbox&&equal(name,category),()=>chooseBank({category:name}))),
+  ...(loose?[chip('未分类',loose,category===none,()=>chooseBank({category:none}))]:[]));
+ $('bank-subs').hidden=!at?.subs.length;
+ $('bank-subs').replaceChildren(...(at?.subs||[]).map(name=>chip(name,countOf(counts,at.name,name),equal(name,sub),()=>chooseBank({category:at.name,sub:equal(name,sub)?'':name}))));
+ $('bank-type').replaceChildren(...[['','全部'],...Object.entries(types)].map(([value,label])=>button({class:bankShow.type===value?'active':'','aria-pressed':String(bankShow.type===value),onClick:()=>{bankShow.type=value;renderBank();}},label)));
+ $('bank-level').classList.toggle('chosen',!!bankShow.level);
+ const query=$('bank-search').value,rows=listQuestions(plain,bankPlace,{...bankShow,query}),filtered=query.trim()||bankShow.type||bankShow.level;
+ $('bank-count').textContent=(counts.get('all')||0)+' 题'+(waiting?' · '+waiting+' 条待整理':'');
+ $('bank-list').replaceChildren(...(rows.length?rows.map(([id,r])=>questionRow(id,r)):[emptyRow(filtered?'没有找到匹配的题目':inbox?'没有等着整理的内容':'这里还没有题目。点右上角“＋”，把 Claude 或 Codex 的回答粘贴进来。')]));
+}
+function questionRow(id,r){
+ const {row,main}=rowShell(id,r,'question'),meta=el('span',{class:'row-meta'});
+ if(levels[r.level])meta.append(el('span',{class:'bank-mark level-'+r.level,text:levels[r.level]}));
+ meta.append([placeName(r),r.qtype==='point'?types.point:''].filter(Boolean).join(' · ')+(isWaiting(id)?' · 待同步':''));
+ main.append(el('div',{class:'row-text'},titleLine(r),meta));
+ attachSwipe(row,main,()=>openSheet(id));
+ return row;
+}
+$('bank-level').replaceChildren(...[['','掌握程度'],...levels.map((label,index)=>[String(index),label]),[none,'没标过']].map(([value,label])=>el('option',{value,text:label})));
+$('bank-level').addEventListener('change',()=>{bankShow.level=$('bank-level').value;renderBank();});
+$('bank-search').addEventListener('input',renderBank);
+$('new-question').addEventListener('click',()=>openEditor(null,'question'));
+// The open question: 待整理 asks for its place, the place itself can be changed, and 不会 / 模糊 / 会了 stand under the answer.
+let sheetPlacing=false;
+function settle(id,change){
+ sheetPlacing=false;const next=plain.get(id)?.inbox&&bankPlace.inbox?listQuestions(plain,bankPlace).find(([other])=>other!==id)?.[0]:null;
+ updateRecords([id],()=>({...change,inbox:false}));toast('已放到“'+placeName(plain.get(id))+'”');
+ if(bankPlace.inbox){if(next){openSheet(next);$('sheet-body').scrollTop=0;}else closeSheet();}
+}
+function placePanel(id,r){
+ const box=el('div',{class:'place-panel'}),fields=el('div'),picker=placePicker(fields,{catalog:bankCatalog,ask:askName});picker.set(r);
+ box.append(fields,el('div',{class:'place-buttons'},button({class:'text',onClick:()=>{sheetPlacing=false;buildSheet();}},'取消'),
+  button({class:'primary small',onClick:()=>{const value=picker.value();if(value.category)settle(id,value);else toast('先选一个分类');}},'保存')));
+ return box;
+}
+function questionParts(id,r){
+ const answer=el('div',{class:'rich bank-answer'});renderAnswer(answer,r.body,text=>copyText(text,'已复制代码'));
+ const change=()=>{sheetPlacing=true;buildSheet();$('sheet-body').scrollTop=0;};
+ const place=button({class:'bank-crumb',disabled:r.deleted||sheetPlacing,'aria-label':'改分类：'+placeName(r),onClick:change},placeName(r));
+ const about=el('div',{class:'read-bank'},place,el('span',{class:'bank-pill',text:types[r.qtype]||types.interview}),r.from?sourceBadge(r.from):null);
+ const waiting=r.inbox&&!r.deleted&&!sheetPlacing?el('div',{class:'read-inbox'},
+  el('span',{text:'来自 '+(r.from||'对话')+' 的对话，'+(r.category?'看内容像是“'+placeName(r)+'”。':'还不知道放哪里。')}),
+  el('div',{},button({class:'primary small',onClick:()=>r.category?settle(id,{}):change()},r.category?'就放这里':'选分类'),r.category?button({class:'plain',onClick:change},'换个分类'):null,button({class:'text',onClick:()=>trashRecord(id)},'不要了'))):null;
+ const known=r.deleted?null:el('div',{class:'level-row',role:'group','aria-label':'掌握程度'},levels.map((label,index)=>button({class:'level-'+index+(r.level===index?' active':''),'aria-pressed':String(r.level===index),onClick:()=>updateRecords([id],x=>({level:x.level===index?undefined:index}))},label)));
+ return {before:[waiting,about,sheetPlacing?placePanel(id,r):null].filter(Boolean),after:[answer,known].filter(Boolean)};
+}
 function renderBadges(){
  if(!cache)return;
  const open=[...plain.values()].filter(r=>r.kind==='todo'&&!r.deleted&&!r.done).length;
@@ -423,7 +492,7 @@ function renderBadges(){
  $('me-error-count').textContent=errors?errors+' 个错误':(errorLog.length?'无未处理的错误':'');$('me-error-count').classList.toggle('alert',!!errors);
 }
 function renderMe(){
- const trash=[...plain.values()].filter(r=>r.deleted).length;
+ const trash=[...plain.values()].filter(r=>r.deleted&&r.kind!==catalogKind).length;
  $('me-trash-count').textContent=trash?trash+' 条':'空';
  if(meView!=='home')renderMeSub();
 }
@@ -431,7 +500,7 @@ function renderMeSub(){
  const list=$('me-sub-list');
  if(meView==='trash'){
   $('me-sub-title').textContent='回收站';$('me-sub-action').hidden=true;
-  const rows=[...plain].filter(([,r])=>r.deleted).sort((a,b)=>b[1].updated-a[1].updated);
+  const rows=[...plain].filter(([,r])=>r.deleted&&r.kind!==catalogKind).sort((a,b)=>b[1].updated-a[1].updated);
   list.replaceChildren(...(rows.length?rows.map(([id,r])=>{
    const row=el('li',{class:'row'});const main=el('div',{class:'row-main'},el('span',{class:'mark '+r.kind,'aria-hidden':'true',text:marks[r.kind]||'记'}),el('div',{class:'row-text'},titleLine(r),el('span',{class:'row-meta',text:names[r.kind]+' · 删除于 '+shortTime(r.updated)})),el('div',{class:'row-quick'},button({'aria-label':'恢复',onClick:()=>restoreRecord(id)},icon('undo'))));
    main.addEventListener('click',event=>{if(!event.target.closest('button'))openSheet(id);});row.append(main);return row;
@@ -548,7 +617,7 @@ let sheetId=null,sheetFill=false;
 function openSheet(id,{fill=false}={}){
  if(!plain.get(id))return;
  const already=!$('sheet-layer').hidden;
- sheetId=id;sheetFill=fill;buildSheet();
+ sheetId=id;sheetFill=fill;sheetPlacing=false;buildSheet();
  if(already)return;
  $('sheet').classList.remove('full');$('sheet').style.transform='';
  $('sheet-layer').hidden=false;$('sheet-body').scrollTop=0;
@@ -557,7 +626,7 @@ function openSheet(id,{fill=false}={}){
 }
 // Slides down, or goes at once when the editor takes its place.
 function hideSheet(immediate=false){
- sheetId=null;$('sheet-layer').classList.remove('show');$('sheet').style.transform='';
+ sheetId=null;sheetPlacing=false;$('sheet-layer').classList.remove('show');$('sheet').style.transform='';
  if(immediate){$('sheet-layer').hidden=true;return;}
  setTimeout(()=>{if(!$('sheet-layer').classList.contains('show'))$('sheet-layer').hidden=true;},300);
 }
@@ -565,7 +634,7 @@ function closeSheet(){if(!$('sheet-layer').hidden&&overlays[overlays.length-1]?.
 function refreshSheet(){
  if(!sheetId||$('sheet-layer').hidden)return;
  if(!plain.get(sheetId)){closeSheet();return;}
- if($('sheet').contains(document.activeElement)&&document.activeElement.matches('input,textarea'))return;
+ if(sheetPlacing||$('sheet').contains(document.activeElement)&&document.activeElement.matches('input,textarea'))return;
  buildSheet();
 }
 $('sheet-scrim').addEventListener('click',closeSheet);
@@ -588,6 +657,7 @@ function buildSheet(){
  const when=r.kind==='todo'?'添加于 '+shortTime(r.created||r.updated)+(r.done?' · '+todoTime(r):''):'更新于 '+shortTime(r.updated);
  const meta=el('div',{class:'sheet-meta'},r.tag?el('span',{class:'tag',text:r.tag}):null,el('span',{text:when+(isWaiting(id)?' · 待同步':'')}));
  const parts=[head,title,meta];
+ if(r.kind==='question'){const {before,after}=questionParts(id,r);parts.splice(1,0,...before);parts.push(...after);}
  if(r.kind==='password'){
   const password=el('input',{type:'password',readonly:true,'aria-label':'密码',autocomplete:'off'});password.value=r.password||'';
   parts.push(
@@ -601,7 +671,7 @@ function buildSheet(){
    parts.push(el('div',{class:'code-box'},el('div',{class:'code-head'},el('strong',{text:formatNames[format]}),el('span',{text:lines+' 行'}),button({class:'text',onClick:()=>copyText(r.body,'已复制配置')},'复制')),code));
   }
   if(r.note){const rich=el('div',{class:'rich'});renderRich(rich,r.note);parts.push(el('span',{class:'section-label',text:'说明'}),rich);}
- }else if(r.body){const rich=el('div',{class:'rich note-card'});renderRich(rich,r.body);parts.push(rich);}
+ }else if(r.body&&r.kind!=='question'){const rich=el('div',{class:'rich note-card'});renderRich(rich,r.body);parts.push(rich);}
  const variables=r.kind==='prompt'?promptVariables(r.body):[];
  let fillResult=null;
  if(variables.length){
@@ -625,14 +695,17 @@ function buildSheet(){
 }
 
 // ---- The editor: a full screen for a new record or a change, the same fields as the desktop.
-let editingId=null,editorDirty=false;
+let editingId=null,editorDirty=false,placeChosen=false;
+const placeForm=placePicker($('ed-bank'),{catalog:bankCatalog,ask:askName,changed:()=>{placeChosen=true;editorDirty=true;}});
 $('ed-lang').replaceChildren(...formats.map(([value,label])=>el('option',{value,text:label})));
 function editorKind(){
- const kind=$('ed-kind').value,secret=kind==='password',config=kind==='config';
+ const kind=$('ed-kind').value,secret=kind==='password',config=kind==='config',question=kind==='question';
  $('ed-secret').hidden=!secret;$('ed-format-row').hidden=!config;$('ed-note-row').hidden=!config;
- $('ed-body-label').textContent=config?'配置内容':secret||kind==='todo'?'备注':'内容';
+ $('ed-bank').hidden=$('ed-bank-tools').hidden=!question;$('ed-tag-row').hidden=question;
+ $('ed-title-label').textContent=question?'题目':'标题';$('ed-title').placeholder=question?'例如：抽象类与接口的区别？':'给这条记录起个名字';
+ $('ed-body-label').textContent=config?'配置内容':question?'答案':secret||kind==='todo'?'备注':'内容';
  $('ed-body').classList.toggle('code',config);$('ed-body').spellcheck=!config;
- $('ed-body').placeholder=config?'粘贴配置或代码，注释照常写在里面':'记录你的想法…（可粘贴表格）';
+ $('ed-body').placeholder=config?'粘贴配置或代码，注释照常写在里面':question?'把 Claude 或 Codex 的回答粘贴到这里，表格、标题和代码都会保留':'记录你的想法…（可粘贴表格）';
  formatHint();fitEditor();
 }
 // 内容 / 备注 / 说明 grow with their text, so all of it shows and only the editor page scrolls, never a box inside it
@@ -648,13 +721,14 @@ const fittedWidth=new WeakMap(),widthWatch=new ResizeObserver(entries=>{
  for(const {target,contentRect} of entries){const width=Math.round(contentRect.width);if(fittedWidth.get(target)!==width){fittedWidth.set(target,width);fitText(target);}}
 });
 for(const id of ['ed-body','ed-note']){$(id).addEventListener('input',()=>fitText($(id)));widthWatch.observe($(id));}
-function formatHint(){const code=$('ed-kind').value==='config'?$('ed-body').value:'';$('ed-lang').options[0].textContent='自动识别'+(code.trim()?' · '+formatNames[detectLang(code)]:'');}
+function formatHint(){const code=$('ed-kind').value==='config'?$('ed-body').value:'';$('ed-lang').options[0].textContent='自动识别'+(code.trim()?' · '+formatNames[detectLang(code)]:'');if($('ed-kind').value==='question')$('ed-bank-hint').textContent=codeHint($('ed-body').value);}
 function openEditor(id=null,kind='note'){
  const r=id?plain.get(id):null;editingId=id;editorDirty=false;
  $('editor-title').textContent=r?'编辑':'新建记录';
  $('ed-kind').value=r?.kind||kind;
  for(const [field,key] of [['ed-title','title'],['ed-account','account'],['ed-password','password'],['ed-site','site'],['ed-body','body'],['ed-note','note'],['ed-tag','tag'],['ed-lang','lang']])$(field).value=r?.[key]||'';
  if(!r&&kind==='todo')$('ed-tag').value=todoTag;
+ placeForm.set(r||{category:bankPlace.category===none?'':bankPlace.category,subs:bankPlace.sub?[bankPlace.sub]:[],qtype:bankShow.type});placeChosen=r?!!r.category:!!bankPlace.sub;
  $('ed-password').type='password';
  $('ed-tag-list').replaceChildren(...[...new Set([...plain.values()].filter(x=>!x.deleted&&x.tag).map(x=>x.tag))].map(tag=>el('option',{value:tag})));
  $('editor').hidden=false;editorKind();$('editor-form').scrollTop=0;
@@ -675,10 +749,21 @@ $('ed-generate').addEventListener('click',()=>{
  while(result.length<22){const [n]=crypto.getRandomValues(new Uint8Array(1));if(n<Math.floor(256/alphabet.length)*alphabet.length)result+=alphabet[n%alphabet.length];}
  $('ed-password').value=result;$('ed-password').type='text';editorDirty=true;
 });
-for(const id of ['ed-body','ed-note'])$(id).addEventListener('paste',event=>{if(id==='ed-body'&&$('ed-kind').value==='config')return;pasteRich(event);editorDirty=true;});
+for(const id of ['ed-body','ed-note'])$(id).addEventListener('paste',event=>{if(id==='ed-body'&&$('ed-kind').value==='config')return;
+ if(id==='ed-body'&&$('ed-kind').value==='question')pasteAnswer(event,{title:$('ed-title'),body:$('ed-body'),catalog:bankCatalog(),suggest:place=>{if(!placeChosen)placeForm.set(place);}});
+ else pasteRich(event);
+ editorDirty=true;
+});
+$('ed-bank-code').append(icon('square-code'),'识别代码');
+$('ed-bank-code').addEventListener('pointerdown',event=>event.preventDefault());
+$('ed-bank-code').addEventListener('click',()=>{if(!markCode($('ed-body')))toast('没有找到还没标出来的代码，可以先选中那几行再点');});
 $('editor-save').addEventListener('click',()=>{
  const kind=$('ed-kind').value,previous=editingId?plain.get(editingId)||{}:{},now=Date.now(),done=kind==='todo'&&!!previous.done;
  const value={kind,title:$('ed-title').value.trim()||'未命名记录',body:$('ed-body').value,tag:$('ed-tag').value.trim(),pinned:!!previous.pinned,account:$('ed-account').value,password:$('ed-password').value,site:$('ed-site').value,note:$('ed-note').value,lang:$('ed-lang').value,created:previous.created||now,done,doneAt:done?previous.doneAt:undefined,deleted:false,updated:now};
+ if(kind==='question'){
+  const old=previous.kind==='question'?previous:{};
+  Object.assign(value,placeForm.value(),{title:$('ed-title').value.trim()||splitQuestion(value.body).title||'未命名题目',level:old.level,from:old.from||'',inbox:false});
+ }
  const id=editingId||crypto.randomUUID();
  applyLocal([{id,previous:editingId?previous:null,value}]);
  editorDirty=false;closeOverlay('editor');toast('已保存');
@@ -719,7 +804,7 @@ $('todo-tag').addEventListener('focus',showTagPicks);$('todo-tag').addEventListe
 $('todo-tag').addEventListener('blur',()=>setTimeout(()=>{$('todo-tag-picks').hidden=true;},150));
 
 // ---- Static icons, then the first screen.
-$('sync-now').append(icon('cloud'));$('new-record').append(icon('plus'));$('new-password').append(icon('plus'));$('me-back').append(icon('arrow-left'));
+$('sync-now').append(icon('cloud'));$('new-record').append(icon('plus'));$('new-password').append(icon('plus'));$('new-question').append(icon('plus'));$('me-back').append(icon('arrow-left'));
 $('grammar-refresh').append(icon('refresh'));$('grammar-prev').append(icon('chevron-left'));$('grammar-next').append(icon('chevron-right'));
 document.querySelectorAll('.search-icon').forEach(span=>span.append(icon('search')));
 document.querySelector('.todo-plus').append(icon('plus'));

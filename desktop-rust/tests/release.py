@@ -87,7 +87,7 @@ def timed_sample(root, profile, env):
             run([toolbar, "--backend-only"], env)
             assert process.poll() is None
             assert b"T Notes" in health(port, "/?v=4")
-            for resource in ("/style.css", "/app.js", "/crypto.js", "/rich.js", "/grammar.js", "/lucide.js", "/icon.svg"):
+            for resource in ("/style.css", "/app.js", "/crypto.js", "/rich.js", "/grammar.js", "/bank.js", "/lucide.js", "/icon.svg"):
                 assert health(port, resource) == (root / "desktop/t-notes/client/web" / resource[1:]).read_bytes()
         finally:
             if process.poll() is None:

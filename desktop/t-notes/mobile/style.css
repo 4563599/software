@@ -68,7 +68,7 @@ h1,h2,p{margin:0}
 .row-main{position:relative;z-index:1;display:flex;align-items:flex-start;gap:12px;padding:14px 12px 14px 20px;background:#fff;touch-action:pan-y;transition:transform .22s ease;will-change:transform;user-select:none;-webkit-user-select:none}
 .row.dragging .row-main{transition:none}
 .mark{flex:none;width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-size:13px;font-weight:700}
-.mark.note{background:#e8effe;color:#1d4ed8}.mark.prompt{background:#f1ebfe;color:#6d28d9}.mark.password{background:#fdf1e3;color:#b45309}.mark.config{background:#e9edf2;color:#334155}.mark.todo{background:#dcfce7;color:#166534}
+.mark.note{background:#e8effe;color:#1d4ed8}.mark.prompt{background:#f1ebfe;color:#6d28d9}.mark.password{background:#fdf1e3;color:#b45309}.mark.config{background:#e9edf2;color:#334155}.mark.todo{background:#dcfce7;color:#166534}.mark.question{background:#f3e7df;color:#a4461f}
 .row-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .row-title{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:600;min-width:0}
 .row-title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -115,7 +115,7 @@ h1,h2,p{margin:0}
 .log-row.done span{color:var(--muted);text-decoration:line-through}.log-row small{color:#2f7d32;font-size:12px}
 
 /* Bottom tab bar */
-.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;height:var(--tabbar);padding:6px 8px var(--safe-bottom);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--border);background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;height:var(--tabbar);padding:6px 8px var(--safe-bottom);display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-top:1px solid var(--border);background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .tab-btn{position:relative;border:0;background:transparent;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
 .tab-btn.active{color:var(--accent);font-weight:600}
 .tab-icon svg{width:24px;height:24px}
@@ -134,7 +134,7 @@ h1,h2,p{margin:0}
 .sheet-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 20px 16px;overscroll-behavior:contain}
 .sheet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);touch-action:none}
 .kind-chip{padding:2px 9px;border-radius:9px;font-size:12px;font-weight:600}
-.kind-chip.note{background:#e8effe;color:#1d4ed8}.kind-chip.prompt{background:#f1ebfe;color:#6d28d9}.kind-chip.password{background:#fdf1e3;color:#b45309}.kind-chip.config{background:#e9edf2;color:#334155}.kind-chip.todo{background:#dcfce7;color:#166534}
+.kind-chip.note{background:#e8effe;color:#1d4ed8}.kind-chip.prompt{background:#f1ebfe;color:#6d28d9}.kind-chip.password{background:#fdf1e3;color:#b45309}.kind-chip.config{background:#e9edf2;color:#334155}.kind-chip.todo{background:#dcfce7;color:#166534}.kind-chip.question{background:#f3e7df;color:#a4461f}
 .sheet-title{margin:8px 0 6px;font-size:22px;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
 .sheet-title.done{text-decoration:line-through;color:var(--muted)}
 .sheet-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;font-size:12px;color:var(--muted)}
@@ -240,3 +240,46 @@ pre.code{margin:0;padding:10px 12px 12px 8px;font-family:var(--mono);font-size:1
 /* kte keeps each code line whole with its // comment, so code is not broken into lines here: it runs the full width of
    the card in a smaller font and scrolls sideways (a swipe that starts in it scrolls the code, not the page). */
 .g-body .md-pre{margin:10px -14px;padding:10px 14px;border-left:0;border-right:0;border-radius:0;font-size:12px;line-height:1.55;white-space:pre;overflow-wrap:normal;overflow-x:auto;overscroll-behavior-x:contain}
+
+/* 题库 wears its own colours, as on the computer: warm paper, dark ink, clay for what can be pressed, and a serif face for
+   questions and headings. The other tabs keep theirs. */
+:root{--serif:Georgia,'Times New Roman','Songti SC','Noto Serif SC',serif}
+body.bank-look{--accent:#b5532f;--accent-dark:#a4461f;--tint:#f3e7df;--text:#141413;--muted:#6b6962;--soft:#f0eee6;--line:#ebe7dc;--border:#e3dfd2;background:#faf9f5}
+html:has(body.bank-look),body.bank-look :is(.row-main,.row,.sheet,.sheet-actions,.editor){background:#faf9f5}
+body.bank-look .tabbar{background:rgba(250,249,245,.96)}body.bank-look .tab-title h1{font-family:var(--serif)}
+body.bank-look .chip{color:#4a4843}body.bank-look .chip.active{background:#2b2a27;color:#fff}body.bank-look .sub-chips .chip.active{background:var(--tint);color:var(--accent-dark)}body.bank-look .sub-chips .chip.active small{color:var(--accent)}
+body.bank-look .field :is(input,textarea,select):focus{border-color:#d97757;box-shadow:0 0 0 3px #f3e7df}
+body.bank-look .row-actions .pin{background:#ecdccf}body.bank-look .sheet-actions button{background:#fff}body.bank-look .sheet-actions button:is(.main,.on){border-color:#e5c9ba;background:var(--tint)}
+.sub-chips{padding-top:0}.sub-chips .chip{height:32px;border-radius:16px;font-size:13px}
+.bank-filters{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 16px 12px 20px;border-bottom:1px solid var(--line)}
+.bank-segment{display:flex;padding:2px;border-radius:10px;background:var(--soft)}.bank-segment button{min-height:32px;padding:0 13px;border:0;border-radius:8px;background:transparent;font-size:13px;color:#5b5952}.bank-segment button.active{background:#fff;color:var(--text);font-weight:600;box-shadow:0 1px 2px #0000001f}
+#bank-level{min-height:36px;padding:0 6px;border:1px solid var(--border);border-radius:10px;background:#fff;font-size:13px;color:var(--muted)}#bank-level.chosen{color:var(--accent);border-color:#d97757}
+.row.question .row-main{padding:14px 20px}.row.question .row-title{font-weight:500}.row.question .row-title span{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.bank-mark{display:inline-flex;align-items:center;gap:4px}.bank-mark::before,.level-row button::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--mark)}
+.level-0{--mark:#c2453b}.level-1{--mark:#d19a2a}.level-2{--mark:#4f8a5b}
+/* The question and its answer in the sheet. */
+.read-bank{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:10px}.sheet-head:has(~.read-bank) .kind-chip{display:none}.read-bank~.sheet-title{font-family:var(--serif);font-size:23px;font-weight:600}
+.bank-crumb{min-height:30px;padding:2px 13px;border:0;border-radius:15px;background:#f3e7df;color:#a4461f;font-size:13px;text-align:left}
+.bank-pill{padding:0 12px;border-radius:15px;background:#efede4;color:#56544d;font-size:13px;line-height:30px}.read-bank .g-source{line-height:24px;border-radius:12px;padding:0 10px}
+.read-inbox{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:12px 14px;border:1px solid #ead9c4;border-radius:14px;background:#fbf3e6;font-size:14px}.read-inbox>div{display:flex;flex-wrap:wrap;gap:8px}
+.read-inbox .plain{min-height:36px;padding:0 14px;border:1px solid var(--border);border-radius:10px;background:#fff;font-size:14px}.read-inbox .text{min-height:36px}
+.place-panel{margin-top:12px;padding:14px;border:1px solid var(--border);border-radius:14px;background:#fff}.place-buttons{display:flex;justify-content:flex-end;gap:8px}
+.bank-field{margin-bottom:14px}.bank-label{display:block;margin-bottom:7px;font-size:13px;color:var(--muted)}.bank-label small{margin-left:7px;opacity:.85}
+.bank-chips{display:flex;flex-wrap:wrap;gap:8px}.bank-chip{min-height:36px;padding:0 14px;border:1px solid var(--border);border-radius:18px;background:#fff;font-size:14px}
+.bank-chip.active{border-color:#d97757;background:#f3e7df;color:#a4461f;font-weight:600}.bank-chip.add{border-style:dashed;background:transparent;color:var(--muted)}
+.bank-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-6px 0 -10px;font-size:13px}.bank-tools .text{display:flex;align-items:center;gap:5px;flex:none}.bank-tools svg{width:17px;height:17px}
+.bank-answer{font-size:16px;color:#262624}
+.bank-answer .bank-p{margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}.bank-answer .md-h{font-family:var(--serif);color:#141413;margin:24px 0 9px}.bank-answer>.md-h:first-child{margin-top:0}
+.bank-answer .md-h1{font-size:21px}.bank-answer .md-h2{font-size:19px}.bank-answer .md-h3{font-size:17px}.bank-answer .md-hr{margin:20px 0;border-color:#e3dfd2}
+.bank-list{margin:0 0 14px;padding-left:24px}.bank-list li{margin:5px 0;padding-left:2px}.bank-list li::marker{color:#8b887d}.bank-list li>.bank-p{margin:0 0 6px}.bank-list .bank-list{margin:4px 0 6px;padding-left:20px}
+.bank-quote{margin:0 0 14px;padding:2px 0 2px 14px;border-left:3px solid #ddd8c8;color:#5b5952}.bank-quote>:last-child{margin-bottom:0}
+.bank-answer .md-code{border:1px solid #e3dfd2;background:#f5f3ec;color:#99391c}
+.bank-answer .md-table-wrap{border-color:#e3dfd2}.bank-answer .md-table th{background:#f5f3ec;color:#141413}
+@container (max-width:560px){.bank-answer .md-table tr{background:#fff;border-color:#e3dfd2}}
+.bank-code{margin:4px 0 16px;border:1px solid #e3dfd2;border-radius:12px;background:#fff;overflow:hidden}
+.bank-code-head{display:flex;align-items:center;justify-content:space-between;min-height:38px;padding:0 4px 0 14px;font-size:13px;color:#6b6962}.bank-code-copy{min-height:36px;padding:0 12px;border:0;background:transparent;color:#6b6962;font-size:13px}
+.bank-pre{margin:0;padding:2px 14px 14px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;white-space:pre;overflow-wrap:normal;font-family:var(--mono);font-size:12.5px;line-height:1.65;color:#383a42;tab-size:4}
+.bank-pre .tk-comment{color:#8e908c;font-style:italic}.bank-pre .tk-string{color:#50803a}.bank-pre :is(.tk-key,.tk-attr){color:#986801}.bank-pre :is(.tk-number,.tk-literal){color:#b76b01}
+.bank-pre .tk-keyword{color:#a626a4}.bank-pre .tk-variable{color:#c8412f}.bank-pre .tk-func{color:#3568d4}.bank-pre .tk-type{color:#a86a00;font-weight:400}.bank-pre .tk-tag{color:#c8412f;font-weight:400}.bank-pre .tk-punct{color:#6b6d75}
+.level-row{display:flex;gap:8px;margin-top:8px}.level-row button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:42px;border:1px solid var(--border);border-radius:12px;background:#fff;font-size:14px}
+.level-row button.active{border-color:var(--mark);box-shadow:0 0 0 1px var(--mark) inset;font-weight:600}

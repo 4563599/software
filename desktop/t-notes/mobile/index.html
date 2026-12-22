@@ -73,6 +73,18 @@
   <ul id="vault-list" class="list"></ul>
  </main>
 
+ <main id="tab-bank" class="tab" aria-label="题库" hidden>
+  <header class="tab-head">
+   <div class="tab-title"><h1>题库</h1><span id="bank-count" class="sync-line"></span></div>
+   <button id="new-question" class="round accent" type="button" aria-label="新建题目"></button>
+  </header>
+  <label class="search"><span class="search-icon" aria-hidden="true"></span><input id="bank-search" type="search" placeholder="搜索题目和答案" aria-label="搜索题目和答案" autocomplete="off"></label>
+  <nav id="bank-chips" class="chips" aria-label="分类"></nav>
+  <nav id="bank-subs" class="chips sub-chips" aria-label="子分类" hidden></nav>
+  <div class="bank-filters"><div id="bank-type" class="bank-segment" role="group" aria-label="类型"></div><select id="bank-level" aria-label="掌握程度"></select></div>
+  <ul id="bank-list" class="list"></ul>
+ </main>
+
  <main id="tab-grammar" class="tab" aria-label="语法学习" hidden>
   <header class="tab-head">
    <div class="tab-title"><h1>语法学习</h1><span id="grammar-line" class="sync-line"></span></div>
@@ -114,6 +126,7 @@
   <button class="tab-btn active" data-tab="records" type="button"><span class="tab-icon" data-icon="layers"></span>记录</button>
   <button class="tab-btn" data-tab="todo" type="button"><span class="tab-icon" data-icon="list-checks"></span>待办<span id="todo-badge" class="badge" hidden></span></button>
   <button class="tab-btn" data-tab="vault" type="button"><span class="tab-icon" data-icon="lock"></span>保险箱</button>
+  <button class="tab-btn" data-tab="bank" type="button"><span class="tab-icon" data-icon="library"></span>题库</button>
   <button class="tab-btn" data-tab="grammar" type="button"><span class="tab-icon" data-icon="graduation-cap"></span>语法</button>
   <button class="tab-btn" data-tab="me" type="button"><span class="tab-icon" data-icon="user"></span>我的<span id="me-badge" class="dot" hidden></span></button>
  </nav>
@@ -135,17 +148,19 @@
   <button id="editor-save" class="primary small" type="button">保存</button>
  </header>
  <form id="editor-form" class="editor-form">
-  <label class="field">类型<select id="ed-kind"><option value="note">备忘录</option><option value="prompt">AI 提示词</option><option value="password">账号密码</option><option value="config">配置</option><option value="todo">待办</option></select></label>
-  <label class="field">标题<input id="ed-title" maxlength="200" placeholder="给这条记录起个名字" autocomplete="off"></label>
+  <label class="field">类型<select id="ed-kind"><option value="note">备忘录</option><option value="prompt">AI 提示词</option><option value="password">账号密码</option><option value="config">配置</option><option value="todo">待办</option><option value="question">题目</option></select></label>
+  <label class="field"><span id="ed-title-label">标题</span><input id="ed-title" maxlength="200" placeholder="给这条记录起个名字" autocomplete="off"></label>
   <div id="ed-secret" hidden>
    <label class="field">账户<input id="ed-account" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
    <label class="field">密码<span class="field-row"><input id="ed-password" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"><button id="ed-reveal" class="round plain" type="button" aria-label="显示或隐藏密码"></button><button id="ed-generate" class="round plain" type="button" aria-label="生成随机密码"></button></span></label>
    <label class="field">网站<input id="ed-site" placeholder="https://" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></label>
   </div>
+  <div id="ed-bank" hidden></div>
+  <div id="ed-bank-tools" class="bank-tools" hidden><span id="ed-bank-hint" class="muted"></span><button id="ed-bank-code" class="text" type="button"></button></div>
   <label id="ed-format-row" class="field" hidden>格式<select id="ed-lang"></select></label>
   <label class="field"><span id="ed-body-label">内容</span><textarea id="ed-body" rows="8" maxlength="50000" placeholder="记录你的想法…（可粘贴表格）"></textarea></label>
   <label id="ed-note-row" class="field" hidden>说明<textarea id="ed-note" rows="4" maxlength="50000" placeholder="这段配置做什么用、要注意什么…"></textarea></label>
-  <label class="field">标签<input id="ed-tag" maxlength="40" placeholder="工作 / 学习" autocomplete="off" list="ed-tag-list"></label>
+  <label id="ed-tag-row" class="field">标签<input id="ed-tag" maxlength="40" placeholder="工作 / 学习" autocomplete="off" list="ed-tag-list"></label>
   <datalist id="ed-tag-list"></datalist>
  </form>
 </section>

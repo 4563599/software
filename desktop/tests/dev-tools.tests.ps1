@@ -931,6 +931,13 @@ try{
   $tagCounts=([Codex.AiRecords.ChatFavorites]::AllTags($again)|ForEach-Object{$_.Key+'='+$_.Value}) -join ','
   if($tagCounts -notmatch '^(流程图=1,解绑=1|解绑=1,流程图=1)$'){throw "AI records: the tag counts are wrong: $tagCounts"}
   if([Codex.AiRecords.ChatFavorites]::Toggle($again,$loaded[2]) -or $loaded[2].Starred -or $loaded[2].Tags.Count -ne 0 -or $again.Items.Count -ne 1){throw 'AI records: unstarring must drop the favorite and its tags.'}
+  # 加入题库: bank.json beside them, read by the notes backend (desktop-rust\notes\src\bank.rs).
+  $picks=[Codex.AiRecords.ChatBank]::Load()
+  if(-not [Codex.AiRecords.ChatBank]::Toggle($picks,$loaded[0]) -or -not [Codex.AiRecords.ChatBank]::Toggle($picks,$loaded[1])){throw 'AI records: a round was not picked for the question bank.'}
+  if([Codex.AiRecords.ChatBank]::Toggle($picks,$loaded[1])){throw 'AI records: picking a round again must take it back.'}
+  $saved=[IO.File]::ReadAllText((Join-Path $env:TNOTES_AI_RECORDS 'bank.json'))|ConvertFrom-Json
+  if(@($saved.Items).Count -ne 1 -or $saved.Items[0].Session -ne 'session-1' -or $saved.Items[0].QuestionTicks -ne $loaded[0].QuestionTicks){throw 'AI records: bank.json does not name the picked round.'}
+  if([Codex.AiRecords.ChatFavorites]::Load().Items.Count -ne 2){throw 'AI records: picks for the question bank must leave the favorites alone.'}
   if(@(Get-ChildItem -LiteralPath $env:TNOTES_AI_RECORDS -Filter '*.tmp').Count -ne 0){throw 'AI records: saving favorites left a temporary file.'}
  }finally{$env:TNOTES_AI_RECORDS=$previousRoot}
 }finally{Remove-Item -LiteralPath $chatDir -Recurse -Force -ErrorAction SilentlyContinue}

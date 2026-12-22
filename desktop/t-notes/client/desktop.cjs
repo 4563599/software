@@ -63,7 +63,7 @@ const config = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath
 const remote = config.url ? new URL(config.url) : null;
 if (remote && (remote.protocol !== 'https:' || remote.username || remote.password || remote.pathname !== '/')) throw Error('Only HTTPS origin is supported');
 const ca = remote ? fs.readFileSync(path.join(path.dirname(configPath),'server-ca.pem')) : null;
-const staticFiles = new Map([['/','index.html'],['/app.js','app.js'],['/crypto.js','crypto.js'],['/rich.js','rich.js'],['/style.css','style.css'],['/lucide.js','lucide.js'],['/icon.svg','icon.svg'],['/grammar.js','grammar.js']]);
+const staticFiles = new Map([['/','index.html'],['/app.js','app.js'],['/crypto.js','crypto.js'],['/rich.js','rich.js'],['/style.css','style.css'],['/lucide.js','lucide.js'],['/icon.svg','icon.svg'],['/grammar.js','grammar.js'],['/bank.js','bank.js']]);
 let cached = fs.existsSync(cachePath) ? JSON.parse(fs.readFileSync(cachePath,'utf8')) : {version:0,data:null};
 // Daily encrypted backups. The file holds the same ciphertext as the cache, so it is safe in an ordinary folder.
 // The normal vault backs up to Documents, away from the data folder it protects. Any other data
@@ -226,6 +226,8 @@ const server=http.createServer(async(req,res)=>{
     }
     // 语法学习: every lesson, newest first. Conversations newer than the archives are copied first (in the background);
     // "updating" tells the page to ask again shortly.
+    // Rounds marked for the question bank are looked for by the Rust backend only.
+    if(url.pathname==='/api/bank'&&req.method==='GET')return reply(res,200,{rounds:[],updating:false});
     if(url.pathname==='/api/grammar'&&req.method==='GET') {
       if(!grammar)return reply(res,200,{lessons:[],updating:false});
       const updating=!!aiSync?.archive();

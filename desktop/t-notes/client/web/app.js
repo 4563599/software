@@ -1,10 +1,11 @@
 import {derive,restore,encrypt,decrypt,randomSalt} from './crypto.js';
 import {detectLang,firstLink,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
+import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,types} from './bank.js';
 const $=id=>document.getElementById(id);
 let csrf=document.querySelector('meta[name="tnotes-csrf"]').content;
-const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置'};
-const icons={note:'sticky-note',prompt:'sparkles',password:'key-round',todo:'list-checks',config:'file-code'};
+const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
+const icons={note:'sticky-note',prompt:'sparkles',password:'key-round',todo:'list-checks',config:'file-code',question:'library'};
 const refreshIcons=()=>globalThis.lucide?.createIcons();
 const fields=['title','body','tag','account','password','site','note','lang'];
 let config={},cache={version:0,data:null},keys=null,token=null,plain=new Map(),selected=null;
@@ -94,20 +95,23 @@ async function loginRemote(){
 async function syncInner(manual=false,retried=false){
  if(!keys)return;
  // Without a server there is nothing to retry and nothing wrong: the encrypted local copy is the vault.
- if(!config.remote){status('已加密保存在本机 · 未配置同步服务器');return;}
+ if(!config.remote){status('已加密保存在本机 · 未配置同步服务器');void takeRounds();return;}
  status('同步中…');
  try {
   if(!token)await loginRemote();
   const remote=(await api('/v1/records')).items;
-  const remoteMap=new Map(remote.map(r=>[r.id,r]));let conflicts=0;
+  const remoteMap=new Map(remote.map(r=>[r.id,r])),changed=cache.data.items.some(r=>r.pending);let conflicts=0;
   for(const item of [...cache.data.items].filter(r=>r.pending)) {
    const other=remoteMap.get(item.id);
    if(other&&other.envelope.iv===item.envelope.iv&&other.envelope.data===item.envelope.data){item.rev=other.rev;item.pending=false;continue;}
+   // Two computers took the same round over from a conversation (takeRounds): the one already on the server stays.
+   if(other&&item.rev===0&&plain.get(item.id).inbox){Object.assign(item,other,{pending:false});plain.set(item.id,await decrypt(keys.key,profile().id,item.id,other.envelope));await persist();continue;}
    let candidate=item;
    if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
     const value={...plain.get(item.id),title:plain.get(item.id).title+'（冲突副本）',deleted:false,updated:Date.now()};
     const id=crypto.randomUUID();candidate={id,rev:0,pending:true,envelope:await encrypt(keys.key,profile().id,id,value)};
-    cache.data.items.push(candidate);plain.set(id,value);item.pending=false;conflicts++;
+    // A second list of the bank's categories is folded into the first (catalogOf); there is nothing to compare.
+    cache.data.items.push(candidate);plain.set(id,value);item.pending=false;if(value.kind!==catalogKind)conflicts++;
     if(other){Object.assign(item,other);plain.set(item.id,await decrypt(keys.key,profile().id,item.id,other.envelope));}
     await persist();
    }
@@ -115,7 +119,8 @@ async function syncInner(manual=false,retried=false){
    catch(e){if(e.status!==409)throw e;}
    await persist();
   }
-  const incoming=(await api('/v1/records')).items;
+  // Asked again only when something went up; otherwise the list from above still stands.
+  const incoming=changed?(await api('/v1/records')).items:remote;
   // Verify authentication tags before accepting remote records into the local cache.
   const verified=await decryptAll(incoming);
   // A change still being saved in the background is newer than anything the server has.
@@ -125,6 +130,7 @@ async function syncInner(manual=false,retried=false){
   renderList();lastSyncError='';settleErrors('sync');
   status(pending()?String(pending())+' 条等待同步':'已同步 · '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
   if(conflicts)notice('已保留 '+conflicts+' 个冲突副本，请在资料库中核对。','keep');
+  void takeRounds();
  } catch(e){
   if(e.status===401){token=null;if(!retried)return syncInner(manual,true);}
   status(pending()?'离线 · '+pending()+' 条待同步':'同步未完成');
@@ -151,12 +157,14 @@ function fitText(box){
 }
 const fitEditor=()=>{for(const id of ['body','note'])fitText($(id));};
 function updateKind(){
- const kind=$('kind').value,secret=kind==='password',config=kind==='config';
+ const kind=$('kind').value,secret=kind==='password',config=kind==='config',question=kind==='question';
  $('secret-fields').hidden=!secret;$('prompt-tools').hidden=kind!=='prompt';
- $('body-label').textContent=config?'配置内容':secret||kind==='todo'?'备注':'内容';$('password').type='password';
+ $('body-label').textContent=config?'配置内容':question?'答案':secret||kind==='todo'?'备注':'内容';$('password').type='password';
+ $('title-label').textContent=question?'题目':'标题';$('title').placeholder=question?'例如：抽象类与接口的区别？':'给这条记录起个名字';
+ for(const id of ['bank-fields','bank-tools'])$(id).hidden=!question;$('tag-label').hidden=question;
  // A config is typed as code: a fixed-width font, no wrapping and no spell check, with its format and 说明 around it.
  $('format-row').hidden=!config;$('note-row').hidden=!config;$('body').classList.toggle('code',config);$('body').spellcheck=!config;
- $('body').placeholder=config?'粘贴配置或代码，注释照常写在里面':'记录你的想法…';formatHint();
+ $('body').placeholder=config?'粘贴配置或代码，注释照常写在里面':question?'把 Claude 或 Codex 的回答粘贴到这里，表格、标题和代码都会保留':'记录你的想法…';formatHint();
  // Editing a to-do, the tag box suggests the tags to-dos have used.
  if(kind==='todo')$('tag').setAttribute('list','todo-tag-list');else $('tag').removeAttribute('list');
  fitEditor();
@@ -165,19 +173,22 @@ function updateKind(){
 function formatHint(){
  const code=$('kind').value==='config'?$('body').value:'';
  $('lang').options[0].textContent='自动识别'+(code.trim()?' · '+formatNames[detectLang(code)]:'');
+ if($('kind').value==='question')bankHint();
 }
 // Editing keeps when a record was added and whether (and when) a to-do was done; the form has no fields for them.
 function recordFromForm(){
  const kind=$('kind').value,previous=selected?plain.get(selected)||{}:{},done=kind==='todo'&&!!previous.done;
- return {kind,title:$('title').value.trim()||'未命名记录',body:$('body').value,tag:$('tag').value.trim(),pinned,account:$('account').value,password:$('password').value,site:$('site').value,note:$('note').value,lang:$('lang').value,created:selected?previous.created:Date.now(),done,doneAt:done?previous.doneAt:undefined,deleted:false,updated:Date.now()};
+ const asked=kind==='question'?questionForm(previous):{};
+ return {kind,title:$('title').value.trim()||'未命名记录',body:$('body').value,tag:$('tag').value.trim(),pinned,account:$('account').value,password:$('password').value,site:$('site').value,note:$('note').value,lang:$('lang').value,created:selected?previous.created:Date.now(),done,doneAt:done?previous.doneAt:undefined,deleted:false,updated:Date.now(),...asked};
 }
 function todoTime(r){return r.done?'完成于 '+shortTime(r.doneAt||r.updated):shortTime(r.created||r.updated);}
-function orderedRecords(){return [...plain].sort((a,b)=>Number(b[1].pinned)-Number(a[1].pinned)||b[1].updated-a[1].updated);}
+// The bank's list of categories is a record too, but never one to show.
+function orderedRecords(){return [...plain].filter(([,r])=>r.kind!==catalogKind).sort((a,b)=>Number(b[1].pinned)-Number(a[1].pinned)||b[1].updated-a[1].updated);}
 function isRecordKind(value){return Object.prototype.hasOwnProperty.call(names,value);}
 function finished(r){return r.kind==='todo'&&!!r.done;}
 // To-dos and configs are features of their own: each shows only under its own category (and in the trash), never in
 // 全部, 已置顶 or their search.
-const separateKinds=new Set(['todo','config']);
+const separateKinds=new Set(['todo','config','question']);
 function inCategory(r,category){return category==='trash'||(separateKinds.has(category)?r.kind===category:!separateKinds.has(r.kind));}
 // Passwords are deliberately not searchable; everything else a record shows is.
 function matches(r,query){return !query||[r.title,r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
@@ -188,6 +199,7 @@ function syncCategoryButtons(){
  }
 }
 function libraryRecords(){
+ if(filter==='question')return listQuestions(plain,bankPlace,{...bankShow,query:$('search').value});
  const query=$('search').value.trim().toLowerCase(),tag=$('tag-filter').value.trim().toLowerCase();
  return orderedRecords().filter(([,r])=>(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
 }
@@ -201,6 +213,7 @@ function chooseCategory(value){
  }else if(library&&!draft){openDefaultRecord();}
  renderList();rememberPlace();
  if(value==='grammar')void loadGrammar();
+ if(value==='question')void takeRounds(true);
  // Opening 待办 is usually to jot one down.
  if(value==='todo'&&!draft)$(library?'todo-title-library':'todo-title-quick').focus({preventScroll:true});
 }
@@ -216,18 +229,22 @@ function setEditing(value){
  // A to-do gets a done button in place of copy.
  const todo=plain.get(selected)?.kind==='todo';
  $('done').hidden=value||!todo;$('done').disabled=!todo||gone;$('copy').hidden=todo&&!value;
+ showLevel();
  if(value)fitEditor();
 }
 function showViewer(){
  const r=plain.get(selected);
  $('empty-record').hidden=!!r;$('read-content').hidden=!r;
+ showQuestion(r);
  if(!r){$('kind-label').textContent='备忘录';$('edited').textContent='';$('prompt-tools').hidden=true;return;}
  $('kind-label').textContent=names[r.kind]||'记录';
  // A config shows its code coloured, with line numbers, and its 说明 under it in place of the body.
  const config=r.kind==='config';$('read-config').hidden=!config||!r.body;
  if(config&&r.body){const format=formatOf(r);$('read-format').textContent=formatNames[format];$('read-format').title=r.lang?'格式':'自动识别的格式，编辑时可以改';$('read-lines').textContent=renderCode($('read-code'),r.body,format)+' 行';}
  else $('read-code').replaceChildren();
- renderLinked($('read-title'),r.title);renderRich($('read-body'),config?r.note||'':r.body||'');$('read-body').classList.toggle('config-note',config);
+ renderLinked($('read-title'),r.title);
+ if(r.kind==='question')renderAnswer($('read-body'),r.body,copyBlock);else renderRich($('read-body'),config?r.note||'':r.body||'');
+ $('read-body').classList.toggle('config-note',config);$('read-body').classList.toggle('bank-answer',r.kind==='question');
  $('read-tag').textContent=r.tag||'';$('read-secret').hidden=r.kind!=='password';
  $('read-account').textContent=r.account||'';$('view-password').value=r.password||'';
  $('view-password').type='password';renderSite($('read-site'),r.site||'');
@@ -246,6 +263,7 @@ function resetEditor(){
  if(category==='trash'||category==='grammar')categorySelection('all');
  selected=null;$('kind').value=isRecordKind(category)?category:'note';for(const id of fields)$(id).value='';
  if($('kind').value==='todo')$('tag').value=todoTag;
+ placeForm.set({category:bankPlace.category===none?'':bankPlace.category,subs:bankPlace.sub?[bankPlace.sub]:[],qtype:bankShow.type});placeChosen=!!bankPlace.sub;
  pinned=false;$('pin').setAttribute('aria-pressed','false');$('edited').textContent='新建记录';
  dirty=false;updateKind();setEditing(true);renderList();fitReadingWindow();$('title').focus();
 }
@@ -253,6 +271,7 @@ function loadEditor(id,edit=false,open=true){
  const r=plain.get(id);if(!r)return;selected=id;
  document.body.classList.toggle('quick-list',!open);
  for(const field of fields)$(field).value=r[field]||'';
+ placeForm.set(r);placeChosen=!!r.category;
  $('kind').value=r.kind;pinned=!!r.pinned;$('pin').setAttribute('aria-pressed',String(pinned));
  dirty=false;updateKind();setEditing(edit&&!r.deleted);showViewer();renderList();
  try{localStorage.setItem('tnotes-last-viewed',id);}catch{}
@@ -264,7 +283,7 @@ function loadEditor(id,edit=false,open=true){
 const placeKey='tnotes-place',listScroll={quick:0,library:0};let placeTimer;
 function rememberPlace(){
  if(!keys)return;
- const place={library,filter,quickFilter,todoTag,selected,grammarEntry,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
+ const place={library,filter,quickFilter,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],open:!document.body.classList.contains('quick-list'),scroll:listScroll};
  try{localStorage.setItem(placeKey,JSON.stringify(place));}catch{}
 }
 function rememberPlaceSoon(){clearTimeout(placeTimer);placeTimer=setTimeout(rememberPlace,300);}
@@ -279,19 +298,25 @@ function restorePlace(){
  if(known(place.filter))filter=place.filter;
  if(known(place.quickFilter)&&place.quickFilter!=='trash')quickFilter=place.quickFilter;
  if(typeof place.todoTag==='string')setTodoTag(place.todoTag);
+ const text=value=>typeof value==='string'?value:'';
+ bankPlace={inbox:place.bankPlace?.inbox===true,category:text(place.bankPlace?.category),sub:text(place.bankPlace?.sub)};
+ bankShow={type:types[place.bankShow?.type]?place.bankShow.type:'',level:text(place.bankShow?.level)};
+ bankOpen=new Set((Array.isArray(place.bankOpen)?place.bankOpen:[]).filter(name=>typeof name==='string'));
  for(const view of ['quick','library'])if(Number.isFinite(place.scroll?.[view]))listScroll[view]=place.scroll[view];
  if(typeof place.selected==='string'&&plain.has(place.selected))selected=place.selected;
  if(place.library===true&&!library)setView(true);
  if(typeof place.grammarEntry==='string')grammarEntry=place.grammarEntry;
+ if(inBank())checkPlace();
  openDefaultRecord();
  if(inGrammar())void loadGrammar();
+ if(inBank())void takeRounds(true);
  // In the quick view a record that was open is opened again; otherwise the list shows with it selected.
  if(!library&&place.open&&selected&&plain.has(selected)&&!plain.get(selected).deleted)loadEditor(selected,false,true);
  else restoreScroll();
 }
 function openDefaultRecord(){
  let previous;try{previous=localStorage.getItem('tnotes-last-viewed');}catch{}
- const candidates=library?libraryRecords():orderedRecords().filter(([,r])=>!r.deleted&&inCategory(r,quickFilter));
+ const candidates=library?libraryRecords():quickFilter==='question'?listQuestions(plain,bankPlace):orderedRecords().filter(([,r])=>!r.deleted&&inCategory(r,quickFilter));
  const available=new Set(candidates.map(([id])=>id));
  const wanted=available.has(selected)?selected:available.has(previous)?previous:candidates[0]?.[0];
  if(wanted){loadEditor(wanted,false,false);return;}
@@ -368,6 +393,11 @@ function growForEditing(){
 // How wide a record wants to be with no line wrapped: its longest line of title, text, heading, code or account
 // details, or its widest table.
 function naturalWidth(content){
+ // An answer is read like a page: a comfortable column, wider only for a table or for its code.
+ if($('read-body').classList.contains('bank-answer')){
+  const code=Math.max(0,...[...content.querySelectorAll('.bank-pre')].map(pre=>pre.scrollWidth+2));
+  return Math.max(680,tableWidth(content),Math.min(980,code));
+ }
  content.classList.add('measuring');let widest=0;
  for(const element of content.querySelectorAll('#read-title,#read-body>.md-text,#read-body>.md-h,#read-body>.md-pre,#read-code,.read-field p'))
   if(element.getClientRects().length)widest=Math.max(widest,element.getBoundingClientRect().width+(element.id==='read-code'?2:0));
@@ -471,8 +501,9 @@ function renderGrammar(){
  else $('grammar-day').replaceChildren(Object.assign(document.createElement('p'),{className:'empty',textContent:list.textContent}));
 }
 function renderList(){
- syncCategoryButtons();
+ syncCategoryButtons();if(inBank())checkPlace();
  const grammarLibrary=library&&filter==='grammar',grammarQuick=!library&&quickFilter==='grammar';
+ document.body.classList.toggle('bank-look',inBank());
  document.body.classList.toggle('grammar-library',grammarLibrary);
  for(const [id,shown] of [['record-list',!grammarLibrary],['grammar-days',grammarLibrary],['grammar-page',grammarLibrary],['new-record',!grammarLibrary],['recent-list',!grammarQuick],['grammar-quick',grammarQuick],['quick-new',!grammarQuick]])$(id).hidden=!shown;
  // A tag filter whose to-dos are all gone shows everything again.
@@ -482,20 +513,20 @@ function renderList(){
  const visible=libraryRecords();
  // In the 待办 category open to-dos come first, newest added on top, then the finished ones folded under 已完成,
  // most recently finished on top. Editing one does not move it.
- function draw(container,rows,previews=false,todos=false){
+ function draw(container,rows,previews=false,todos=false,questions=false){
   container.replaceChildren();
   const added=r=>r.created||r.updated,finishedAt=r=>r.doneAt||r.updated;
   const open=todos?rows.filter(([,r])=>!r.done).sort(([,a],[,b])=>Number(!!b.pinned)-Number(!!a.pinned)||added(b)-added(a)):rows;
   const done=todos?rows.filter(([,r])=>r.done).sort(([,a],[,b])=>finishedAt(b)-finishedAt(a)):[];
-  if(!open.length){const p=document.createElement('p');p.className='empty';p.textContent=todos?(done.length?'待办都完成了':'暂无待办'):'暂无记录';container.append(p);}
+  if(!open.length){const p=document.createElement('p');p.className='empty';p.textContent=todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():'暂无记录';container.append(p);}
   for(const row of open)container.append(recordRow(row,previews));
   if(!done.length)return;
   container.append(doneHeading(done.map(([id])=>id)));
   if(showDone)for(const row of done)container.append(recordRow(row,previews));
  }
  function recordRow([id,r],previews){
-   const todo=r.kind==='todo',config=r.kind==='config';
-   const b=document.createElement('div');b.className='record'+(todo?' todo':'')+(finished(r)?' done':'')+(id===selected?' active':'');b.dataset.id=id;
+   const todo=r.kind==='todo',config=r.kind==='config',question=r.kind==='question';
+   const b=document.createElement('div');b.className='record'+(todo?' todo':'')+(question?' question':'')+(finished(r)?' done':'')+(id===selected?' active':'');b.dataset.id=id;
    if(todo){
     const check=document.createElement('button'),mark=document.createElement('i'),label=r.done?'标为未完成':'标记完成';
     check.className='todo-check';check.title=label;check.setAttribute('aria-label',label+'：'+r.title);check.setAttribute('aria-pressed',String(!!r.done));check.disabled=!!r.deleted;
@@ -509,6 +540,10 @@ function renderList(){
    if(todo){
     if(r.tag){const pill=document.createElement('span');pill.className='todo-tag';pill.textContent=r.tag;meta.append(pill);}
     meta.append(todoTime(r)+(waiting.has(id)?' · 待同步':''));
+   // A question says where it belongs and how well it is known.
+   }else if(question){
+    if(levels[r.level])meta.append(element('span','bank-mark level-'+r.level,levels[r.level]));
+    meta.append([placeName(r),r.qtype==='point'?types.point:'',r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':''));
    // A config says which format it is in, and previews its 说明, or its code when it has none.
    }else meta.textContent=(config?formatNames[formatOf(r)]:names[r.kind])+' · '+(r.tag||'未分类')+(waiting.has(id)?' · 待同步':'');
    wrap.append(title,meta);
@@ -518,7 +553,7 @@ function renderList(){
     const lines=(r.kind==='password'?(r.account||'未填写账户'):code?r.body:plainText(config?r.note:r.body||'')).split('\n');
     lines.forEach((line,index)=>{if(index)preview.append('\n');const span=document.createElement('span');span.textContent=line;preview.append(span);});wrap.append(preview);
    }
-   if(!todo)open.append(i);open.append(wrap);open.addEventListener('click',()=>{if(mayLeave())loadEditor(id);});b.append(open);
+   if(!todo&&!question)open.append(i);open.append(wrap);open.addEventListener('click',()=>{if(mayLeave())loadEditor(id);});b.append(open);
    const actions=document.createElement('div');actions.className='record-actions';
    // run() returns false when nothing reached the clipboard yet, e.g. a dialog took over.
    const action=(icon,label,enabled,run)=>{
@@ -533,17 +568,18 @@ function renderList(){
    };
    const copyAction=(icon,label,text,secret=false)=>action(icon,label,!!text,()=>copy(text,secret));
    const link=r.deleted?null:firstLink(r);
-   if(link)action('external-link','用默认浏览器打开链接',true,()=>openLink(link));
+   if(link&&!question)action('external-link','用默认浏览器打开链接',true,()=>openLink(link));
    if(!r.deleted){
     if(r.kind==='password'){copyAction('user-round','复制账号',r.account);copyAction('key-round','复制密码',r.password,true);}
     // Copying a template with unfilled {{variables}} is never what is wanted; ask for the values first.
     else if(r.kind==='prompt'&&promptVariables(r.body).length)action('braces','填充变量后复制',true,()=>{openPromptDialog(r.body);return false;});
     else if(config)copyAction('copy','复制配置',r.body);
+    else if(question){if(previews)copyAction('copy','复制答案',r.body||r.title);}
     else if(!todo)copyAction('copy',r.body?'复制内容':'复制标题',r.body||r.title);
    }
    b.append(actions);return b;
  }
- const quickRows=ordered.filter(([,r])=>!r.deleted&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
+ const quickRows=quickFilter==='question'?listQuestions(plain,bankPlace,{query:quickQuery}):ordered.filter(([,r])=>!r.deleted&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
  for(const [id,category] of [['todo-add-quick',quickFilter],['todo-add-library',filter]])$(id).parentElement.hidden=category!=='todo';
  // Tag filters for to-dos: 全部 and each tag with its open count. A tag with nothing left to do is left out, unless it
  // is the one being filtered by. Choosing the chosen tag again shows all.
@@ -567,11 +603,240 @@ function renderList(){
   }
  }
  $('todo-tag-list').replaceChildren(...todoTagHistory().map(tag=>Object.assign(document.createElement('option'),{value:tag})));
- draw($('record-list'),visible,false,filter==='todo');draw($('recent-list'),quickRows,true,quickFilter==='todo');
- $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习'}[quickFilter]||names[quickFilter];
+ draw($('record-list'),visible,false,filter==='todo',filter==='question');draw($('recent-list'),quickRows,true,quickFilter==='todo',quickFilter==='question');
+ renderBank(visible.length);
+ $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习',question:'题库'}[quickFilter]||names[quickFilter];
  $('quick-count').textContent=quickFilter==='todo'?quickRows.filter(([,r])=>!r.done).length+' 条未完成':quickRows.length+' 条';
  if(grammarLibrary||grammarQuick)renderGrammar();
  refreshIcons();
+}
+// ---- 题库: questions and answers under categories with sub-categories of their own (bank.js holds what the phone shares).
+// In the library the categories open under 题库 in the left column, the middle lists the questions and the right shows the
+// answer; the quick window has the categories as chips.
+let bankPlace={inbox:false,category:'',sub:''},bankShow={type:'',level:''},bankOpen=new Set(),placeChosen=false;
+const inBank=()=>library?filter==='question':quickFilter==='question';
+const bankCatalog=()=>catalogOf(plain.values());
+const equal=(a,b)=>a.toLowerCase()===b.toLowerCase();
+const copyBlock=async text=>{try{await copy(text);}catch(e){notice(e.message,'error');}};
+const placeForm=placePicker($('bank-fields'),{catalog:bankCatalog,ask:askName,changed:()=>{placeChosen=true;markDirty();}});
+function element(tag,className,text){const e=document.createElement(tag);if(className)e.className=className;if(text!==undefined)e.textContent=text;return e;}
+function iconButton(className,name,label,run){
+ const button=element('button',className),symbol=document.createElement('i');button.type='button';button.title=label;button.setAttribute('aria-label',label);
+ symbol.dataset.lucide=name;button.append(symbol);button.addEventListener('click',guarded(run));return button;
+}
+// A name for a category: resolves to what was typed, or null when the dialog was closed.
+function askName(title,initial=''){
+ return new Promise(resolve=>{
+  const dialog=$('name-dialog');$('name-label').textContent=title;$('name-input').value=initial;dialog.returnValue='';
+  dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ok'?$('name-input').value:null),{once:true});
+  dialog.showModal();$('name-input').select();
+ });
+}
+$('name-form').addEventListener('submit',event=>{event.preventDefault();$('name-dialog').close('ok');});
+function choosePlace(place){
+ if(editing&&!mayLeave())return;
+ if(editing){editing=false;dirty=false;}
+ bankPlace={inbox:false,category:'',sub:'',...place};
+ if(bankPlace.category)bankOpen.add(bankPlace.category);
+ listScroll[library?'library':'quick']=0;
+ if(library)openDefaultRecord();else renderList();
+ rememberPlace();
+}
+const placeTitle=()=>bankPlace.inbox?'待整理':!bankPlace.category?'全部题目':(bankPlace.category===none?'未分类':bankPlace.category)+(bankPlace.sub?' › '+bankPlace.sub:'');
+function bankEmpty(){
+ if((library?$('search'):$('quick-search')).value.trim()||library&&(bankShow.type||bankShow.level))return '没有找到匹配的题目';
+ if(bankPlace.inbox)return '没有等着整理的内容。在 Claude 或 Codex 里对一个回答说“加入题库”，它就会出现在这里。';
+ return '这里还没有题目。点“＋”新建，把 Claude 或 Codex 的回答粘贴进来就行。';
+}
+function renderBank(shown){
+ const bank=library&&filter==='question',quick=!library&&quickFilter==='question';
+ for(const [id,visible] of [['bank-tree',bank],['bank-head',bank],['bank-quick',quick]])$(id).hidden=!visible;
+ $('search').placeholder=bank?'搜索题目和答案':'搜索记录';$('quick-search').placeholder=quick?'搜索题目和答案':'搜索记录';
+ if(!bank&&!quick)return;
+ const catalog=bankCatalog(),counts=countPlaces(plain.values());
+ if(quick){drawQuickPlaces(catalog,counts);return;}
+ drawTree(catalog,counts);
+ $('bank-place').textContent=placeTitle();$('bank-count').textContent=shown+' 题';
+ $('bank-type').replaceChildren(...[['','全部'],...Object.entries(types)].map(([value,label])=>{
+  const active=bankShow.type===value,button=element('button',active?'active':'',label);button.type='button';button.setAttribute('aria-pressed',String(active));
+  button.addEventListener('click',()=>showOnly({type:value}));return button;
+ }));
+ $('bank-level').value=bankShow.level;$('bank-level').classList.toggle('chosen',!!bankShow.level);
+}
+function showOnly(change){Object.assign(bankShow,change);if(editing)renderList();else openDefaultRecord();rememberPlace();}
+$('bank-level').replaceChildren(...[['','掌握程度'],...levels.map((label,index)=>[String(index),label]),[none,'没标过']].map(([value,label])=>Object.assign(document.createElement('option'),{value,textContent:label})));
+$('bank-level').addEventListener('change',()=>showOnly({level:$('bank-level').value}));
+// A place that is gone (renamed or deleted, here or on another computer) shows everything again.
+function checkPlace(){
+ const at=bankCatalog().find(item=>equal(item.name,bankPlace.category));
+ if(bankPlace.category&&bankPlace.category!==none&&!at)bankPlace={inbox:false,category:'',sub:''};
+ else if(bankPlace.sub&&!at?.subs.some(sub=>equal(sub,bankPlace.sub)))bankPlace.sub='';
+}
+function drawTree(catalog,counts){
+ const rows=[],row=(place,label,count,{level=0,icon,open,menu}={})=>{
+  const active=!!place.inbox===bankPlace.inbox&&equal(place.category||'',bankPlace.category)&&equal(place.sub||'',bankPlace.sub),box=element('div','bank-node depth-'+level+(active?' active':''));
+  if(open!==undefined){
+   const fold=iconButton('bank-fold',open?'chevron-down':'chevron-right',(open?'收起':'展开')+label,()=>{if(open)bankOpen=new Set([...bankOpen].filter(item=>!equal(item,label)));else bankOpen.add(label);renderList();rememberPlace();});
+   fold.setAttribute('aria-expanded',String(open));box.append(fold);
+  }
+  const name=element('button','bank-name');name.type='button';name.title=label;name.setAttribute('aria-pressed',String(active));
+  if(icon){const symbol=document.createElement('i');symbol.dataset.lucide=icon;name.append(symbol);}
+  name.append(element('span','',label),element('small',count?'':'zero',String(count)));name.addEventListener('click',()=>choosePlace(place));box.append(name);
+  if(menu){
+   if(level===0)box.append(iconButton('bank-more','plus','在“'+label+'”下面新建子分类',()=>addSub(label)));
+   box.addEventListener('contextmenu',event=>openRowMenu(event,box,menu));
+  }
+  rows.push(box);
+ };
+ row({inbox:true},'待整理',counts.get('inbox')||0,{icon:'inbox'});
+ row({},'全部题目',counts.get('all')||0,{icon:'layers'});
+ for(const {name,subs} of catalog){
+  const open=[...bankOpen].some(item=>equal(item,name));
+  row({category:name},name,countOf(counts,name),{open,menu:[{icon:'plus',label:'新建子分类',run:()=>addSub(name)},{icon:'pencil',label:'重命名',run:()=>renamePlace(name)},null,{icon:'trash-2',label:'删除分类',danger:true,run:()=>removePlace(name)}]});
+  if(open)for(const sub of subs)row({category:name,sub},sub,countOf(counts,name,sub),{level:1,menu:[{icon:'pencil',label:'重命名',run:()=>renamePlace(name,sub)},null,{icon:'trash-2',label:'删除子分类',danger:true,run:()=>removePlace(name,sub)}]});
+ }
+ if(countOf(counts,none))row({category:none},'未分类',countOf(counts,none),{icon:'circle-help'});
+ const add=element('button','bank-add','＋ 新分类');add.type='button';add.addEventListener('click',guarded(addCategory));
+ $('bank-tree').replaceChildren(...rows,add);
+}
+function drawQuickPlaces(catalog,counts){
+ const line=items=>{
+  const box=element('div','todo-tags');
+  for(const [label,count,active,place] of items){
+   const chip=element('button',active?'active':'',label);chip.type='button';chip.setAttribute('aria-pressed',String(active));
+   if(count)chip.append(element('small','',String(count)));chip.addEventListener('click',()=>choosePlace(place));box.append(chip);
+  }
+  return box;
+ };
+ const {category:here,sub:under,inbox}=bankPlace,at=here&&catalog.find(item=>equal(item.name,here)),waiting=counts.get('inbox')||0,loose=countOf(counts,none);
+ const parts=[line([['全部',0,!inbox&&!here,{}],...(waiting||inbox?[['待整理',waiting,inbox,{inbox:true}]]:[]),
+  ...catalog.map(({name})=>[name,countOf(counts,name),!inbox&&equal(name,here),{category:name}]),...(loose?[['未分类',loose,here===none,{category:none}]]:[])])];
+ if(at&&at.subs.length)parts.push(line(at.subs.map(sub=>[sub,countOf(counts,at.name,sub),equal(sub,under),{category:at.name,sub:equal(sub,under)?'':sub}])));
+ $('bank-quick').replaceChildren(...parts);
+}
+// The categories are saved as one record; lists other computers saved while offline are folded into it. `change` gives what
+// a question becomes when its category is renamed or deleted; questions in the trash follow too.
+async function saveCatalog(categories,change=()=>null){
+ const id=await bankId(profile().id,'catalog'),now=Date.now(),previous=plain.get(id);
+ const entries=[{id,previous,value:{kind:catalogKind,title:'题库分类',body:'',tag:'',categories,pinned:false,deleted:false,created:previous?.created||now,updated:now}}];
+ for(const [other,r] of plain){
+  if(r.kind===catalogKind&&!r.deleted&&other!==id)entries.push({id:other,previous:r,value:{...r,deleted:true,updated:now}});
+  const changed=r.kind==='question'?change(r):null;if(changed)entries.push({id:other,previous:r,value:{...r,...changed}});
+ }
+ applyLocal(entries);
+}
+async function addCategory(){
+ const name=cleanName(await askName('新分类的名字'));if(!name)return;
+ const catalog=bankCatalog(),known=catalog.find(item=>equal(item.name,name));
+ if(!known)await saveCatalog([...catalog,{name,subs:[]}]);
+ choosePlace({category:known?.name||name});
+}
+async function addSub(category){
+ const name=cleanName(await askName('“'+category+'”下面新子分类的名字'));if(!name)return;
+ const catalog=bankCatalog(),known=catalog.find(item=>equal(item.name,category))?.subs.find(sub=>equal(sub,name));
+ if(!known)await saveCatalog(catalog.map(item=>equal(item.name,category)?{...item,subs:[...item.subs,name]}:item));
+ choosePlace({category,sub:known||name});
+}
+const unique=list=>list.filter((item,index)=>list.findIndex(other=>equal(other,item))===index);
+const within=(r,category,sub)=>equal(r.category||'',category)&&(!sub||subsOf(r).some(item=>equal(item,sub)));
+// Renaming to a name that is already there puts the two together.
+async function renamePlace(category,sub=''){
+ const old=sub||category,name=cleanName(await askName((sub?'子分类':'分类')+'“'+old+'”改名为',old));if(!name||name===old)return;
+ if(sub){
+  const swap=list=>unique(list.map(item=>equal(item,sub)?name:item));
+  await saveCatalog(bankCatalog().map(item=>equal(item.name,category)?{...item,subs:swap(item.subs)}:item),r=>within(r,category,sub)?{subs:swap(subsOf(r))}:null);
+  if(equal(bankPlace.sub,sub))bankPlace.sub=name;
+ }else{
+  const list=[];
+  for(const item of bankCatalog()){
+   const to=equal(item.name,category)?name:item.name,known=list.find(other=>equal(other.name,to));
+   if(known)known.subs=unique([...known.subs,...item.subs]);else list.push({name:to,subs:item.subs});
+  }
+  await saveCatalog(list,r=>within(r,category)?{category:name}:null);
+  bankOpen=new Set([...bankOpen].map(item=>equal(item,category)?name:item));
+  if(equal(bankPlace.category,category))bankPlace.category=name;
+ }
+ afterPlaces('已改名为“'+name+'”');
+}
+// Deleting a category keeps its questions: they move to 未分类, or stay in the category when a sub-category goes.
+async function removePlace(category,sub=''){
+ const count=countOf(countPlaces(plain.values()),category,sub);
+ if(!confirm(sub?'删除子分类“'+sub+'”？'+(count?'里面的 '+count+' 道题留在“'+category+'”里。':''):'删除分类“'+category+'”和它的子分类？'+(count?'里面的 '+count+' 道题会移到“未分类”，不会删除。':'')))return;
+ if(sub)await saveCatalog(bankCatalog().map(item=>equal(item.name,category)?{...item,subs:item.subs.filter(other=>!equal(other,sub))}:item),r=>within(r,category,sub)?{subs:subsOf(r).filter(item=>!equal(item,sub))}:null);
+ else await saveCatalog(bankCatalog().filter(item=>!equal(item.name,category)),r=>within(r,category)?{category:'',subs:[]}:null);
+ checkPlace();afterPlaces('已删除');
+}
+function afterPlaces(text){
+ if(editing)renderList();else if(library)openDefaultRecord();else renderList();
+ rememberPlace();notice(text);
+}
+// Above the question: where it belongs (a click changes it), its type and which tool answered; for one still to be
+// sorted, what the content was taken for.
+function showQuestion(r){
+ const question=r?.kind==='question',waiting=question&&!!r.inbox&&!r.deleted;
+ $('read-bank').hidden=!question;$('read-inbox').hidden=!waiting;
+ if(!question)return;
+ const place=element('button','bank-crumb',placeName(r));place.type='button';place.title='改分类';place.disabled=!!r.deleted;place.addEventListener('click',()=>openPlace(selected));
+ $('read-bank').replaceChildren(place,element('span','bank-pill',types[r.qtype]||types.interview),...(r.from?[sourceBadge(r.from)]:[]));
+ if(!waiting)return;
+ const from='来自 '+(r.from||'对话')+' 的对话，';
+ $('read-inbox-text').textContent=from+(r.category?'看内容像是“'+placeName(r)+'”。':'还不知道放哪里。');
+ $('inbox-keep').textContent=r.category?'就放这里':'选分类';$('inbox-place').hidden=!r.category;
+}
+$('inbox-keep').addEventListener('click',()=>{const id=selected,r=plain.get(id);if(!r)return;if(r.category)settle(id,{});else openPlace(id);});
+$('inbox-place').addEventListener('click',()=>openPlace(selected));
+$('inbox-drop').addEventListener('click',()=>trashRecord(selected));
+// Sorted: the question leaves 待整理 and the next one waiting comes up.
+function settle(id,change){
+ const waiting=!!plain.get(id)?.inbox;updateRecords([id],()=>({...change,inbox:false}));
+ notice('已放到“'+placeName(plain.get(id))+'”');
+ if(waiting&&bankPlace.inbox&&inBank()&&library){selected=null;openDefaultRecord();return;}
+ if(id===selected&&!editing)showViewer();renderList();
+}
+let placing=null;
+const placeDialog=placePicker($('place-fields'),{catalog:bankCatalog,ask:askName});
+function openPlace(id){
+ const r=plain.get(id);if(!r||editing&&id===selected&&!mayLeave())return;
+ if(editing&&id===selected)loadEditor(id);
+ placing=id;placeDialog.set(r);$('place-dialog').showModal();
+}
+$('place-save').addEventListener('click',()=>{
+ const value=placeDialog.value();if(!value.category){notice('先选一个分类','keep');return;}
+ $('place-dialog').close();if(plain.has(placing))settle(placing,value);
+});
+// 不会 / 模糊 / 会了 under the answer; choosing the chosen one again takes it back.
+function showLevel(){
+ const r=plain.get(selected),row=$('level-row');row.hidden=editing||r?.kind!=='question'||!!r.deleted;if(row.hidden)return;
+ row.replaceChildren(element('span','muted','掌握程度'),...levels.map((label,index)=>{
+  const active=r.level===index,button=element('button','level-'+index+(active?' active':''),label);button.type='button';button.setAttribute('aria-pressed',String(active));
+  button.addEventListener('click',()=>{updateRecords([selected],x=>({level:x.level===index?undefined:index}));showLevel();renderList();});return button;
+ }));
+}
+function questionForm(previous){
+ const old=previous.kind==='question'?previous:{},typed=$('title').value.trim();
+ return {...placeForm.value(),title:typed||splitQuestion($('body').value).title||'未命名题目',level:old.level,from:old.from||'',inbox:false};
+}
+// Which code the answer holds, as it is typed or pasted.
+let hintTimer;
+function bankHint(){clearTimeout(hintTimer);hintTimer=setTimeout(()=>{$('bank-hint').textContent=codeHint($('body').value);},120);}
+$('bank-code').addEventListener('mousedown',event=>event.preventDefault());
+$('bank-code').addEventListener('click',()=>{if(!markCode($('body')))notice('没有找到还没标出来的代码。可以先选中那几行，再点一次。');});
+// Rounds of Claude and Codex conversations marked for the bank (see bank.js): new ones go to 待整理. Asked for after a sync,
+// so what another computer already took over is known; `fresh` (the bank is open) has new conversations read first.
+let roundsAt=0,roundsTimer;
+async function takeRounds(fresh=false){
+ if(!keys||config.remote&&!cache.data.lastSync||Date.now()-roundsAt<(fresh?5000:120000))return;
+ roundsAt=Date.now();clearTimeout(roundsTimer);
+ try{
+  const {rounds,updating}=await api('/api/bank'+(fresh?'?fresh=1':''));if(!keys)return;
+  if(updating)roundsTimer=setTimeout(()=>{if(keys)void takeRounds(true);},20000);
+  const catalog=bankCatalog(),entries=[];
+  for(const round of rounds){const id=await bankId(profile().id,'round|'+round.id);if(!keys)return;if(!plain.has(id))entries.push({id,value:questionFromRound(round,catalog)});}
+  if(!entries.length)return;
+  applyLocal(entries);
+  if(inBank()&&!editing&&!selected)openDefaultRecord();else renderList();
+  notice('收到 '+entries.length+' 道从对话加入的题目，在“题库 › 待整理”里');
+ }catch(e){if(fresh&&e.status!==404)notice(e.message,'error');}
 }
 function doneHeading(ids){
  const head=document.createElement('div'),toggle=document.createElement('button'),chevron=document.createElement('i'),text=document.createElement('span'),clear=document.createElement('button');
@@ -675,6 +940,7 @@ function recordMenu(id){
  if(r.deleted)return [view,null,{icon:'undo-2',label:'恢复',run:()=>trashRecord(id,true)}];
  const items=[view,{icon:'pencil',label:'编辑',run:()=>{if(mayLeave())loadEditor(id,true);}}];
  if(r.kind==='todo')items.push({icon:r.done?'circle':'circle-check',label:r.done?'标为未完成':'标记完成',run:()=>toggleDone(id)});
+ if(r.kind==='question')items.push({icon:'folder-input',label:r.inbox?'放到分类里':'改分类',run:()=>openPlace(id)});
  items.push({icon:r.pinned?'pin-off':'pin',label:r.pinned?'取消置顶':'置顶',run:()=>togglePin(id)});
  if(r.kind==='password'){
   if(r.account)items.push({icon:'user-round',label:'复制账号',run:()=>copy(r.account)});
@@ -771,7 +1037,7 @@ async function importBackup(file){
  const incoming=[];
  try{for(const item of data.items)incoming.push([item,await decrypt(keys.key,profile().id,item.id,item.envelope)]);}
  catch{throw Error('备份内容校验失败，文件可能已损坏，未导入任何记录');}
- const signature=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note||'',r.lang||'']);
+ const signature=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note||'',r.lang||'',...(r.kind==='question'?[r.category||'',subsOf(r),r.qtype||'']:[])]);
  let restored=0,copies=0;
  await exclusive(async()=>{
   const before=cache.data.items.length,added=[],known=new Set([...plain.values()].map(signature));
@@ -816,6 +1082,8 @@ function clearUnlocked(){
  $('master').value='';$('master-confirm').value='';$('workspace').hidden=true;$('auth-screen').hidden=false;$('lock-state').textContent='未登录';
  for(const id of [...fields,'prompt-output','view-password','search','quick-search','tag-filter','todo-add-quick','todo-add-library','todo-title-quick','todo-title-library','todo-tag-quick','todo-tag-library'])$(id).value='';
  todoTag='';for(const id of ['todo-add-quick','todo-add-library'])fitTodoBox($(id));
+ bankPlace={inbox:false,category:'',sub:''};placeForm.set({});roundsAt=0;clearTimeout(roundsTimer);
+ for(const id of ['bank-tree','bank-quick','bank-place','bank-count','read-bank','read-inbox-text','place-fields','bank-hint'])$(id).replaceChildren();
  for(const id of ['todo-tags-quick','todo-tags-library','todo-tag-list'])$(id).replaceChildren();
  for(const menu of document.querySelectorAll('.todo-tag-menu')){menu.hidden=true;menu.replaceChildren();}
  for(const id of ['read-title','read-body','read-tag','read-when','read-account','read-site','read-format','read-lines'])$(id).textContent='';
@@ -909,7 +1177,11 @@ const fittedWidth=new WeakMap(),widthWatch=new ResizeObserver(entries=>{
  for(const {target,contentRect} of entries){const width=Math.round(contentRect.width);if(fittedWidth.get(target)!==width){fittedWidth.set(target,width);fitText(target);}}
 });
 for(const id of ['body','note']){$(id).addEventListener('input',()=>fitText($(id)));widthWatch.observe($(id));}
-for(const id of ['body','note','todo-add-quick','todo-add-library'])$(id).addEventListener('paste',event=>{if(id==='body'&&$('kind').value==='config')return;pasteRich(event);});
+for(const id of ['body','note','todo-add-quick','todo-add-library'])$(id).addEventListener('paste',event=>{
+ if(id==='body'&&$('kind').value==='config')return;
+ if(id==='body'&&$('kind').value==='question')pasteAnswer(event,{title:$('title'),body:$('body'),catalog:bankCatalog(),suggest:place=>{if(!placeChosen)placeForm.set(place);}});
+ else pasteRich(event);
+});
 $('kind').addEventListener('change',()=>{markDirty();categorySelection($('kind').value);updateKind();renderList();});
 $('pin').addEventListener('click',guarded(async()=>{
  if(editing){pinned=!pinned;markDirty();$('pin').setAttribute('aria-pressed',String(pinned));return;}
@@ -1033,6 +1305,8 @@ document.addEventListener('keydown',event=>{
  }
 });
 setInterval(()=>{if(keys&&config.remote)void sync();},30000);
+// Rounds marked for the bank since the page opened show up while it is open.
+setInterval(()=>{if(keys&&inBank()&&!document.hidden)void takeRounds(true);},120000);
 // Lessons from conversations held since the page opened show up while 语法学习 is open.
 setInterval(()=>{if(keys&&inGrammar()&&!document.hidden)void loadGrammar(true);},120000);
 window.addEventListener('online',()=>{if(keys)void sync();});

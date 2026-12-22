@@ -6,6 +6,7 @@ mod art;
 mod guard;
 mod studio;
 mod toolbar;
+mod upgrade;
 
 fn main() {
     if studio::run_elevated_if_requested() {

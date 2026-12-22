@@ -100,6 +100,24 @@ pub fn reveal() -> bool {
     }
 }
 
+/// Asks the bar of another process to close; false when that process has none.
+pub fn close(pid: u32) -> bool {
+    let mut win = null_mut();
+    loop {
+        unsafe {
+            win = FindWindowExW(null_mut(), win, CLASS, null());
+            if win.is_null() {
+                return false;
+            }
+            let mut owner = 0;
+            GetWindowThreadProcessId(win, &mut owner);
+            if owner == pid {
+                return PostMessageW(win, WM_CLOSE, 0, 0) != 0;
+            }
+        }
+    }
+}
+
 struct Event {
     msg: u32,
     w: WPARAM,

@@ -92,7 +92,7 @@ fn bounds(anchor: POINT, width: i32, height: i32, area: RECT, fit: bool) -> (i32
     (x, y, w, h)
 }
 
-fn arguments(command: &str) -> Vec<String> {
+pub(crate) fn arguments(command: &str) -> Vec<String> {
     let mut count = 0;
     let command = wide(command);
     unsafe {

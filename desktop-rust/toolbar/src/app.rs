@@ -260,8 +260,14 @@ pub fn run(mode: &str) -> Result<(), String> {
         "" | "--bar" => {}
         _ => return Err("未知启动参数".into()),
     }
-    if mode.is_empty() && app.resume() {
-        return Ok(());
+    if mode.is_empty() {
+        let supervised = crate::upgrade::take_over(&app);
+        if app.resume() {
+            return Ok(());
+        }
+        if supervised {
+            return app.watchdog();
+        }
     }
     let Some(_lock) = Instance::acquire(r"Local\CodexFloatingButton")? else {
         if !crate::toolbar::reveal() && mode.is_empty() {

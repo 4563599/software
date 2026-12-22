@@ -1,5 +1,6 @@
-# Per-user install/update from an extracted release. Nothing is stopped or
-# launched. -TestRoot confines files and simulated startup settings to a sandbox.
+# Per-user install/update from an extracted release. Nothing is stopped or launched
+# here: the installed version replaces a running one when its shortcut is opened.
+# -TestRoot confines files and simulated startup settings to a sandbox.
 [CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = 'Install')]
 param(
     [Parameter(ParameterSetName = 'Restore', Mandatory = $true)][switch]$Restore,
@@ -259,7 +260,7 @@ try {
     $target = Get-StartupTarget $state.Original $id
     $plan = [pscustomobject]@{
         Directory = $homeDir; Release = $id; Run = $target.Run; Shortcut = $target.Shortcut
-        Tasks = $target.Tasks; Effective = 'Next sign-in'; Simulated = $simulated
+        Tasks = $target.Tasks; Effective = 'Open the shortcut, or next sign-in'; Simulated = $simulated
     }
     if (!$PSCmdlet.ShouldProcess($homeDir, $action)) { $plan; return }
     if (!$Restore) { Copy-Release $manifest }

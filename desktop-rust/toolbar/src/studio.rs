@@ -142,7 +142,7 @@ fn session(pid: u32) -> Option<u32> {
     (ok != 0).then_some(id)
 }
 
-fn open(pid: u32, access: u32) -> Result<OwnedHandle, u32> {
+pub(crate) fn open(pid: u32, access: u32) -> Result<OwnedHandle, u32> {
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | access, 0, pid) };
     if raw.is_null() {
         return Err(unsafe { GetLastError() });
@@ -190,11 +190,17 @@ struct Snapshot {
     unknown: usize,
 }
 
-fn snapshot() -> Result<Snapshot, String> {
+/// The other processes of this desktop session.
+pub(crate) struct Listed {
+    pub pid: u32,
+    pub parent: u32,
+    /// The file name in lower case.
+    pub name: String,
+}
+
+pub(crate) fn processes() -> Result<Vec<Listed>, String> {
     let own_pid = std::process::id();
     let current = session(own_pid).ok_or("无法确认当前桌面会话。")?;
-    let mut start = FILETIME::default();
-    unsafe { GetSystemTimeAsFileTime(&mut start) };
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
         return Err("无法读取进程列表。".to_owned());
@@ -204,8 +210,7 @@ fn snapshot() -> Result<Snapshot, String> {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut entries = Vec::new();
-    let mut unknown = 0;
+    let mut list = Vec::new();
     let mut valid = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
     while valid != 0 {
         let pid = entry.th32ProcessID;
@@ -215,43 +220,58 @@ fn snapshot() -> Result<Snapshot, String> {
                 .iter()
                 .position(|c| *c == 0)
                 .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..length]).to_ascii_lowercase();
-            match open(pid, 0) {
-                Ok(handle) => {
-                    let handle = handle.as_raw_handle();
-                    if let Some(birth) = started(handle) {
-                        // Do not classify a process that inherited a PID after enumeration started.
-                        if birth <= ticks(start) {
-                            let runtime = matches!(name.as_str(), "java.exe" | "javaw.exe")
-                                || name.starts_with("qemu-system-");
-                            let root = direct(&name)
-                                || (runtime
-                                    && android_runtime(
-                                        &name,
-                                        &command_line(handle).unwrap_or_default(),
-                                        &image_path(handle),
-                                    ));
-                            entries.push(Process {
-                                identity: Identity {
-                                    pid,
-                                    started: birth,
-                                },
-                                parent: entry.th32ParentProcessID,
-                                root,
-                            });
-                        }
-                    } else if direct(&name) {
-                        unknown += 1;
-                    }
-                }
-                Err(ERROR_ACCESS_DENIED) if direct(&name) => unknown += 1,
-                _ => (),
-            }
+            list.push(Listed {
+                pid,
+                parent: entry.th32ParentProcessID,
+                name: String::from_utf16_lossy(&entry.szExeFile[..length]).to_ascii_lowercase(),
+            });
         }
         valid = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
     }
     if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
         return Err("读取进程列表时中断，已取消关闭。".to_owned());
+    }
+    Ok(list)
+}
+
+fn snapshot() -> Result<Snapshot, String> {
+    let own_pid = std::process::id();
+    let mut start = FILETIME::default();
+    unsafe { GetSystemTimeAsFileTime(&mut start) };
+    let mut entries = Vec::new();
+    let mut unknown = 0;
+    for Listed { pid, parent, name } in processes()? {
+        match open(pid, 0) {
+            Ok(handle) => {
+                let handle = handle.as_raw_handle();
+                if let Some(birth) = started(handle) {
+                    // Do not classify a process that inherited a PID after enumeration started.
+                    if birth <= ticks(start) {
+                        let runtime = matches!(name.as_str(), "java.exe" | "javaw.exe")
+                            || name.starts_with("qemu-system-");
+                        let root = direct(&name)
+                            || (runtime
+                                && android_runtime(
+                                    &name,
+                                    &command_line(handle).unwrap_or_default(),
+                                    &image_path(handle),
+                                ));
+                        entries.push(Process {
+                            identity: Identity {
+                                pid,
+                                started: birth,
+                            },
+                            parent,
+                            root,
+                        });
+                    }
+                } else if direct(&name) {
+                    unknown += 1;
+                }
+            }
+            Err(ERROR_ACCESS_DENIED) if direct(&name) => unknown += 1,
+            _ => (),
+        }
     }
     Ok(Snapshot {
         targets: select(&entries, own_pid),

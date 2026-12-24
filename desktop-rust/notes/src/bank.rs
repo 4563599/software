@@ -2,7 +2,7 @@
 //! each over as an encrypted record under 待整理 (client\web\bank.js), so nothing is kept here.
 //! A round is marked by saying "加入题库" in the conversation, with a category if wanted ("加入题库：Java / 集合"), about
 //! the question in the same message or, without one, the answer before it; or with the button in the AI records
-//! window, which lists the round in bank.json.
+//! window, which lists the round in bank.json. Finished questions can be written into the folder bank (Written).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -63,6 +63,15 @@ struct Round {
     project: String,
     place: String,
     at: i64,
+}
+
+/// Questions written straight into the bank: a Markdown file in the bank folder, which the notes page takes apart.
+/// Without text it could not be read, as when the company's encryption took the file.
+#[derive(Debug, PartialEq, Serialize)]
+struct Written {
+    name: String,
+    at: i64,
+    text: Option<String>,
 }
 
 struct Scanned {
@@ -127,9 +136,34 @@ impl Bank {
         rounds
     }
 
+    fn written(&self) -> Vec<Written> {
+        let files = fs::read_dir(self.root.join("bank"));
+        let read = |file: fs::DirEntry| {
+            let name = file.file_name().into_string().ok()?;
+            if !name.to_lowercase().ends_with(".md") {
+                return None;
+            }
+            let time = file.metadata().and_then(|meta| meta.modified()).ok()?;
+            Some(Written {
+                name,
+                at: DateTime::<Local>::from(time).timestamp_millis(),
+                text: fs::read_to_string(file.path()).ok(),
+            })
+        };
+        let mut written: Vec<_> = files
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(read)
+            .collect();
+        written.sort_by(|a, b| a.name.cmp(&b.name));
+        written
+    }
+
     /// The answer for the notes page.
     pub fn page(&self, updating: bool) -> String {
-        json!({"rounds": self.rounds(), "updating": updating}).to_string()
+        json!({"rounds": self.rounds(), "written": self.written(), "updating": updating})
+            .to_string()
     }
 }
 
@@ -389,6 +423,34 @@ mod tests {
         assert_eq!(rounds[0].source, "Codex");
         let page: Value = serde_json::from_str(&bank.page(true)).unwrap();
         assert_eq!(page["updating"], true);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn written_questions_are_passed_on_as_they_are() {
+        let root = std::env::temp_dir().join(format!("tnotes-written-{}", std::process::id()));
+        let bank = Bank::new(root.clone());
+        assert_eq!(bank.written(), []);
+        fs::create_dir_all(root.join("bank")).unwrap();
+        for (name, bytes) in [
+            ("2.md", "@@ Java / 集合\n# HashMap\n数组".as_bytes()),
+            ("1.md", b"\xff\xfe%TSD"),
+            ("notes.txt", b"no question"),
+        ] {
+            fs::write(root.join("bank").join(name), bytes).unwrap();
+        }
+        let written = bank.written();
+        let text = Some("@@ Java / 集合\n# HashMap\n数组".to_owned());
+        assert_eq!(written.len(), 2);
+        assert_eq!(
+            (written[0].name.as_str(), &written[0].text),
+            ("1.md", &None)
+        );
+        assert_eq!(
+            (written[1].name.as_str(), &written[1].text),
+            ("2.md", &text)
+        );
+        assert!(written[1].at > 0);
         fs::remove_dir_all(root).unwrap();
     }
 }

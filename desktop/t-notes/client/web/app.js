@@ -1,7 +1,7 @@
 import {derive,restore,encrypt,decrypt,randomSalt} from './crypto.js';
 import {detectLang,firstLink,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,types} from './bank.js';
+import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
 let csrf=document.querySelector('meta[name="tnotes-csrf"]').content;
 const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
@@ -101,11 +101,12 @@ async function syncInner(manual=false,retried=false){
   if(!token)await loginRemote();
   const remote=(await api('/v1/records')).items;
   const remoteMap=new Map(remote.map(r=>[r.id,r])),changed=cache.data.items.some(r=>r.pending);let conflicts=0;
-  for(const item of [...cache.data.items].filter(r=>r.pending)) {
+  // The server takes 180 requests a minute; after a large import the rest goes up with the next checks.
+  for(const item of cache.data.items.filter(r=>r.pending).slice(0,60)) {
    const other=remoteMap.get(item.id);
    if(other&&other.envelope.iv===item.envelope.iv&&other.envelope.data===item.envelope.data){item.rev=other.rev;item.pending=false;continue;}
-   // Two computers took the same round over from a conversation (takeRounds): the one already on the server stays.
-   if(other&&item.rev===0&&plain.get(item.id).inbox){Object.assign(item,other,{pending:false});plain.set(item.id,await decrypt(keys.key,profile().id,item.id,other.envelope));await persist();continue;}
+   // Two computers took the same round or written question over (takeRounds): the one already on the server stays.
+   if(other&&item.rev===0&&(plain.get(item.id).inbox||plain.get(item.id).wrote)){Object.assign(item,other,{pending:false});plain.set(item.id,await decrypt(keys.key,profile().id,item.id,other.envelope));await persist();continue;}
    let candidate=item;
    if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
     const value={...plain.get(item.id),title:plain.get(item.id).title+'（冲突副本）',deleted:false,updated:Date.now()};
@@ -821,6 +822,23 @@ let hintTimer;
 function bankHint(){clearTimeout(hintTimer);hintTimer=setTimeout(()=>{$('bank-hint').textContent=codeHint($('body').value);},120);}
 $('bank-code').addEventListener('mousedown',event=>event.preventDefault());
 $('bank-code').addEventListener('click',()=>{if(!markCode($('body')))notice('没有找到还没标出来的代码。可以先选中那几行，再点一次。');});
+// Questions written into the bank's folder go straight to their categories. One that is there already gets the new answer
+// when the file has another, unless it was edited here (a saved form has no `wrote`) or thrown away.
+let writtenSeen='';
+async function takeWritten(files,catalog){
+ const seen=JSON.stringify(files.map(file=>[file.name,file.at])),entries=[],now=Date.now();
+ if(seen===writtenSeen)return entries;
+ for(const file of files)for(const [index,item] of writtenQuestions(file.text||'',catalog).entries()){
+  const id=await bankId(profile().id,'written|'+item.title.toLowerCase()),wrote=await bankId(profile().id,item.body);if(!keys)return [];
+  const old=plain.get(id);
+  if(entries.some(entry=>entry.id===id)||old&&(old.deleted||!old.wrote||old.wrote===wrote))continue;
+  entries.push({id,previous:old,value:old?{...old,body:item.body,wrote,updated:now}:{kind:'question',tag:'',inbox:false,pinned:false,account:'',password:'',site:'',note:'',lang:'',done:false,deleted:false,created:file.at-index,updated:now,...item,wrote}});
+ }
+ writtenSeen=seen;
+ const lost=files.filter(file=>file.text===null).map(file=>file.name);
+ if(lost.length)notice('题目文件读不出来，可能被加密了：'+lost.join('、'),'keep');
+ return entries;
+}
 // Rounds of Claude and Codex conversations marked for the bank (see bank.js): new ones go to 待整理. Asked for after a sync,
 // so what another computer already took over is known; `fresh` (the bank is open) has new conversations read first.
 let roundsAt=0,roundsTimer;
@@ -828,14 +846,17 @@ async function takeRounds(fresh=false){
  if(!keys||config.remote&&!cache.data.lastSync||Date.now()-roundsAt<(fresh?5000:120000))return;
  roundsAt=Date.now();clearTimeout(roundsTimer);
  try{
-  const {rounds,updating}=await api('/api/bank'+(fresh?'?fresh=1':''));if(!keys)return;
+  const {rounds,written=[],updating}=await api('/api/bank'+(fresh?'?fresh=1':''));if(!keys)return;
   if(updating)roundsTimer=setTimeout(()=>{if(keys)void takeRounds(true);},20000);
   const catalog=bankCatalog(),entries=[];
   for(const round of rounds){const id=await bankId(profile().id,'round|'+round.id);if(!keys)return;if(!plain.has(id))entries.push({id,value:questionFromRound(round,catalog)});}
-  if(!entries.length)return;
-  applyLocal(entries);
+  const direct=await takeWritten(written,catalog);if(!keys)return;
+  if(!entries.length&&!direct.length)return;
+  applyLocal([...entries,...direct]).catch(()=>{writtenSeen='';});
+  if(!editing&&direct.some(({id})=>id===selected))showViewer();
   if(inBank()&&!editing&&!selected)openDefaultRecord();else renderList();
-  notice('收到 '+entries.length+' 道从对话加入的题目，在“题库 › 待整理”里');
+  const added=direct.filter(entry=>!entry.previous).length,changed=direct.length-added;
+  notice([entries.length&&'收到 '+entries.length+' 道从对话加入的题目，在“题库 › 待整理”里',added&&'题库新增 '+added+' 道题，已放进各自的分类',changed&&'更新了 '+changed+' 道题的答案'].filter(Boolean).join('；'));
  }catch(e){if(fresh&&e.status!==404)notice(e.message,'error');}
 }
 function doneHeading(ids){
@@ -1098,7 +1119,7 @@ function clearUnlocked(){
  $('master').value='';$('master-confirm').value='';$('workspace').hidden=true;$('auth-screen').hidden=false;$('lock-state').textContent='未登录';
  for(const id of [...fields,'prompt-output','view-password','search','quick-search','tag-filter','todo-add-quick','todo-add-library','todo-title-quick','todo-title-library','todo-tag-quick','todo-tag-library'])$(id).value='';
  todoTag='';for(const id of ['todo-add-quick','todo-add-library'])fitTodoBox($(id));
- bankPlace={inbox:false,category:'',sub:''};placeForm.set({});roundsAt=0;clearTimeout(roundsTimer);
+ bankPlace={inbox:false,category:'',sub:''};placeForm.set({});roundsAt=0;writtenSeen='';clearTimeout(roundsTimer);
  for(const id of ['bank-tree','bank-quick','bank-place','bank-count','read-bank','read-inbox-text','place-fields','bank-hint'])$(id).replaceChildren();
  for(const id of ['todo-tags-quick','todo-tags-library','todo-tag-list'])$(id).replaceChildren();
  for(const menu of document.querySelectorAll('.todo-tag-menu')){menu.hidden=true;menu.replaceChildren();}

@@ -113,9 +113,42 @@ async function logic(){
   const place=bank.guessPlace({title,body},catalog);same([place.category,place.subs[0]],[category,sub],'Wrong place for '+title);
  }
  same(bank.readPlace('java 集合、并发 面试题',catalog),{category:'Java',subs:['集合','并发'],type:'interview'},'Named place misread');
+ same(bank.readPlace('Android / View 与绘制、handler 与线程 · 知识点',catalog),{category:'Android',subs:['View 与绘制','Handler 与线程'],type:'point'},'A name with a space in it was taken apart');
+ same(bank.writtenQuestions(written,catalog).map(item=>[item.title,item.category,item.subs,item.qtype,item.body]),[['HashMap 的实现原理？','Java',['集合','源码'],'interview','数组加链表。\n\n```java\nint a = 1;\n```'],['View 怎么画出来？','Android',['View 与绘制'],'point','量、摆、画，`onDraw`'],['什么是快速排序？','数据结构',[],'interview','选一个数分堆']],'Written questions misread');
  same(bank.readPlace('协程',catalog),{category:'Kotlin',subs:['协程'],type:''},'A sub-category alone should name its category');
  same(bank.readPlace('Flutter / 状态管理',catalog),{category:'Flutter',subs:['状态管理'],type:''},'A new category was not taken');
  same(await bank.bankId('v','round|s1|5'),await bank.bankId('v','round|s1|5'),'Ids differ');
+}
+
+// Questions written straight into the bank: one file, places of their own, the last one with no answer left out.
+const written='\uFEFF说明\r\n@@ java / 集合、源码 · 面试题\r\n# HashMap 的实现原理？\r\n\r\n数组加链表。\r\n\r\n```java\r\nint a = 1;\r\n```\r\n\n@@ Android / View 与绘制 · 知识点\n\n## View 怎么画出来？\n量、摆、画，`onDraw`\n@@ 数据结构\n什么是快速排序？\n选一个数分堆\n@@ Java / 集合\n# 没有答案\n';
+async function directly(browser){
+ const folder=path.join(work,'records','bank'),file=path.join(folder,'one.md'),port=await start('direct'),page=await(await browser.newContext({viewport:{width:1320,height:880}})).newPage(),errors=[];
+ fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(file,written);
+ page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>dialog.accept());
+ const sign=async()=>{await page.locator('#username').fill('qa-direct');await page.locator('#master').fill(master);if(await page.locator('#master-confirm').isVisible())await page.locator('#master-confirm').fill(master);await page.locator('#auth-submit').click();await page.locator('#workspace').waitFor({state:'visible'});};
+ const titles=()=>page.locator('#record-list .record strong').allInnerTexts(),open=title=>page.locator('#record-list .record',{hasText:title}).locator('.record-open').click();
+ const again=async()=>{await page.waitForTimeout(500);await page.reload();await page.waitForTimeout(700);if(await page.locator('#auth-screen').isVisible())await sign();await page.locator('#record-list .record').first().waitFor();await page.waitForTimeout(700);};
+ await page.goto('http://127.0.0.1:'+port+'/');await page.locator('#auth-mode').click();await sign();
+ await page.locator('#view').click();await page.locator('[data-filter="question"]').click();
+ await page.locator('#record-list .record',{hasText:'快速排序'}).waitFor();
+ same(await titles(),['HashMap 的实现原理？','View 怎么画出来？','什么是快速排序？'],'Written questions did not come in, in their order');
+ same((await page.locator('#bank-tree .bank-node:has(.bank-fold) .bank-name span').allInnerTexts()).join(),'Java,Kotlin,Android,Web,数据结构','The new category is missing');
+ await open('HashMap');assert(await page.locator('#read-inbox').isHidden()&&await page.locator('#read-bank .bank-crumb').innerText()==='Java › 集合、源码','A written question waits to be sorted');
+ // One edited here, one thrown away, one marked; then the file gets new answers for all of them.
+ await page.locator('#level-row .level-2').click();
+ await open('View 怎么');await page.locator('#edit').click();await page.locator('#body').fill('我自己的答案');await page.keyboard.press('Control+s');await page.locator('#read-content').waitFor({state:'visible'});
+ await page.locator('#record-list .record',{hasText:'快速排序'}).click({button:'right'});await page.locator('#row-menu button',{hasText:/^删除$/}).click();
+ fs.writeFileSync(file,written.replace('数组加链表。','数组、链表、红黑树。').replace('量、摆、画','新的画法').replace('选一个数分堆','新的排法')+'答了\n');
+ await again();
+ same(await titles(),['没有答案','HashMap 的实现原理？','View 怎么画出来？'],'After the file changed');
+ await open('HashMap');assert((await page.locator('#read-body').innerText()).includes('红黑树')&&await page.locator('#level-row .level-2').getAttribute('aria-pressed')==='true','The new answer or the level is missing');
+ await open('View 怎么');same((await page.locator('#read-body').innerText()).trim(),'我自己的答案','An answer edited here was overwritten');
+ // Without the files everything stays; a file that is no text is named.
+ fs.writeFileSync(file,Buffer.from([0xff,0xfe,0x25,0x54]));await page.reload();await page.waitForTimeout(700);if(await page.locator('#auth-screen').isVisible())await sign();
+ await page.locator('#notice',{hasText:'one.md'}).waitFor();same((await titles()).length,3,'Questions left with their file');
+ same(errors,[],'Page errors with written questions');
+ fs.rmSync(folder,{recursive:true});
 }
 
 const children=[];
@@ -162,6 +195,17 @@ async function twoComputers(browser){
  await one.sync();await two.sync();await one.sync();
  same([(await one.categories()).split(',').sort(),(await two.categories()).split(',').sort()],Array(2).fill(['Android','Flutter','Go','Java','Kotlin','Web']),'Categories added on two computers did not come together');
  const before=vault.lists;await two.sync();assert(vault.lists===before+1,'An idle sync downloads the list twice');
+ // Many written questions, taken over by both while neither sees the other: they go up 60 at a time and stay one each.
+ const folder=path.join(work,'records','bank'),had=vault.items.size;vault.hold.add('one').add('two');
+ fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'many.md'),Array.from({length:70},(_,i)=>'@@ Java\n# 第 '+i+' 题？\n答案\n').join(''));
+ await one.page.waitForTimeout(5000);
+ for(const {page} of [one,two]){await page.locator('[data-filter="all"]').click();await page.locator('[data-filter="question"]').click();await page.locator('#bank-tree .bank-name',{hasText:'全部题目'}).click();await page.locator('#record-list .record',{hasText:'第 69 题'}).waitFor();}
+ await one.page.waitForTimeout(2500);vault.hold.clear();
+ const done=async({page})=>{await page.locator('#sync-now').click();await page.waitForTimeout(300);await page.waitForFunction(()=>!document.getElementById('sync-label').textContent.startsWith('同步中'));};
+ await done(one);assert(vault.items.size===had+60,'More than 60 records went up at once: '+(vault.items.size-had));
+ await done(one);await done(two);await done(two);await done(one);
+ same([vault.items.size-had,await one.page.locator('#record-list .record').count(),await two.page.locator('#record-list .record').count()],[70,70,70],'Written questions taken over twice');
+ fs.rmSync(folder,{recursive:true});
 }
 
 (async()=>{
@@ -277,6 +321,7 @@ async function twoComputers(browser){
   await a.setViewportSize({width:470,height:810});await a.locator('#view').click();await a.locator('#recent-list .record-open').first().click();await a.locator('#read-content').waitFor({state:'visible'});await shot('bank-quick-open');
   same(errors,[],'Page errors');
   await twoComputers(browser);
+  await directly(browser);
   console.log('PASS question bank');
  }catch(e){if(browser){const page=browser.contexts()[0]?.pages()[0];if(page&&shots)await page.screenshot({path:path.join(shots,'bank-failed.png')}).catch(()=>{});}throw e;}
  finally{await browser?.close();for(const child of children)child.kill();await new Promise(r=>setTimeout(r,300));fs.rmSync(work,{recursive:true,force:true});}

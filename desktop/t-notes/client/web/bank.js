@@ -93,7 +93,11 @@ export function guessPlace({title='',body='',project=''},catalog){
 export const guessType=({title='',body=''})=>/面试|追问|区别|原理|为什么|什么是|如何|怎么/.test(title)||/面试|常见追问/.test(body)?'interview':'point';
 // "Java / 集合、并发" as written in a chat, against the categories there are; new names are taken as they are.
 export function readPlace(text,catalog){
- const parts=(text||'').split(/[\s:：/›>,，、·|]+/).map(cleanName).filter(Boolean),type=parts.find(part=>Object.values(types).includes(part));
+ // Known names may have spaces in them ("View 与绘制"), which otherwise part one name from the next.
+ let named=text||'';
+ for(const name of catalog.flatMap(item=>[item.name,...item.subs]).filter(name=>name.includes(' ')).sort((a,b)=>b.length-a.length))
+  named=named.replace(new RegExp(name.split(' ').map(escapeRe).join('\\s*'),'gi'),()=>name.replaceAll(' ','\u0001'));
+ const parts=named.split(/[\s:：/›>,，、·|]+/).map(part=>cleanName(part.replaceAll('\u0001',' '))).filter(Boolean),type=parts.find(part=>Object.values(types).includes(part));
  const names=parts.filter(part=>part!==type),known=catalog.find(item=>names.some(name=>same(item.name,name)));
  let category=known?.name||'',rest=names.filter(name=>!known||!same(name,known.name));
  // Only a sub-category was named: its category follows from it.
@@ -104,7 +108,7 @@ export function readPlace(text,catalog){
 }
 
 // ---- Code: which language it is, and finding it in text that lost its marks.
-const codeNames={java:'Java',kotlin:'Kotlin',kt:'Kotlin',kts:'Kotlin',gradle:'Gradle',groovy:'Groovy',js:'JavaScript',javascript:'JavaScript',jsx:'JSX',ts:'TypeScript',typescript:'TypeScript',tsx:'TSX',json:'JSON',jsonc:'JSON',xml:'XML',html:'HTML',svg:'SVG',css:'CSS',scss:'SCSS',sql:'SQL',sh:'Shell',bash:'Shell',shell:'Shell',zsh:'Shell',powershell:'PowerShell',ps1:'PowerShell',bat:'CMD',cmd:'CMD',python:'Python',py:'Python',yaml:'YAML',yml:'YAML',ini:'INI',toml:'TOML',properties:'Properties',c:'C',cpp:'C++','c++':'C++',cs:'C#',csharp:'C#',go:'Go',rust:'Rust',swift:'Swift',dart:'Dart',nginx:'Nginx'};
+const codeNames={text:'文本',txt:'文本',http:'HTTP',java:'Java',kotlin:'Kotlin',kt:'Kotlin',kts:'Kotlin',gradle:'Gradle',groovy:'Groovy',js:'JavaScript',javascript:'JavaScript',jsx:'JSX',ts:'TypeScript',typescript:'TypeScript',tsx:'TSX',json:'JSON',jsonc:'JSON',xml:'XML',html:'HTML',svg:'SVG',css:'CSS',scss:'SCSS',sql:'SQL',sh:'Shell',bash:'Shell',shell:'Shell',zsh:'Shell',powershell:'PowerShell',ps1:'PowerShell',bat:'CMD',cmd:'CMD',python:'Python',py:'Python',yaml:'YAML',yml:'YAML',ini:'INI',toml:'TOML',properties:'Properties',c:'C',cpp:'C++','c++':'C++',cs:'C#',csharp:'C#',go:'Go',rust:'Rust',swift:'Swift',dart:'Dart',nginx:'Nginx'};
 export const codeName=lang=>codeNames[lang.toLowerCase()]||lang||'文本';
 const signs={
  kotlin:[/\bfun\s+(?:<[^>]+>\s*)?[\w.]+\s*\(/,/\b(?:val|var)\s+\w+\s*(?::\s*[\w<>?, ]+)?(?:=|by\b|$)/m,/\b(?:data|sealed|enum|open|inner)\s+class\b/,/\bcompanion object\b|\bobject\s+[A-Z]\w*/,/\bwhen\s*[({]/,/\?\.\w|\?:|\w!!/,/\bsuspend\b|\blateinit\b|\bby lazy\b/,/\)\s*:\s*[A-Z]\w*\??\s*[={]/,/\bprintln\(/,/\boverride fun\b/],
@@ -315,6 +319,17 @@ export function questionFromRound(round,catalog,now=Date.now()){
  const title=first.slice(0,200)||'未命名题目',told=readPlace(round.place,catalog),about={title,body,project:round.project||''};
  const place=told.category?told:guessPlace(about,catalog);
  return {kind:'question',title,body:body.slice(0,50000),tag:'',category:place.category,subs:place.subs,qtype:told.type||guessType(about),from:/codex/i.test(round.source||'')?'Codex':'Claude',inbox:true,pinned:false,account:'',password:'',site:'',note:'',lang:'',done:false,deleted:false,created:round.at||now,updated:now};
+}
+// Finished questions written as a Markdown file (GET /api/bank gives the files): "@@ Java / 集合、并发 · 面试题" starts each
+// one and says where it goes, the heading under it is the question and the rest the answer.
+export function writtenQuestions(text,catalog){
+ return text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split(/^@@[ \t]+/m).slice(1).map(part=>{
+  const lines=part.split('\n'),[where,kind='']=lines.shift().split('·'),[category,subs='']=where.split('/').map(name=>name.trim());
+  const at=lines.findIndex(line=>line.trim()),known=catalog.find(item=>same(item.name,cleanName(category)));
+  return {title:(lines[at]||'').replace(/^\s*#+\s*/,'').trim().slice(0,200),body:lines.slice(at+1).join('\n').trim().slice(0,50000),
+   category:known?.name||cleanName(category),subs:subs.split(/[、,，]/).map(cleanName).filter(Boolean).map(name=>known?.subs.find(sub=>same(sub,name))||name),
+   qtype:kind.trim()===types.point?'point':'interview'};
+ }).filter(item=>item.title&&item.body);
 }
 
 // ---- Writing an answer (the fields are the page's own)

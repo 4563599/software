@@ -1446,20 +1446,56 @@ try {
         $moreForm.Font = $fonts.Body
         $moreForm.BackColor = $theme.Page
         $moreForm.ForeColor = $theme.Text
-        $moreForm.ClientSize = New-Object System.Drawing.Size(560, 300)
+        $moreForm.ClientSize = New-Object System.Drawing.Size(810, 498)
         $moreForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
         $moreForm.MaximizeBox = $false
         $moreForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
         $moreForm.Icon = $form.Icon
         $powerTile = New-ActionTile -Glyph $glyphs.Power -Title $T.FastStartup -On $false -Action { Invoke-DevAction -Title $T.FastStartup -Body { Switch-FastStartup } }
-        $powerTile.SetBounds(18, 18, 524, 64)
+        # Three in a row, one for each page of the phone window; the switch takes the two places left in the last row.
+        $phoneTiles = @()
+        foreach ($entry in $T.PhoneTools) {
+            $glyph = [string][char][Convert]::ToInt32($entry.Glyph, 16)
+            $tile = New-ActionTile -Glyph $glyph -Title $entry.Title -Hint $entry.Hint -Action { Open-PhonePage -Page $sender.Tag.Page }
+            $tile.Tag | Add-Member -NotePropertyName Page -NotePropertyValue $entry.Page
+            $place = $phoneTiles.Count
+            $tile.SetBounds(18 + 262 * ($place % 3), 18 + 74 * [Math]::Floor($place / 3), 250, 64)
+            $phoneTiles += $tile
+        }
+        $powerTile.SetBounds(280, 314, 512, 64)
         $result = New-FramedRichText
-        $result.Frame.SetBounds(18, 94, 524, 188)
-        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]]@($powerTile, $result.Frame))
+        $result.Frame.SetBounds(18, 390, 774, 90)
+        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]](@($phoneTiles) + @($powerTile, $result.Frame)))
         # It may have been changed elsewhere while another window was in front.
         $moreForm.Add_Activated({ if (-not $state.Busy) { Update-FastStartupTile } })
         $moreForm.Add_FormClosed({ $state.More = $null })
         return [pscustomobject]@{ Form = $moreForm; Power = $powerTile; Result = $result.Box }
+    }
+
+    function Open-PhonePage {
+        # A page of the phone window (desktop-phone.exe), for the phone chosen here. An open window changes to it.
+        param([string]$Page)
+
+        $box = $state.More.Result
+        $program = if ($env:DESKTOP_RUST_BIN) { Join-Path $env:DESKTOP_RUST_BIN 'desktop-phone.exe' } else { '' }
+        if (-not $program -or -not (Test-Path -LiteralPath $program)) {
+            Write-Result -Title $T.More -Lines @($T.PhoneProgramMissing) -Success $false -Summary $T.PhoneProgramMissing -Box $box
+            return
+        }
+        $arguments = "--page $Page"
+        if ($state.AdbPath) { $arguments += ' --adb "' + $state.AdbPath + '"' }
+        $index = $phoneBox.SelectedIndex
+        if ($index -ge 0 -and $index -lt @($state.Devices).Count) {
+            $device = @($state.Devices)[$index]
+            if ($device.State -eq 'device') { $arguments += ' --serial "' + $device.Serial + '"' }
+        }
+        try {
+            Start-Process -FilePath $program -ArgumentList $arguments
+        }
+        catch {
+            $message = $T.PhoneProgramFailed -f $_.Exception.Message
+            Write-Result -Title $T.More -Lines @($message) -Success $false -Summary $message -Box $box
+        }
     }
 
     function Open-MoreWindow {

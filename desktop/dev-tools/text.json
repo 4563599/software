@@ -349,5 +349,22 @@
   "FastStartupOffNote": "以后“关机”是彻底关机，开机会慢一些；“休眠”选项会消失，“睡眠”还能用。",
   "FastStartupBattery": "不插电长时间睡眠时，电量耗尽会丢失没保存的内容，直接关机更稳妥。",
   "FastStartupDeclined": "没有改动：这次没有允许管理员权限",
-  "FastStartupFailed": "没有改成，休眠状态没有变化。可以在管理员终端里运行 powercfg /h {0} 看原因"
+  "FastStartupFailed": "没有改成，休眠状态没有变化。可以在管理员终端里运行 powercfg /h {0} 看原因",
+  "PhoneTools": [
+    { "Page": "info", "Glyph": "E946", "Title": "概览", "Hint": "手机信息和常用开关" },
+    { "Page": "screen", "Glyph": "EC15", "Title": "投屏操控", "Hint": "在电脑上看和点手机" },
+    { "Page": "apps", "Glyph": "E71D", "Title": "应用", "Hint": "打开、卸载、导出安装包" },
+    { "Page": "files", "Glyph": "F12B", "Title": "文件", "Hint": "上传、下载、改名、删除" },
+    { "Page": "processes", "Glyph": "E9D9", "Title": "进程", "Hint": "谁占用 CPU 和内存" },
+    { "Page": "load", "Glyph": "E9D2", "Title": "性能", "Hint": "CPU、内存、帧率、电池" },
+    { "Page": "log", "Glyph": "E8FD", "Title": "日志", "Hint": "所有应用的 logcat" },
+    { "Page": "shell", "Glyph": "E756", "Title": "命令行", "Hint": "在手机上运行命令" },
+    { "Page": "layout", "Glyph": "E7B5", "Title": "布局", "Hint": "控件的 id、大小、层级" },
+    { "Page": "web", "Glyph": "E774", "Title": "网页调试", "Hint": "调试应用里的网页" },
+    { "Page": "ports", "Glyph": "E8AB", "Title": "端口转发", "Hint": "手机和电脑互通端口" },
+    { "Page": "wireless", "Glyph": "E701", "Title": "无线连接", "Hint": "不插数据线连手机" },
+    { "Page": "emulators", "Glyph": "E977", "Title": "模拟器", "Hint": "启动、关闭模拟器" }
+  ],
+  "PhoneProgramMissing": "没有找到手机助手程序（desktop-phone.exe），请重新安装桌面小工具",
+  "PhoneProgramFailed": "手机助手没有打开：{0}"
 }

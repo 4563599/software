@@ -33,7 +33,7 @@ $knownTasks = @{
     TNotesFloatingToolbarWatchdog = 'codex-floating-watchdog.vbs'
 }
 $required = @('Install.ps1', 'Restore.ps1', 'bin\desktop-tools.exe', 'bin\tnotes-backend.exe',
-    'bin\desktop-android.exe', 'bin\desktop_logs.dll', 'desktop\icons\desktop-tools.ico',
+    'bin\desktop-android.exe', 'bin\desktop-phone.exe', 'bin\desktop_logs.dll', 'desktop\icons\desktop-tools.ico',
     'desktop\t-notes\client\web\index.html', 'desktop\dev-tools\DevTools.ps1', 'desktop\dev-tools\RustLogs.cs.txt')
 
 function Read-InstallJson([string]$Path) {

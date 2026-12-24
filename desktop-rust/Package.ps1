@@ -13,7 +13,7 @@ $paths = [ordered]@{}
 foreach ($file in 'Install.ps1', 'Restore.ps1', 'README.md') {
     $paths[$file] = Join-Path $PSScriptRoot $file
 }
-foreach ($file in 'desktop-tools.exe', 'tnotes-backend.exe', 'desktop-android.exe', 'desktop_logs.dll') {
+foreach ($file in 'desktop-tools.exe', 'tnotes-backend.exe', 'desktop-android.exe', 'desktop-phone.exe', 'desktop_logs.dll') {
     $paths["bin\$file"] = Join-Path $release $file
 }
 $assets = @(

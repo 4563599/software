@@ -1,8 +1,9 @@
 //! 题库: the rounds of Claude and Codex conversations that were marked for the question bank. The notes page takes
 //! each over as an encrypted record under 待整理 (client\web\bank.js), so nothing is kept here.
 //! A round is marked by saying "加入题库" in the conversation, with a category if wanted ("加入题库：Java / 集合"), about
-//! the question in the same message or, without one, the answer before it; or with the button in the AI records
-//! window, which lists the round in bank.json. Finished questions can be written into the folder bank (Written).
+//! the question in the same message or, without one, the answer before it; by asking with /tiku (skills\tiku), unless
+//! the message says not to; or with the button in the AI records window, which lists the round in bank.json. Finished
+//! questions can be written into the folder bank (Written).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -209,31 +210,64 @@ fn marked(archive: &[u8], picked: &[f64]) -> io::Result<Vec<Round>> {
         if picked.contains(&record.question_ticks.unwrap_or(0.0)) {
             add(at, question, String::new());
         }
-        let Some((rest, mut place)) = request(question) else {
+        let told = answered_place(record.answer.as_deref().unwrap_or(""));
+        let Some((rest, mut place)) = asked(question, !told.is_empty()) else {
             before = Some(at);
             continue;
         };
         if place.is_empty() {
-            place = answered_place(record.answer.as_deref().unwrap_or(""));
+            place = told;
         }
         if meaningful(&rest) {
             add(at, &rest, place);
             before = Some(at);
         } else if let Some(at) = before {
             let question = archive.records[at].question.as_deref().unwrap_or("");
-            add(at, question, place);
+            add(at, command(question).unwrap_or(question), place);
         }
     }
     Ok(found.into_iter().map(|(_, round)| round).collect())
 }
 
-/// "HashMap 怎么扩容？加入题库：Java / 集合" is the question without the request, and the place named after it.
-fn request(message: &str) -> Option<(String, String)> {
-    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?:加入|加到|加进|存入|存到|存进|收进|收入|放进|放到|记到|记入)(?:我的|到)?(?:知识|面试)?题库(?:里面|里|中)?",
+    )
+});
+
+/// What a message asks for: with the words, or with /tiku alone once the answer named the place, which it does not do
+/// for a question that is to stay out or was written into the bank's folder.
+fn asked(message: &str, placed: bool) -> Option<(String, String)> {
+    let command = command(message);
+    let text = command.unwrap_or(message);
+    if refused(text) {
+        return None;
+    }
+    request(text)
+        .or_else(|| (command.is_some() && placed).then(|| (trim(text).to_owned(), String::new())))
+}
+
+/// What follows /tiku. Codex writes it as [$tiku](the skill's file).
+fn command(message: &str) -> Option<&str> {
+    static COMMAND: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"^\s*(?:[/$]tiku(?-u:\b)|\[\$tiku\]\([^)\n]*\))\s*"));
+    let command = COMMAND.find(message)?;
+    Some(&message[command.end()..])
+}
+
+/// "不要加入题库", "先别把这个放进题库"; "要不加入题库吧" does ask for it.
+fn refused(message: &str) -> bool {
+    static NOT: LazyLock<Regex> = LazyLock::new(|| {
         pattern(
-            r"(?:加入|加到|加进|存入|存到|存进|收进|收入|放进|放到|记到|记入)(?:我的|到)?(?:知识|面试)?题库(?:里面|里|中)?",
+            r"(?:不(?:要|用|必|让|想|许|准|需要)|(?:^|[^要])不|无需|别|没有?|未)(?:再|把[^，。！？,!?\n]{0,12})?\s*$",
         )
     });
+    let words = WORDS.find_iter(message).last();
+    words.is_some_and(|words| NOT.is_match(&message[..words.start()]))
+}
+
+/// "HashMap 怎么扩容？加入题库：Java / 集合" is the question without the request, and the place named after it.
+fn request(message: &str) -> Option<(String, String)> {
     // The place ends where the sentence does.
     static PLACE: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"^\s*[:：,，]?\s*(?:分类)?\s*[:：]?\s*([^。！？!?;；\n]{0,40})"));
@@ -388,6 +422,67 @@ mod tests {
             );
         }
         assert_eq!(found(&[round("加入题库", "没有内容", 0)], &[]), []);
+    }
+
+    #[test]
+    fn the_command_takes_its_question_once_the_answer_names_the_place() {
+        let ask = round("抽象类与接口的区别？", "## 语法区别", 0);
+        let place = "Java / 集合 · 面试题";
+        let answer = &format!("翻倍\n\n题库分类：{place}");
+        for command in ["/tiku", "$tiku", r"[$tiku](C:\skills\tiku\SKILL.md)"] {
+            let own = round(&format!("{command} HashMap 怎么扩容？"), answer, 1);
+            assert_eq!(
+                found(&[ask.clone(), own], &[]),
+                one("HashMap 怎么扩容？", "翻倍", place),
+                "{command}"
+            );
+            for request in ["", " 加入题库", " 把上一个回答加入题库。"] {
+                let request = format!("{command}{request}");
+                let line = round(&request, &format!("题库分类：{place}"), 1);
+                assert_eq!(
+                    found(&[ask.clone(), line], &[]),
+                    one("抽象类与接口的区别？", "## 语法区别", place),
+                    "{request}"
+                );
+            }
+        }
+        let long = format!("/tiku 什么意思？\n{}", "日志\n".repeat(LONGEST_MESSAGE));
+        assert_eq!(found(&[round(&long, answer, 1)], &[]).len(), 1);
+        for (question, answer) in [
+            ("/tiku HashMap 怎么扩容？", "翻倍"),
+            ("/tiku HashMap 怎么扩容？不要加入题库", answer),
+            ("/tikus HashMap 怎么扩容？", answer),
+            ("HashMap 怎么扩容？", answer),
+        ] {
+            assert_eq!(found(&[round(question, answer, 1)], &[]), [], "{question}");
+        }
+        // Changed their mind: the title goes without the command.
+        let out = round("/tiku HashMap 怎么扩容？", "翻倍", 1);
+        assert_eq!(
+            found(&[out, round("加入题库", "", 2)], &[]),
+            one("HashMap 怎么扩容？", "翻倍", "")
+        );
+    }
+
+    #[test]
+    fn a_question_that_is_to_stay_out_is_no_request() {
+        for text in [
+            "不要加入题库",
+            "HashMap 怎么扩容？不加入题库",
+            "HashMap 怎么扩容？先别把这个放进题库",
+            "默认加入，除非我说不让加入题库",
+            "怎么没有加入题库",
+        ] {
+            assert!(refused(text), "{text}");
+        }
+        for text in [
+            "要不加入题库吧",
+            "别忘了加入题库",
+            "能不能把这个加入题库",
+            "HashMap 我不懂，加入题库",
+        ] {
+            assert!(!refused(text), "{text}");
+        }
     }
 
     #[test]

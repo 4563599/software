@@ -1,4 +1,4 @@
 interface:
   display_name: "题库"
-  short_description: "把回答放进随手记的题库"
+  short_description: "回答问题，并放进随手记的题库"
   default_prompt: "使用 $tiku 把上一个回答加入题库。"

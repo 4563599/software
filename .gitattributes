@@ -1,0 +1,2 @@
+# Git Bash 不认 CRLF 换行的脚本
+*.sh text eol=lf

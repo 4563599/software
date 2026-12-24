@@ -1,6 +1,6 @@
 # 写案例并加进“开发案例”App
 
-项目在 `E:\lyy\study\interview`，没有用 Git。电脑上用 `run.bat 编号` 运行，手机 App 叫“开发案例”（包名 `com.demo.cases`），两边是同一份代码。
+项目在 `E:\lyy\study\interview`。GitHub 上的一份在本仓库的 `interview` 文件夹，是从那里复制来的：改了案例要再复制一次，用户说了才提交、上传。电脑上用 `run.bat 编号` 运行，手机 App 叫“开发案例”（包名 `com.demo.cases`），两边是同一份代码。
 
 ## 1. 先看有没有现成的
 

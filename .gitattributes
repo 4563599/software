@@ -1,2 +1,4 @@
 # Git Bash 不认 CRLF 换行的脚本
 *.sh text eol=lf
+# gradlew 在 Linux、Git Bash 上也要能运行
+gradlew text eol=lf

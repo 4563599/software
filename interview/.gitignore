@@ -1,0 +1,7 @@
+# 编译结果和这台电脑自己的设置，不上传
+.gradle/
+.kotlin/
+.idea/
+*.iml
+build/
+local.properties

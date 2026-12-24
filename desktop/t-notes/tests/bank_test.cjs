@@ -152,42 +152,45 @@ async function directly(browser){
 }
 
 const children=[];
-async function start(name){
+async function start(name,records=path.join(work,'records')){
  const port=await freePort(),data=path.join(work,name);fs.mkdirSync(data,{recursive:true});
- children.push(spawn(backend,[],{env:{...process.env,TNOTES_PORT:String(port),TNOTES_DATA:data,TNOTES_CONFIG:path.join(data,'no-server.json'),DESKTOP_SOURCE_DIR:path.join(repo,'desktop'),TNOTES_AI_RECORDS:path.join(work,'records'),TNOTES_NO_AI_SYNC:'1'},stdio:'ignore',windowsHide:true}));
+ children.push(spawn(backend,[],{env:{...process.env,TNOTES_PORT:String(port),TNOTES_DATA:data,TNOTES_CONFIG:path.join(data,'no-server.json'),DESKTOP_SOURCE_DIR:path.join(repo,'desktop'),TNOTES_AI_RECORDS:records,TNOTES_NO_AI_SYNC:'1'},stdio:'ignore',windowsHide:true}));
  for(let attempt=0;;attempt++){try{if((await fetch('http://127.0.0.1:'+port+'/health')).ok)return port;}catch{}if(attempt>60)throw Error('Backend did not start');await new Promise(r=>setTimeout(r,100));}
 }
 
-// Two computers with one vault and the same conversations, on a stand-in for the sync server: a round both took over
-// while they could not see each other stays one question, and categories both added come together.
+// A computer signed in to a vault, on a stand-in for the sync server.
+const newVault=()=>({user:null,items:new Map(),hold:new Set(),lists:0});
+async function computer(browser,vault,name,records){
+ const port=await start(name,records),page=await(await browser.newContext({viewport:{width:1320,height:880}})).newPage();
+ await page.route(url=>url.pathname.startsWith('/v1/')||url.pathname==='/api/config',async route=>{
+  const request=route.request(),url=new URL(request.url()),send=(status,json)=>route.fulfill({status,json}),body=request.postDataJSON();
+  if(url.pathname==='/api/config'){const response=await route.fetch();return route.fulfill({response,json:{...await response.json(),remote:'https://notes.test',enrollment:true}});}
+  if(url.pathname==='/v1/profile')return vault.user?send(200,vault.user):send(404,{error:'Vault not found'});
+  if(url.pathname==='/v1/register'){const {auth,...user}=body;vault.user=user;return send(200,{ok:true});}
+  if(url.pathname==='/v1/login')return send(200,{token:'t'});
+  if(request.method()==='GET'){vault.lists++;return send(200,{items:[...vault.items.values()]});}
+  if(vault.hold.has(name))return send(503,{error:'Busy'});
+  const row=vault.items.get(body.id);
+  if(row?row.rev!==body.base:body.base!==0)return send(409,{error:'Revision conflict'});
+  const rev=(row?.rev||0)+1;vault.items.set(body.id,{id:body.id,rev,envelope:body.envelope,updated:Date.now()});return send(200,{id:body.id,rev});
+ });
+ await page.goto('http://127.0.0.1:'+port+'/');
+ if(!vault.user){await page.locator('#auth-mode').click();await page.locator('#master-confirm').fill(master);}
+ await page.locator('#username').fill('qa-bank-sync');await page.locator('#master').fill(master);await page.locator('#auth-submit').click();
+ await page.locator('#workspace').waitFor({state:'visible'});await page.locator('#view').click();await page.locator('[data-filter="question"]').click();
+ return {page,sync:async()=>{await page.locator('#sync-now').click();await page.waitForTimeout(700);},
+  waiting:async()=>{await page.locator('#bank-tree .bank-name',{hasText:'待整理'}).click();return page.locator('#record-list .record strong').allInnerTexts();},
+  categories:async()=>(await page.locator('#bank-tree .bank-node:has(.bank-fold) .bank-name span').allInnerTexts()).join(),
+  add:async name=>{await page.locator('.bank-add').click();await page.locator('#name-input').fill(name);await page.locator('#name-input').press('Enter');await page.locator('#bank-place',{hasText:name}).waitFor();}};
+}
+
+// Two computers with one vault and the same conversations: a round both took over while they could not see each other stays
+// one question, and categories both added come together.
 async function twoComputers(browser){
- const vault={user:null,items:new Map(),hold:new Set(),lists:0};
- async function computer(name){
-  const port=await start(name),page=await(await browser.newContext({viewport:{width:1320,height:880}})).newPage();
-  await page.route(url=>url.pathname.startsWith('/v1/')||url.pathname==='/api/config',async route=>{
-   const request=route.request(),url=new URL(request.url()),send=(status,json)=>route.fulfill({status,json}),body=request.postDataJSON();
-   if(url.pathname==='/api/config'){const response=await route.fetch();return route.fulfill({response,json:{...await response.json(),remote:'https://notes.test',enrollment:true}});}
-   if(url.pathname==='/v1/profile')return vault.user?send(200,vault.user):send(404,{error:'Vault not found'});
-   if(url.pathname==='/v1/register'){const {auth,...user}=body;vault.user=user;return send(200,{ok:true});}
-   if(url.pathname==='/v1/login')return send(200,{token:'t'});
-   if(request.method()==='GET'){vault.lists++;return send(200,{items:[...vault.items.values()]});}
-   if(vault.hold.has(name))return send(503,{error:'Busy'});
-   const row=vault.items.get(body.id);
-   if(row?row.rev!==body.base:body.base!==0)return send(409,{error:'Revision conflict'});
-   const rev=(row?.rev||0)+1;vault.items.set(body.id,{id:body.id,rev,envelope:body.envelope,updated:Date.now()});return send(200,{id:body.id,rev});
-  });
-  await page.goto('http://127.0.0.1:'+port+'/');
-  if(!vault.user){await page.locator('#auth-mode').click();await page.locator('#master-confirm').fill(master);}
-  await page.locator('#username').fill('qa-bank-sync');await page.locator('#master').fill(master);await page.locator('#auth-submit').click();
-  await page.locator('#workspace').waitFor({state:'visible'});await page.locator('#view').click();await page.locator('[data-filter="question"]').click();
-  return {page,sync:async()=>{await page.locator('#sync-now').click();await page.waitForTimeout(700);},
-   waiting:async()=>{await page.locator('#bank-tree .bank-name',{hasText:'待整理'}).click();return page.locator('#record-list .record strong').allInnerTexts();},
-   categories:async()=>(await page.locator('#bank-tree .bank-node:has(.bank-fold) .bank-name span').allInnerTexts()).join(),
-   add:async name=>{await page.locator('.bank-add').click();await page.locator('#name-input').fill(name);await page.locator('#name-input').press('Enter');await page.locator('#bank-place',{hasText:name}).waitFor();}};
- }
+ const vault=newVault();
  vault.hold.add('one');
- const one=await computer('one');await one.page.locator('#bank-tree .bank-name',{hasText:'待整理'}).locator('small',{hasText:'2'}).waitFor();
- const two=await computer('two');await two.page.locator('#bank-tree .bank-name',{hasText:'待整理'}).locator('small',{hasText:'2'}).waitFor();
+ const one=await computer(browser,vault,'one');await one.page.locator('#bank-tree .bank-name',{hasText:'待整理'}).locator('small',{hasText:'2'}).waitFor();
+ const two=await computer(browser,vault,'two');await two.page.locator('#bank-tree .bank-name',{hasText:'待整理'}).locator('small',{hasText:'2'}).waitFor();
  await two.sync();assert(vault.items.size===2,'The second computer did not upload its rounds: '+vault.items.size);
  vault.hold.clear();await one.sync();await two.sync();
  same([(await one.waiting()).length,(await two.waiting()).length,vault.items.size],[2,2,2],'A round taken over twice became two questions');
@@ -206,6 +209,36 @@ async function twoComputers(browser){
  await done(one);await done(two);await done(two);await done(one);
  same([vault.items.size-had,await one.page.locator('#record-list .record').count(),await two.page.locator('#record-list .record').count()],[70,70,70],'Written questions taken over twice');
  fs.rmSync(folder,{recursive:true});
+}
+
+// The same question written on two computers, each in a file of its own: the answer written last stays on both.
+async function sameQuestion(browser){
+ const vault=newVault();
+ async function own(name){
+  const records=path.join(work,name+'-records'),file=path.join(records,'bank','q.md');fs.mkdirSync(path.dirname(file),{recursive:true});
+  const {page,sync}=await computer(browser,vault,name,records);
+  const answers=async()=>{const all=[];for(const title of ['第一题','第二题']){await page.locator('#record-list .record',{hasText:title}).locator('.record-open').click();await page.waitForTimeout(150);all.push((await page.locator('#read-body').innerText()).trim());}return all.join();};
+  // Opening the window again reads the files; `at` is when the file was written, in minutes from now.
+  const open=async()=>{
+   const asked=page.waitForResponse(response=>response.url().includes('/api/bank'));
+   await page.reload();await page.waitForTimeout(700);
+   if(await page.locator('#auth-screen').isVisible()){await page.locator('#username').fill('qa-bank-sync');await page.locator('#master').fill(master);await page.locator('#auth-submit').click();await page.locator('#workspace').waitFor({state:'visible'});}
+   await asked;await page.locator('[data-filter="question"]').click();await page.waitForTimeout(700);await sync();
+  };
+  const write=async(one,two,at=0)=>{fs.writeFileSync(file,'@@ Java\n# 第一题？\n'+one+'\n@@ Java\n# 第二题？\n'+two+'\n');const time=new Date(Date.now()+at*60000);fs.utimesSync(file,time,time);await open();};
+  return {page,sync,answers,open,write};
+ }
+ const a=await own('a'),b=await own('b');
+ await a.write('甲写的','二');await b.sync();same(await b.answers(),'甲写的,二','A question written on one computer is missing on the other');
+ await b.write('乙改的','二');await a.sync();same(await a.answers(),'乙改的,二','The other computer did not get the new answer');
+ await a.open();await b.sync();same([await a.answers(),await b.answers()],['乙改的,二','乙改的,二'],'An old file brought its answer back');
+ await a.write('甲写的','改了二');await b.open();same([await a.answers(),await b.answers()],['乙改的,改了二','乙改的,改了二'],'Changing one question brought back the old answer of another');
+ await a.write('甲又改的','改了二');await b.open();await a.open();same([await a.answers(),await b.answers()],['甲又改的,改了二','甲又改的,改了二'],'The answer written last did not stay');
+ await a.write('甲写的','改了二');await b.sync();same(await b.answers(),'甲写的,改了二','An answer put back in its file was not taken');
+ // A computer that does not know yet what its files said goes by which is newer.
+ const forget=()=>b.page.evaluate(()=>{for(const key of Object.keys(localStorage))if(key.startsWith('tnotes-bank-files'))localStorage.removeItem(key);});
+ await forget();await b.write('乙旧的','改了二',-60);same(await b.answers(),'甲写的,改了二','An older file won over a newer answer');
+ await forget();await b.write('乙新的','改了二',1);await a.sync();same(await a.answers(),'乙新的,改了二','A newer file was not taken');
 }
 
 (async()=>{
@@ -321,6 +354,7 @@ async function twoComputers(browser){
   await a.setViewportSize({width:470,height:810});await a.locator('#view').click();await a.locator('#recent-list .record-open').first().click();await a.locator('#read-content').waitFor({state:'visible'});await shot('bank-quick-open');
   same(errors,[],'Page errors');
   await twoComputers(browser);
+  await sameQuestion(browser);
   await directly(browser);
   console.log('PASS question bank');
  }catch(e){if(browser){const page=browser.contexts()[0]?.pages()[0];if(page&&shots)await page.screenshot({path:path.join(shots,'bank-failed.png')}).catch(()=>{});}throw e;}

@@ -869,21 +869,29 @@ function bankHint(){clearTimeout(hintTimer);hintTimer=setTimeout(()=>{$('bank-hi
 $('bank-code').addEventListener('mousedown',event=>event.preventDefault());
 $('bank-code').addEventListener('click',()=>{if(!markCode($('body')))notice('没有找到还没标出来的代码。可以先选中那几行，再点一次。');});
 // Questions written into the bank's folder go straight to their categories. One that is there already gets the new answer
-// when the file has another, unless it was edited here (a saved form has no `wrote`) or thrown away.
+// when its file has another, unless it was edited here (a saved form has no `wrote`) or thrown away. What each file said
+// last is kept on this computer: one that still says the same must not bring its old answer back over what another
+// computer wrote since. Without that memory yet, the newer of the two counts.
 let writtenSeen='';
 async function takeWritten(files,catalog){
- const seen=JSON.stringify(files.map(file=>[file.name,file.at])),entries=[],now=Date.now();
- if(seen===writtenSeen)return entries;
+ const seen=JSON.stringify(files.map(file=>[file.name,file.at])),entries=[],now=Date.now(),key='tnotes-bank-files:'+profile().id;
+ if(seen===writtenSeen)return {entries,keep(){}};
+ let said;try{said=JSON.parse(localStorage.getItem(key));}catch{}
+ const known=!!said,done=new Set();said??={};
  for(const file of files)for(const [index,item] of writtenQuestions(file.text||'',catalog).entries()){
-  const id=await bankId(profile().id,'written|'+item.title.toLowerCase()),wrote=await bankId(profile().id,item.body);if(!keys)return [];
-  const old=plain.get(id);
-  if(entries.some(entry=>entry.id===id)||old&&(old.deleted||!old.wrote||old.wrote===wrote))continue;
+  const id=await bankId(profile().id,'written|'+item.title.toLowerCase()),wrote=await bankId(profile().id,item.body);if(!keys)return {entries:[],keep(){}};
+  if(done.has(file.name+'|'+id))continue;
+  done.add(file.name+'|'+id);
+  const old=plain.get(id),here=said[id]??={},last=here[file.name];
+  const changed=last?last!==wrote:!Object.values(here).includes(wrote)&&(known||file.at>old?.updated);
+  here[file.name]=wrote;
+  if(entries.some(entry=>entry.id===id)||old&&(old.deleted||!old.wrote||old.wrote===wrote||!changed))continue;
   entries.push({id,previous:old,value:old?{...old,body:item.body,wrote,updated:now}:{kind:'question',tag:'',inbox:false,pinned:false,account:'',password:'',site:'',note:'',lang:'',done:false,deleted:false,created:file.at-index,updated:now,...item,wrote}});
  }
  writtenSeen=seen;
  const lost=files.filter(file=>file.text===null).map(file=>file.name);
  if(lost.length)notice('题目文件读不出来，可能被加密了：'+lost.join('、'),'keep');
- return entries;
+ return {entries,keep(){try{localStorage.setItem(key,JSON.stringify(said));}catch{}}};
 }
 // Rounds of Claude and Codex conversations marked for the bank (see bank.js): new ones go to 待整理. Asked for after a sync,
 // so what another computer already took over is known; `fresh` (the bank is open) has new conversations read first.
@@ -896,9 +904,9 @@ async function takeRounds(fresh=false){
   if(updating)roundsTimer=setTimeout(()=>{if(keys)void takeRounds(true);},20000);
   const catalog=bankCatalog(),entries=[];
   for(const round of rounds){const id=await bankId(profile().id,'round|'+round.id);if(!keys)return;if(!plain.has(id))entries.push({id,value:questionFromRound(round,catalog)});}
-  const direct=await takeWritten(written,catalog);if(!keys)return;
-  if(!entries.length&&!direct.length)return;
-  applyLocal([...entries,...direct]).catch(()=>{writtenSeen='';});
+  const {entries:direct,keep}=await takeWritten(written,catalog);if(!keys)return;
+  if(!entries.length&&!direct.length)return keep();
+  applyLocal([...entries,...direct]).then(keep,()=>{writtenSeen='';});
   if(!editing&&direct.some(({id})=>id===selected))showViewer();
   if(inBank()&&!editing&&!selected)openDefaultRecord();else renderList();
   const added=direct.filter(entry=>!entry.previous).length,changed=direct.length-added;

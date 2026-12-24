@@ -337,6 +337,7 @@
   "AiRecords": "AI 对话记录",
   "AiRecordsHint": "按项目查看、搜索 AI 帮你做过的事",
   "More": "更多工具",
+  "MoreHint": "投屏、应用、文件、进程、日志等手机功能，还有快速启动开关",
   "FastStartup": "快速启动",
   "FastStartupOn": "已开启，休眠文件占用 {0} 盘 {1}。点一下连休眠一起关闭",
   "FastStartupOff": "已关闭，关机就是彻底关机。点一下连休眠一起打开",

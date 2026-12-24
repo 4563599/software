@@ -118,6 +118,7 @@ try {
         Globe = [string][char]0xE774
         Timeline = [string][char]0xE81C
         Power = [string][char]0xE7E8
+        More = [string][char]0xE712
     }
     $doubleBuffered = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic, Instance')
     $newline = [Environment]::NewLine
@@ -450,10 +451,9 @@ try {
     $form.Font = $fonts.Body
     $form.BackColor = $theme.Page
     $form.ForeColor = $theme.Text
-    # One row of tiles more than before (the combined log): 56 of its 72 pixels come from the window, 16 from the
-    # result box, which still fits on a 1080-pixel screen.
+    # As high as fits on a 1080-pixel screen; the result box takes what the tiles leave.
     $form.ClientSize = New-Object System.Drawing.Size(640, 990)
-    $form.MinimumSize = New-Object System.Drawing.Size(560, 950)
+    $form.MinimumSize = New-Object System.Drawing.Size(560, 956)
     $form.MaximizeBox = $false
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     if ($null -ne $taskbarLook) { $taskbarLook::Apply($form, $icons.Tools) } else { $form.Icon = $icons.Tools }
@@ -485,18 +485,10 @@ try {
         }
     })
     $refreshButton = New-SmallButton -Text $T.Refresh
-    # What is seldom needed has a window of its own.
-    $moreLink = New-Object System.Windows.Forms.LinkLabel
-    $moreLink.Text = $T.More
-    $moreLink.Font = $fonts.Body
-    $moreLink.LinkColor = $theme.Accent
-    $moreLink.ActiveLinkColor = $theme.AccentDark
-    $moreLink.LinkBehavior = [System.Windows.Forms.LinkBehavior]::HoverUnderline
-    $moreLink.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
-    $moreLink.Add_LinkClicked({ Open-MoreWindow })
 
     # Pairs: the app on screen, installing and building, screenshots, Bluetooth logs, the two log analyzers and under
-    # them, on a row of its own, the combined log of both; then the installer account and the AI records.
+    # them, on a row of its own, the combined log of both; then the installer account and the AI records. Last, on a row
+    # of its own as well, what is seldom needed and has a window of its own.
     $combinedTile = New-ActionTile -Glyph $glyphs.Timeline -Title $T.CombinedLog -Hint $T.CombinedLogHint -Action { Invoke-DevAction -Title $T.CombinedLog -Body { Open-CombinedLog } }
     $tiles = @(
         (New-ActionTile -Glyph $glyphs.Phone -Title $T.Activity -Hint $T.ActivityHint -Action { Invoke-DevAction -Title $T.Activity -Body { Invoke-ActivityCheck } }),
@@ -511,7 +503,8 @@ try {
         (New-ActionTile -Glyph $glyphs.Globe -Title $T.NetLog -Hint $T.NetLogHint -Action { Invoke-DevAction -Title $T.NetLog -Body { Open-NetLog } }),
         $combinedTile,
         (New-ActionTile -Glyph $glyphs.Account -Title $T.AccountTitle -Hint $T.AccountHint -Action { Open-AccountWindow }),
-        (New-ActionTile -Glyph $glyphs.Chat -Title $T.AiRecords -Hint $T.AiRecordsHint -Action { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } })
+        (New-ActionTile -Glyph $glyphs.Chat -Title $T.AiRecords -Hint $T.AiRecordsHint -Action { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } }),
+        (New-ActionTile -Glyph $glyphs.More -Title $T.More -Hint $T.MoreHint -Action { Open-MoreWindow })
     )
 
     $pathCaption = New-Caption -Text $T.PathGroup
@@ -562,7 +555,7 @@ try {
     $output = New-FramedRichText
 
     $form.Controls.AddRange([System.Windows.Forms.Control[]]@(
-        $phoneCaption, $moreLink, $phoneBox, $refreshButton,
+        $phoneCaption, $phoneBox, $refreshButton,
         $pathCaption, $projectLabel, $projectBox, $remoteLabel, $remoteField.Frame, $defaultButton, $packageLabel, $packageField.Frame, $packageDefaultButton, $exportLabel, $exportField.Frame, $browseButton,
         $statusLabel, $clearButton, $stopButton, $output.Frame
     ))
@@ -576,14 +569,15 @@ try {
         $inner = $width - 2 * $pad
         $buttonWidth = 76
 
-        $phoneCaption.SetBounds($pad, 14, $inner - 110, 20)
-        $moreLink.SetBounds($width - $pad - 100, 12, 100, 22)
+        $phoneCaption.SetBounds($pad, 14, $inner, 20)
         $phoneBox.SetBounds($pad, 38, $inner - $buttonWidth - 10, 30)
         $refreshButton.SetBounds($width - $pad - $buttonWidth, 37, $buttonWidth, 32)
 
         # Two tiles per row; the combined log spans a row of its own under the two analyzers it combines, and so does a
         # last tile without a partner.
         $tileWidth = [int](($inner - 12) / 2)
+        $tileHeight = 58
+        $rowHeight = $tileHeight + 8
         $row = 0
         $column = 0
         for ($index = 0; $index -lt $tiles.Count; $index++) {
@@ -592,14 +586,14 @@ try {
                 $row++
                 $column = 0
             }
-            $top = 86 + $row * 72
+            $top = 86 + $row * $rowHeight
             if ($wide) {
-                $tiles[$index].SetBounds($pad, $top, $inner, 64)
+                $tiles[$index].SetBounds($pad, $top, $inner, $tileHeight)
                 $row++
             }
             else {
                 $left = if ($column -eq 0) { $pad } else { $width - $pad - $tileWidth }
-                $tiles[$index].SetBounds($left, $top, $tileWidth, 64)
+                $tiles[$index].SetBounds($left, $top, $tileWidth, $tileHeight)
                 $column++
                 if ($column -eq 2) {
                     $row++
@@ -608,7 +602,7 @@ try {
             }
         }
         if ($column -ne 0) { $row++ }
-        $y = 86 + $row * 72 + 8
+        $y = 86 + $row * $rowHeight + 8
 
         $labelWidth = 86
         $fieldLeft = $pad + $labelWidth

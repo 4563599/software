@@ -6,6 +6,7 @@ mod art;
 mod guard;
 mod studio;
 mod toolbar;
+mod update;
 mod upgrade;
 
 fn main() {

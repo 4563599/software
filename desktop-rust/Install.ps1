@@ -25,6 +25,8 @@ if ($simulated) {
     $shortcutPath = Join-Path $desktopPath ((-join [char[]](0x684C,0x9762,0x5C0F,0x5DE5,0x5177)) + ' (Rust).lnk')
 }
 $statePath = Join-Path $homeDir 'state.json'
+$updatePath = Join-Path $homeDir 'update.json'
+$packageMark = Join-Path $PSScriptRoot 'package.txt'
 $versions = Join-Path $homeDir 'versions'
 $runKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'CodexFloatingButton'
@@ -274,6 +276,10 @@ try {
     try {
         Set-Startup $target $before $pending
         Write-InstallJson $statePath ([pscustomobject]@{ Original = $state.Original; History = $history; Pending = $false; Destination = '' })
+        # The running toolbar looks here for the next package. Installed versions have no mark of their own.
+        if (!$Restore -and [IO.File]::Exists($packageMark)) {
+            Write-InstallJson $updatePath ([pscustomobject]@{ Source = $PSScriptRoot; Package = [IO.File]::ReadAllText($packageMark).Trim() })
+        }
     } catch {
         $problem = $_
         try {

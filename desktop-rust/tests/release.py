@@ -30,6 +30,8 @@ def extract(archive, destination):
         for name in names:
             target = (destination / name).resolve()
             assert target.is_relative_to(destination) and ":" not in name and "\\" not in name
+            if name == "package.txt":
+                assert package.read(name).strip()
             assert target.suffix.lower() not in {".pem", ".key", ".dpapi", ".log", ".sqlite3", ".db"}
             if name.endswith(".json"):
                 assert name == "desktop/dev-tools/text.json", name
@@ -107,6 +109,9 @@ def test_install(root, state, env):
     settings = json.loads((state / "startup.json").read_text(encoding="utf-8-sig"))
     assert settings["Run"].endswith('" --watchdog')
     assert Path(settings["Shortcut"]).is_relative_to(state)
+    update = json.loads((state / "update.json").read_text(encoding="utf-8-sig"))
+    assert Path(update["Source"]) == root
+    assert update["Package"] == (root / "package.txt").read_text(encoding="ascii").strip()
     run([settings["Shortcut"], "--self-test"], env)
     invoke("Restore.ps1", "-Legacy")
     assert json.loads((state / "startup.json").read_text(encoding="utf-8-sig"))["Run"] is None

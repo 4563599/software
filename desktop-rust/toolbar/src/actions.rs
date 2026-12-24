@@ -1,5 +1,5 @@
 use crate::{
-    app::{wide, App},
+    app::{own_name, wide, App},
     studio,
 };
 use serde_json::{json, Value};
@@ -125,18 +125,25 @@ fn profile_matches(command: &str, profile: &Path) -> bool {
         })
 }
 
-fn devtools_matches(command: &str) -> bool {
-    arguments(command).windows(2).any(|pair| {
+fn devtools_script(command: &str) -> Option<PathBuf> {
+    let args = arguments(command);
+    let mut pairs = args.windows(2);
+    let pair = pairs.find(|pair| {
         pair[0].eq_ignore_ascii_case("-File")
             && pair[1]
                 .replace('/', "\\")
                 .to_ascii_lowercase()
                 .ends_with(r"\dev-tools\devtools.ps1")
-    })
+    })?;
+    Some(PathBuf::from(&pair[1]))
 }
 
+enum Wanted<'a> {
+    Notes(&'a Path),
+    Tools(&'a dyn Fn(&Path) -> bool),
+}
 struct Search<'a> {
-    profile: Option<&'a Path>,
+    wanted: Wanted<'a>,
     found: HWND,
 }
 
@@ -146,7 +153,7 @@ unsafe extern "system" fn find(window: HWND, ctx: LPARAM) -> i32 {
         return 1;
     }
     let mut text = [0u16; 96];
-    if search.profile.is_some() {
+    if matches!(search.wanted, Wanted::Notes(_)) {
         let n = GetClassNameW(window, text.as_mut_ptr(), text.len() as i32);
         if String::from_utf16_lossy(&text[..n as usize]) != "Chrome_WidgetWin_1" {
             return 1;
@@ -164,14 +171,16 @@ unsafe extern "system" fn find(window: HWND, ctx: LPARAM) -> i32 {
         return 1;
     }
     let image = studio::image_path(h).to_ascii_lowercase();
-    let ok = match search.profile {
-        Some(profile) => {
+    let ok = match search.wanted {
+        Wanted::Notes(profile) => {
             (image.ends_with(r"\msedge.exe") || image.ends_with(r"\chrome.exe"))
                 && studio::command_line(h).is_some_and(|cmd| profile_matches(&cmd, profile))
         }
-        None => {
+        Wanted::Tools(chosen) => {
             image.ends_with(r"\powershell.exe")
-                && studio::command_line(h).is_some_and(|cmd| devtools_matches(&cmd))
+                && studio::command_line(h)
+                    .and_then(|cmd| devtools_script(&cmd))
+                    .is_some_and(|script| chosen(&script))
         }
     };
     CloseHandle(h);
@@ -184,9 +193,21 @@ unsafe extern "system" fn find(window: HWND, ctx: LPARAM) -> i32 {
 }
 
 pub fn window(app: &App, notes: bool) -> HWND {
-    let dir = app.data.join("browser-v3");
+    if notes {
+        search(Wanted::Notes(&app.data.join("browser-v3")))
+    } else {
+        tools(&|_| true)
+    }
+}
+
+/// The dev tools window whose script is a chosen one.
+pub fn tools(chosen: &dyn Fn(&Path) -> bool) -> HWND {
+    search(Wanted::Tools(chosen))
+}
+
+fn search(wanted: Wanted<'_>) -> HWND {
     let mut search = Search {
-        profile: notes.then_some(dir.as_path()),
+        wanted,
         found: null_mut(),
     };
     unsafe {
@@ -195,8 +216,16 @@ pub fn window(app: &App, notes: bool) -> HWND {
     search.found
 }
 
-unsafe fn signal(name: *const u16) {
-    let event = OpenEventW(EVENT_MODIFY_STATE, 0, name);
+/// The page notes in its title that something is not saved.
+pub fn unsaved(notes: HWND) -> bool {
+    let mut title = [0u16; 64];
+    let n = unsafe { GetWindowTextW(notes, title.as_mut_ptr(), title.len() as i32) };
+    String::from_utf16_lossy(&title[..n as usize]).ends_with("未保存")
+}
+
+unsafe fn signal(name: &str) {
+    let name = wide(&format!(r"Local\{}", own_name(name)));
+    let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
     if !event.is_null() {
         SetEvent(event);
         CloseHandle(event);
@@ -210,7 +239,7 @@ pub fn retire(target: HWND, notes: bool) {
         if notes {
             PostMessageW(target, WM_CLOSE, 0, 0);
         } else {
-            signal(w!("Local\\CodexDevToolsIdle"));
+            signal("CodexDevToolsIdle");
         }
     }
 }
@@ -224,7 +253,7 @@ pub fn quit(app: &App, notes: bool) {
         if notes {
             PostMessageW(target, WM_CLOSE, 0, 0);
         } else {
-            signal(w!("Local\\CodexDevToolsQuit"));
+            signal("CodexDevToolsQuit");
         }
     }
 }
@@ -503,6 +532,7 @@ mod tests {
     use super::*;
     #[test]
     fn devtools_script_must_be_the_launched_file() {
+        let devtools_matches = |command: &str| devtools_script(command).is_some();
         assert!(devtools_matches(
             r#"powershell.exe -File "C:\Desktop Tools\dev-tools/DevTools.ps1" -Anchor p0,0,52,52"#
         ));

@@ -138,6 +138,10 @@ const quick=(ms,what)=>assert(ms<1000,what+' waited '+ms+' ms');
   const last=one.cache().version;open();await wait(500);same([await one.label(),one.cache().version],['已退出登录',last],'An upload wrote to the copy after logging out');
   await one.login();await settled(one);await one.open('正在写');same([await one.titles(),await one.body()],[names,'退出前上传'],'Records after logging out during an upload');
 
+  // The window title tells the toolbar what is not saved: it does not change to a new version meanwhile.
+  const titled=text=>one.page.waitForFunction(text=>document.title===text,text,{timeout:5000});
+  await titled('T Notes v4');await one.edit('标题里看得出');await titled('T Notes v4 · 未保存');await one.save();await titled('T Notes v4');await settled(one);
+
   // The other computer's version arrives while the same record is open in the form here: the text typed here is saved, the
   // other one stays beside it as a 冲突副本. A save that fails in between leaves no half of it behind.
   const found=async pc=>(await both(pc)).filter(x=>x.startsWith('同时改')),notice=()=>two.page.locator('#notice').innerText();

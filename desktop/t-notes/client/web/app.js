@@ -1403,6 +1403,13 @@ setInterval(()=>{if(keys&&inBank()&&!document.hidden)void takeRounds(true);},120
 setInterval(()=>{if(keys&&inGrammar()&&!document.hidden)void loadGrammar(true);},120000);
 window.addEventListener('online',()=>{if(keys)void sync();});
 window.addEventListener('beforeunload',event=>{if(dirty||unsaved.size){event.preventDefault();event.returnValue='';}});
+// The toolbar changes to a new version by itself and closes this window for it. The title tells it what is not saved.
+function showUnsaved(){
+ const open=dirty||unsaved.size||['todo-add-quick','todo-add-library'].some(id=>$(id).value.trim());
+ const title='T Notes v4'+(open?' · 未保存':'');if(document.title!==title)document.title=title;
+}
+setInterval(showUnsaved,2000);
+document.addEventListener('visibilitychange',showUnsaved);
 window.addEventListener('pagehide',rememberPlace);
 $('recent-list').addEventListener('scroll',()=>{listScroll.quick=$('recent-list').scrollTop;rememberPlaceSoon();});
 $('record-list').addEventListener('scroll',()=>{listScroll.library=$('record-list').scrollTop;rememberPlaceSoon();});

@@ -64,10 +64,14 @@ try {
         [IO.File]::Copy($paths[$relative], $file, $false)
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file, $relative.Replace('\','/'), [IO.Compression.CompressionLevel]::Optimal)
     }
+    # An installed copy knows a new package by this mark.
+    $mark = Join-Path $package 'package.txt'
+    [IO.File]::WriteAllText($mark, ($suffix + [Environment]::NewLine), [Text.Encoding]::ASCII)
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $mark, 'package.txt')
 } finally { $zip.Dispose() }
 $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
 try {
-    if ($zip.Entries.Count -ne $paths.Count) { throw 'Archive file count differs from the package manifest.' }
+    if ($zip.Entries.Count -ne $paths.Count + 1) { throw 'Archive file count differs from the package manifest.' }
     foreach ($relative in $paths.Keys) {
         $entry = $zip.GetEntry($relative.Replace('\','/'))
         if (!$entry -or $entry.Length -ne [IO.FileInfo]::new((Join-Path $package $relative)).Length) { throw "Archive mismatch: $relative" }
@@ -110,5 +114,5 @@ try {
 [IO.Directory]::Delete($stage, $false)
 [pscustomobject]@{
     Folder = (Join-Path $dist $name); Archive = (Join-Path $dist ($name + '.zip'))
-    SHA256 = $sha; FileCount = $paths.Count
+    SHA256 = $sha; FileCount = $paths.Count + 1
 }

@@ -1,14 +1,18 @@
 use crate::{
     actions::{self, work_area},
-    app::{wide, App},
+    app::{own_name, wide, App},
     art::{self, Sprite},
-    guard,
+    guard, studio,
+    update::{self, Home, Step},
+    upgrade,
 };
 use std::{
     cell::RefCell,
     collections::VecDeque,
     fs,
     mem::size_of,
+    os::windows::io::AsRawHandle,
+    path::Path,
     ptr::{null, null_mut},
     thread,
     time::{Duration, Instant},
@@ -22,7 +26,6 @@ use windows_sys::{
     },
 };
 
-const CLASS: *const u16 = w!("DesktopToolsRust.Bar");
 const REVEAL: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
 const RECOVER: usize = 1;
@@ -30,6 +33,10 @@ const PROGRESS: usize = 2;
 const WIDTH: i32 = 248;
 const HEIGHT: i32 = 68;
 const STYLE: u32 = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+
+fn class() -> Vec<u16> {
+    wide(&own_name("DesktopToolsRust.Bar"))
+}
 
 fn hit(p: POINT) -> Option<usize> {
     ((0..WIDTH).contains(&p.x) && (0..HEIGHT).contains(&p.y))
@@ -95,27 +102,46 @@ fn local(param: LPARAM) -> POINT {
 
 pub fn reveal() -> bool {
     unsafe {
-        let win = FindWindowW(CLASS, null());
+        let win = FindWindowW(class().as_ptr(), null());
         !win.is_null() && PostMessageW(win, REVEAL, 0, 0) != 0
+    }
+}
+
+/// The bars that exist, with the process each of them belongs to.
+fn bars() -> Vec<(HWND, u32)> {
+    let class = class();
+    let mut found = Vec::new();
+    let mut win = null_mut();
+    loop {
+        unsafe {
+            win = FindWindowExW(null_mut(), win, class.as_ptr(), null());
+            if win.is_null() {
+                return found;
+            }
+            let mut owner = 0;
+            GetWindowThreadProcessId(win, &mut owner);
+            found.push((win, owner));
+        }
     }
 }
 
 /// Asks the bar of another process to close; false when that process has none.
 pub fn close(pid: u32) -> bool {
-    let mut win = null_mut();
-    loop {
-        unsafe {
-            win = FindWindowExW(null_mut(), win, CLASS, null());
-            if win.is_null() {
-                return false;
-            }
-            let mut owner = 0;
-            GetWindowThreadProcessId(win, &mut owner);
-            if owner == pid {
-                return PostMessageW(win, WM_CLOSE, 0, 0) != 0;
-            }
-        }
-    }
+    bars()
+        .into_iter()
+        .any(|(win, owner)| owner == pid && unsafe { PostMessageW(win, WM_CLOSE, 0, 0) } != 0)
+}
+
+/// Whether the bar on the screen is that of this program file.
+pub fn shown_by(program: &Path) -> bool {
+    bars().into_iter().any(|(win, owner)| {
+        let visible = unsafe { IsWindowVisible(win) } != 0;
+        visible
+            && studio::open(owner, 0).is_ok_and(|process| {
+                studio::image_path(process.as_raw_handle())
+                    .eq_ignore_ascii_case(&program.to_string_lossy())
+            })
+    })
 }
 
 struct Event {
@@ -226,6 +252,21 @@ impl Tray {
         Shell_NotifyIconW(NIM_ADD, &icon);
         Tray(icon)
     }
+
+    unsafe fn tell(&self, text: &str) {
+        let mut note = self.0;
+        note.uFlags = NIF_INFO;
+        note.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        let copy = |target: &mut [u16], text: &str| {
+            let room = target.len() - 1;
+            for (to, from) in target[..room].iter_mut().zip(text.encode_utf16()) {
+                *to = from;
+            }
+        };
+        copy(&mut note.szInfoTitle, "桌面小工具");
+        copy(&mut note.szInfo, text);
+        Shell_NotifyIconW(NIM_MODIFY, &note);
+    }
 }
 impl Drop for Tray {
     fn drop(&mut self) {
@@ -236,7 +277,8 @@ impl Drop for Tray {
     }
 }
 
-unsafe fn popup(win: HWND, app: &App, idle_exit: bool) -> i32 {
+unsafe fn popup(bar: &Bar) -> i32 {
+    let (win, app) = (bar.win, &bar.app);
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return 0;
@@ -250,8 +292,20 @@ unsafe fn popup(win: HWND, app: &App, idle_exit: bool) -> i32 {
         AppendMenuW(menu, flags, id, wide(label).as_ptr());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    let flags = if idle_exit { MF_CHECKED } else { MF_STRING };
+    let flags = if bar.idle_exit { MF_CHECKED } else { MF_STRING };
     AppendMenuW(menu, flags, 4, w!("收起 30 分钟后自动退出"));
+    if let Some(updates) = &bar.updates {
+        let flags = if bar.auto_update {
+            MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let label = match updates.next {
+            Some(Step::Switch(_)) if bar.auto_update => "自动更新（新版已装好，空闲时换上）",
+            _ => "自动更新",
+        };
+        AppendMenuW(menu, flags, 5, wide(label).as_ptr());
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, 3, w!("退出悬浮按钮"));
     let p = cursor();
@@ -284,9 +338,17 @@ struct Job {
     work: thread::JoinHandle<Result<String, String>>,
     start: Instant,
 }
+/// What an installed copy knows of newer versions.
+struct Updates {
+    home: Home,
+    looked: Option<Instant>,
+    next: Option<Step>,
+    install: Option<thread::JoinHandle<()>>,
+}
 struct Bar {
     app: App,
     win: HWND,
+    tray: Option<Tray>,
     card: HWND,
     images: Vec<Sprite>,
     pos: POINT,
@@ -299,9 +361,33 @@ struct Bar {
     // larger than this bar. Off until it is chosen in the menu.
     idle_exit: bool,
     minimized: [Option<Instant>; 2],
+    auto_update: bool,
+    updates: Option<Updates>,
 }
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
+
+// How often to look for a new version, and how long the computer has to rest before changing to it.
+fn pause() -> Duration {
+    match update::test_root() {
+        Some(_) => Duration::ZERO,
+        None => Duration::from_secs(60),
+    }
+}
+
+// How long neither the mouse nor the keyboard was used.
+fn untouched() -> Duration {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    unsafe {
+        if GetLastInputInfo(&mut last) == 0 {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(GetTickCount().wrapping_sub(last.dwTime).into())
+    }
+}
 
 // Whether a window has been minimized long enough. The wait starts over after each answer of yes.
 fn idle(since: &mut Option<Instant>, minimized: bool, now: Instant) -> bool {
@@ -320,10 +406,67 @@ fn idle(since: &mut Option<Instant>, minimized: bool, now: Instant) -> bool {
 impl Bar {
     fn save(&self) {
         let settings = serde_json::json!({
-            "X": self.pos.x, "Y": self.pos.y, "IdleExit": self.idle_exit
+            "X": self.pos.x, "Y": self.pos.y, "IdleExit": self.idle_exit,
+            "AutoUpdate": self.auto_update
         });
         let _ = fs::create_dir_all(&self.app.data);
         let _ = fs::write(self.app.data.join("toolbar.json"), settings.to_string());
+    }
+
+    // T Notes and the dev tools are closed or put away, with nothing left in them.
+    fn unused(&self, notes: HWND) -> bool {
+        if self.job.is_some() || self.drag.is_some() || untouched() < pause() {
+            return false;
+        }
+        if !notes.is_null() && (unsafe { IsIconic(notes) } == 0 || actions::unsaved(notes)) {
+            return false;
+        }
+        let tools = upgrade::own_tools(&self.app);
+        if tools.is_null() {
+            return true;
+        }
+        // They know themselves whether they are at work, and close when they are not.
+        if unsafe { IsIconic(tools) } != 0 {
+            actions::retire(tools, false);
+        }
+        false
+    }
+
+    fn update(&mut self, notes: HWND) {
+        let Some(updates) = self.updates.as_mut() else {
+            return;
+        };
+        if let Some(work) = updates.install.take_if(|work| work.is_finished()) {
+            let _ = work.join();
+            updates.looked = None;
+        }
+        if updates.install.is_some() {
+            return;
+        }
+        if updates.looked.is_none_or(|at| at.elapsed() >= pause()) {
+            updates.looked = Some(Instant::now());
+            updates.next = updates.home.next();
+            if let (Some(text), Some(tray)) = (updates.home.notice(), &self.tray) {
+                unsafe { tray.tell(&text) };
+            }
+        }
+        if !self.auto_update {
+            return;
+        }
+        match updates.next.clone() {
+            Some(Step::Install) => {
+                updates.next = None;
+                let (home, app) = (updates.home.clone(), self.app.clone());
+                updates.install = Some(thread::spawn(move || home.install(&app)));
+            }
+            Some(Step::Switch(id)) if self.unused(notes) => {
+                if let Some(updates) = self.updates.as_mut() {
+                    updates.next = None;
+                    updates.home.leave(&id);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn paint(&self) -> bool {
@@ -472,6 +615,7 @@ impl Bar {
                             }
                         }
                     }
+                    self.update(notes);
                 }
                 WM_TIMER if w == PROGRESS => self.tick(),
                 WM_DISPLAYCHANGE | REVEAL => self.restore(),
@@ -479,11 +623,18 @@ impl Bar {
                 TRAY | WM_RBUTTONUP
                     if !busy && (msg == WM_RBUTTONUP || l as u32 == WM_RBUTTONUP) =>
                 {
-                    match popup(self.win, &self.app, self.idle_exit) {
+                    match popup(self) {
                         3 => return false,
                         4 => {
                             self.idle_exit = !self.idle_exit;
                             self.minimized = [None; 2];
+                            self.save();
+                        }
+                        5 => {
+                            self.auto_update = !self.auto_update;
+                            if let Some(updates) = self.updates.as_mut() {
+                                updates.looked = None;
+                            }
                             self.save();
                         }
                         _ => {}
@@ -560,15 +711,16 @@ impl Bar {
 pub fn run(app: App, test: bool) -> Result<(), String> {
     unsafe {
         let module = GetModuleHandleW(null());
+        let name = if test {
+            wide("DesktopToolsRust.Test")
+        } else {
+            class()
+        };
         let class = WNDCLASSW {
             lpfnWndProc: Some(procedure),
             hInstance: module,
             hCursor: LoadCursorW(null_mut(), IDC_HAND),
-            lpszClassName: if test {
-                w!("DesktopToolsRust.Test")
-            } else {
-                CLASS
-            },
+            lpszClassName: name.as_ptr(),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -615,9 +767,11 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
         } else {
             initial(&settings)
         };
+        let home = if test { None } else { Home::of(&app) };
         let mut bar = Bar {
             app,
             win,
+            tray: None,
             card,
             pos,
             images: art::sprites(),
@@ -628,6 +782,13 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
             error: None,
             idle_exit: settings["IdleExit"] == true,
             minimized: [None; 2],
+            auto_update: settings["AutoUpdate"] != false,
+            updates: home.map(|home| Updates {
+                home,
+                looked: None,
+                next: None,
+                install: None,
+            }),
         };
         if !bar.paint() {
             return Err(std::io::Error::last_os_error().to_string());
@@ -668,7 +829,7 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
             bar.restore();
             guard::start();
         }
-        let tray = (!test).then(|| Tray::new(win, &bar.app));
+        bar.tray = (!test).then(|| Tray::new(win, &bar.app));
         let taskbar = RegisterWindowMessageW(w!("TaskbarCreated"));
         if SetTimer(win, RECOVER, if test { 15 } else { 3000 }, None) == 0 {
             return Err("计时器启动失败".into());
@@ -690,7 +851,7 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
                     continue;
                 }
                 if ev.msg == taskbar {
-                    if let Some(ref tray) = tray {
+                    if let Some(ref tray) = bar.tray {
                         Shell_NotifyIconW(NIM_ADD, &tray.0);
                     }
                     bar.restore();
@@ -699,7 +860,7 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
                 }
             }
         }
-        drop(tray);
+        bar.tray = None;
         DestroyWindow(win);
     }
     Ok(())

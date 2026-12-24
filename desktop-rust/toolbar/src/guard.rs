@@ -40,11 +40,8 @@ unsafe fn close_at(window: HWND, point: POINT) -> bool {
     }
     let mut title = [0u16; 64];
     let n = GetWindowTextW(window, title.as_mut_ptr(), 64);
-    if !title[..n as usize]
-        .iter()
-        .copied()
-        .eq("T Notes v4".encode_utf16())
-    {
+    // Something not saved is noted behind the name.
+    if !String::from_utf16_lossy(&title[..n as usize]).starts_with("T Notes v4") {
         return false;
     }
     let mut rect = RECT::default();

@@ -8,17 +8,18 @@ use windows_sys::Win32::{
     System::Threading::{
         TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     },
-    UI::WindowsAndMessaging::GetWindowThreadProcessId,
 };
 
 use crate::{actions, app::App, studio, toolbar};
 
 const WAIT: u32 = 3000;
 
-/// In the order they have to stop: the watchdog would start the other two again.
+/// In the order they have to stop: a watchdog would start the bar and the backend again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Role {
     Watchdog,
+    /// Shows the bar itself, or became the watchdog when it took over from another version.
+    Opened,
     Bar,
     Backend,
 }
@@ -57,14 +58,14 @@ fn role(image: &Path, command: &str) -> Option<Role> {
     let args = actions::arguments(command);
     match (name.as_str(), args.get(1).map(String::as_str)) {
         ("desktop-tools.exe", Some("--watchdog")) => Some(Role::Watchdog),
-        ("desktop-tools.exe", None | Some("--bar")) => Some(Role::Bar),
+        ("desktop-tools.exe", None) => Some(Role::Opened),
+        ("desktop-tools.exe", Some("--bar")) => Some(Role::Bar),
         ("tnotes-backend.exe", None) => Some(Role::Backend),
         _ => None,
     }
 }
 
-fn running(app: &App) -> Vec<Running> {
-    let own = app.bin.join("desktop-tools.exe");
+fn running(chosen: impl Fn(&Path) -> bool) -> Vec<Running> {
     let mut found = Vec::new();
     for studio::Listed { pid, name, .. } in studio::processes().unwrap_or_default() {
         if !matches!(name.as_str(), "desktop-tools.exe" | "tnotes-backend.exe") {
@@ -75,7 +76,7 @@ fn running(app: &App) -> Vec<Running> {
         };
         let image = studio::image_path(handle.as_raw_handle());
         let image = Path::new(&image);
-        if !replaced(&own, image) {
+        if !chosen(image) {
             continue;
         }
         let command = studio::command_line(handle.as_raw_handle());
@@ -87,25 +88,40 @@ fn running(app: &App) -> Vec<Running> {
     found
 }
 
-/// The dev tools window belongs to the version its script was started from.
-fn old_tools(app: &App, window: HWND) -> bool {
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(window, &mut pid) };
-    studio::open(pid, 0)
-        .ok()
-        .and_then(|handle| studio::command_line(handle.as_raw_handle()))
-        .is_some_and(|command| {
-            actions::arguments(&command)
-                .iter()
-                .any(|arg| replaced(&app.bin.join("desktop-tools.exe"), Path::new(arg)))
-        })
+/// The dev tools window of this installation, of whichever version it is.
+pub fn own_tools(app: &App) -> HWND {
+    let own = version(&app.bin.join("desktop-tools.exe"));
+    actions::tools(&|script| match (&own, version(script)) {
+        (Some(own), Some(other)) => own.0 == other.0,
+        _ => false,
+    })
 }
 
-/// Stops the other versions that run and says whether one of them was supervised by a watchdog.
+/// Ends everything a version left running.
+pub fn stop(program: &Path) {
+    let wanted = version(program);
+    if wanted.is_none() {
+        return;
+    }
+    // One of them may just have started another.
+    for _ in 0..3 {
+        let left = running(|image| version(image) == wanted);
+        if left.is_empty() {
+            return;
+        }
+        for item in left {
+            unsafe { TerminateProcess(item.handle.as_raw_handle(), 0) };
+            item.ended();
+        }
+    }
+}
+
+/// Stops the other versions that run and says whether there were any.
 /// Their windows close the way they do after a long time unused: T Notes asks first when something
 /// is not saved, and the dev tools stay when they are in use.
 pub fn take_over(app: &App) -> bool {
-    let old = running(app);
+    let own = app.bin.join("desktop-tools.exe");
+    let old = running(|image| replaced(&own, image));
     if old.is_empty() {
         return false;
     }
@@ -113,19 +129,20 @@ pub fn take_over(app: &App) -> bool {
     if !notes.is_null() {
         actions::retire(notes, true);
     }
-    let tools = actions::window(app, false);
-    if !tools.is_null() && old_tools(app, tools) {
+    // The dev tools belong to the version their script was started from.
+    let tools = actions::tools(&|script| replaced(&own, script));
+    if !tools.is_null() {
         actions::retire(tools, false);
     }
     for item in &old {
         // A bar that closes by itself also takes its tray icon away.
-        if item.role == Role::Bar && toolbar::close(item.pid) && item.ended() {
+        if toolbar::close(item.pid) && item.ended() {
             continue;
         }
         unsafe { TerminateProcess(item.handle.as_raw_handle(), 0) };
         item.ended();
     }
-    old[0].role == Role::Watchdog
+    true
 }
 
 #[cfg(test)]
@@ -161,11 +178,14 @@ mod tests {
             role(Path::new(&image), &format!("\"{image}\" {args}"))
         };
         assert_eq!(of("desktop-tools.exe", "--watchdog"), Some(Role::Watchdog));
-        assert_eq!(of("desktop-tools.exe", ""), Some(Role::Bar));
+        assert_eq!(of("desktop-tools.exe", ""), Some(Role::Opened));
         assert_eq!(of("Desktop-Tools.exe", "--bar"), Some(Role::Bar));
         assert_eq!(of("tnotes-backend.exe", ""), Some(Role::Backend));
         assert_eq!(of("tnotes-backend.exe", r"export-codex D:\out"), None);
         assert_eq!(of("desktop-tools.exe", "--close-studio-elevated 1:2"), None);
-        assert!(Role::Watchdog < Role::Bar && Role::Bar < Role::Backend);
+        assert_eq!(of("desktop-tools.exe", "--switch 0123"), None);
+        // Whoever starts another one stops before it.
+        assert!(Role::Watchdog < Role::Bar && Role::Opened < Role::Bar);
+        assert!(Role::Bar < Role::Backend);
     }
 }

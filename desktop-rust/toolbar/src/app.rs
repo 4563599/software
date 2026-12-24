@@ -36,12 +36,21 @@ pub struct App {
     pub port: u16,
 }
 
+/// A name that keeps a test apart from the toolbar in use.
+pub fn own_name(name: &str) -> String {
+    match crate::update::test_root() {
+        Some(_) => format!("{name}.Test"),
+        None => name.to_owned(),
+    }
+}
+
 pub struct Instance(HANDLE);
 
 impl Instance {
-    fn acquire(name: &str) -> Result<Option<Self>, String> {
+    pub fn acquire(name: &str) -> Result<Option<Self>, String> {
+        let name = format!(r"Local\{}", own_name(name));
         unsafe {
-            let h = CreateMutexW(null(), 0, wide(name).as_ptr());
+            let h = CreateMutexW(null(), 0, wide(&name).as_ptr());
             if h.is_null() {
                 return Err(std::io::Error::last_os_error().to_string());
             }
@@ -166,7 +175,7 @@ impl App {
     // The login process supervises the bar and server independently. An explicit
     // menu exit pauses only the bar. The next login or shortcut brings it back.
     fn watchdog(&self) -> Result<(), String> {
-        let Some(_lock) = Instance::acquire(r"Local\DesktopToolsRustWatchdog")? else {
+        let Some(_lock) = Instance::acquire("DesktopToolsRustWatchdog")? else {
             return Ok(());
         };
         let event = unsafe { CreateEventW(null(), 0, 0, self.wake_name().as_ptr()) };
@@ -217,7 +226,7 @@ impl App {
     }
 }
 
-fn healthy(port: u16) -> Result<bool, String> {
+pub fn healthy(port: u16) -> Result<bool, String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let timeout = Duration::from_millis(500);
     let Ok(mut socket) = TcpStream::connect_timeout(&addr, timeout) else {
@@ -257,19 +266,23 @@ pub fn run(mode: &str) -> Result<(), String> {
         "--self-test" => return crate::toolbar::run(app, true),
         "--watchdog" => return app.watchdog(),
         "--backend-only" => return app.ensure_backend(),
+        "--switch" => {
+            return crate::update::switch(&app, &env::args().nth(2).unwrap_or_default());
+        }
         "" | "--bar" => {}
         _ => return Err("未知启动参数".into()),
     }
     if mode.is_empty() {
-        let supervised = crate::upgrade::take_over(&app);
+        let replaced = crate::upgrade::take_over(&app);
         if app.resume() {
             return Ok(());
         }
-        if supervised {
+        // Goes on like after signing in, whichever way the other version was started.
+        if replaced {
             return app.watchdog();
         }
     }
-    let Some(_lock) = Instance::acquire(r"Local\CodexFloatingButton")? else {
+    let Some(_lock) = Instance::acquire("CodexFloatingButton")? else {
         if !crate::toolbar::reveal() && mode.is_empty() {
             return Err(
                 "旧版悬浮栏正在运行。请先从旧版右键菜单退出悬浮按钮，再启动 Rust 版。".into(),

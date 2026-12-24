@@ -4,6 +4,8 @@
 
 ## 怎么运行
 
+下面的 `D:\tools\codex\software` 是放这个仓库的位置，你的电脑上不一样就换成自己的。
+
 | 编号开头 | 内容 | 手机 | 电脑 |
 | --- | --- | --- | --- |
 | J、T、V | Java 基础、集合、多线程、虚拟机 | 能（T04、V01、V03 除外） | 能 |
@@ -17,14 +19,14 @@
 1. 用数据线连上手机，打开 USB 调试，在 PowerShell 里运行下面这句，手机上点“继续安装”。装一次就行，以后不用连电脑。
 
 ```powershell
-E:\lyy\study\interview\run.bat install
+D:\tools\codex\software\interview\run.bat install
 ```
 
 2. 打开“开发案例”，点上面的“Java”“Kotlin”“安卓”只看一类，也可以搜编号或者关键字，例如 `J05`、`Handler`。
 3. Java、Kotlin 案例打开就会自动运行，结果显示在下面，点“重新运行”可以再看一次。安卓案例自己点页面上的按钮。
 4. 右上角的“看代码”是这个案例的源码，关键的几行标了黄色。
 
-连着数据线时，也可以在电脑上输入编号，手机直接打开那个安卓案例，例如 `E:\lyy\study\interview\run.bat A05`。
+连着数据线时，也可以在电脑上输入编号，手机直接打开那个安卓案例，例如 `D:\tools\codex\software\interview\run.bat A05`。
 
 ### 在电脑上
 
@@ -32,7 +34,7 @@ E:\lyy\study\interview\run.bat install
 2. 粘贴下面这句，把编号换成想看的，按回车。
 
 ```powershell
-E:\lyy\study\interview\run.bat J05
+D:\tools\codex\software\interview\run.bat J05
 ```
 
 3. 等几秒，结果就打印在这个窗口里。改了代码，保存后再运行一次就能看到新的结果，不用另外编译。
@@ -45,14 +47,14 @@ E:\lyy\study\interview\run.bat J05
 
 | 编号 | 案例 | 为什么手机上不行 | 在电脑上这样运行 |
 | --- | --- | --- | --- |
-| T04 | 死锁 | 两个线程死锁以后，要让 Java 自己报告“谁在等谁”。报告用的工具（ThreadMXBean）只有电脑上的 Java 才有。 | `E:\lyy\study\interview\run.bat T04` |
-| V01 | 垃圾回收 | 要数出垃圾回收了几次、内存分成哪几块。查这些的工具（ManagementFactory）只有电脑上的 Java 才有。 | `E:\lyy\study\interview\run.bat V01` |
-| V03 | 类的加载 | 要自己读一个 class 文件，再把它变成类。手机上的代码是 dex 格式，不能这样加载。手机上怎么加载类，看案例 A48。 | `E:\lyy\study\interview\run.bat V03` |
-| N03 | 三次握手、四次挥手 | 要运行 netstat 命令，看连接现在是什么状态。手机为了保护隐私，不让 App 看这些。 | `E:\lyy\study\interview\run.bat N03` |
-| N04 | HTTP 与 HTTPS | 要先用电脑上 JDK 自带的 keytool 做一张证书，手机上没有这个工具。 | `E:\lyy\study\interview\run.bat N04` |
-| N07 | 断点上传 | 要用 Java 自带的小服务器（HttpServer）来接收上传的文件，手机上没有。 | `E:\lyy\study\interview\run.bat N07` |
-| K13 | 内联函数 | 要数出每次多占了多少内存。数这个的工具（ThreadMXBean）只有电脑上的 Java 才有。 | `E:\lyy\study\interview\run.bat K13` |
-| U01 | 单元测试 | 单元测试是写代码时在电脑上跑的，由 Gradle 运行。它的好处正是不用手机，一秒就知道对不对。 | `E:\lyy\study\interview\run.bat U01` |
+| T04 | 死锁 | 两个线程死锁以后，要让 Java 自己报告“谁在等谁”。报告用的工具（ThreadMXBean）只有电脑上的 Java 才有。 | `D:\tools\codex\software\interview\run.bat T04` |
+| V01 | 垃圾回收 | 要数出垃圾回收了几次、内存分成哪几块。查这些的工具（ManagementFactory）只有电脑上的 Java 才有。 | `D:\tools\codex\software\interview\run.bat V01` |
+| V03 | 类的加载 | 要自己读一个 class 文件，再把它变成类。手机上的代码是 dex 格式，不能这样加载。手机上怎么加载类，看案例 A48。 | `D:\tools\codex\software\interview\run.bat V03` |
+| N03 | 三次握手、四次挥手 | 要运行 netstat 命令，看连接现在是什么状态。手机为了保护隐私，不让 App 看这些。 | `D:\tools\codex\software\interview\run.bat N03` |
+| N04 | HTTP 与 HTTPS | 要先用电脑上 JDK 自带的 keytool 做一张证书，手机上没有这个工具。 | `D:\tools\codex\software\interview\run.bat N04` |
+| N07 | 断点上传 | 要用 Java 自带的小服务器（HttpServer）来接收上传的文件，手机上没有。 | `D:\tools\codex\software\interview\run.bat N07` |
+| K13 | 内联函数 | 要数出每次多占了多少内存。数这个的工具（ThreadMXBean）只有电脑上的 Java 才有。 | `D:\tools\codex\software\interview\run.bat K13` |
+| U01 | 单元测试 | 单元测试是写代码时在电脑上跑的，由 Gradle 运行。它的好处正是不用手机，一秒就知道对不对。 | `D:\tools\codex\software\interview\run.bat U01` |
 
 手机 App 里也能找到它们，会写着“在电脑上运行”，代码照样能看。
 

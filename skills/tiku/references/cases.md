@@ -1,6 +1,6 @@
 # 写案例并加进“开发案例”App
 
-项目在 `E:\lyy\study\interview`。GitHub 上的一份在本仓库的 `interview` 文件夹，是从那里复制来的：改了案例要再复制一次，用户说了才提交、上传。电脑上用 `run.bat 编号` 运行，手机 App 叫“开发案例”（包名 `com.demo.cases`），两边是同一份代码。
+项目就在本仓库的 `interview` 文件夹，和这个技能在一起，例如 `D:\tools\codex\software\interview`。改完直接用 Git 提交，用户说了才提交、上传；仓库是公开的，不写密码和公司的内容。电脑上用 `run.bat 编号` 运行，手机 App 叫“开发案例”（包名 `com.demo.cases`），两边是同一份代码。
 
 ## 1. 先看有没有现成的
 
@@ -67,5 +67,5 @@ adb -s 手机编号 shell dumpsys window policy | grep -m1 showing=
 ```
 
 - 连着，并且 `showing=false`（已解锁）：告诉用户手机上要点“继续安装”，然后 `adb -s 手机编号 install -r app/build/outputs/apk/debug/app-debug.apk`。
-- 没连，或者锁着：不要装，会失败。请用户插上数据线、解锁，再运行 `E:\lyy\study\interview\run.bat install`。
+- 没连，或者锁着：不要装，会失败。请用户插上数据线、解锁，再运行 `D:\tools\codex\software\interview\run.bat install`。
 - 不要在用户的手机上点按钮、打开页面。

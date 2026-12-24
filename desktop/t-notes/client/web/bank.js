@@ -19,6 +19,17 @@ const has=(list,name)=>list.some(item=>same(item,name));
 export const cleanName=text=>(text||'').replace(/[\s,，、/›>]+/g,' ').trim().slice(0,20);
 export const subsOf=r=>Array.isArray(r.subs)?r.subs.filter(sub=>typeof sub==='string'&&sub):[];
 export const isQuestion=r=>r.kind==='question'&&!r.deleted;
+// What someone wrote in a record. Pinning it, checking it off or marking how well it is known is not writing.
+export const textOf=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note,r.lang,...(r.kind==='question'?[r.category,subsOf(r).join('/'),r.qtype]:[])].map(text=>(text||'').replace(/\r\n?/g,'\n')));
+const sameText=(a,b)=>textOf(a)===textOf(b);
+// A record that another computer or the phone changed while its form was open here: `before` is what the form was filled
+// with, `other` what has arrived since, `mine` what the form holds. Changed on both sides, both are kept: mine is saved and
+// the other becomes a copy beside it. Changed only over there, that text stays.
+export function keepBoth(before,other,mine){
+ if(other.deleted||sameText(other,before)||sameText(other,mine))return {value:mine};
+ if(sameText(mine,before))return {value:{...other,pinned:mine.pinned,inbox:mine.inbox,updated:mine.updated}};
+ return {value:mine,copy:{...other,title:other.title+'（冲突副本）',updated:mine.updated}};
+}
 
 // The categories in order, each with its sub-categories: the saved ones, or the starters, and any a question uses.
 // Two computers may each have saved their own list while offline; all of them count.

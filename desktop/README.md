@@ -201,6 +201,12 @@ python tools\verify_source.py
 npm run test:ui
 ```
 
+同步时保存的测试用一个很慢的假服务器，检查 Ctrl+S 不等同步、两台电脑的修改都不丢。它用 Rust 版后台，要先编译 `desktop-rust`：
+
+```powershell
+npm run test:save
+```
+
 单窗口测试需要 Edge 或 Chrome，会在临时数据目录和随机端口下短暂弹出登录小窗，验证同时启动、连续点击和最小化后唤起都只有一个窗口：
 
 ```powershell

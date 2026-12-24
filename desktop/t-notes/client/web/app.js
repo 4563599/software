@@ -1,7 +1,7 @@
 import {derive,restore,encrypt,decrypt,randomSalt} from './crypto.js';
 import {detectLang,firstLink,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,types,writtenQuestions} from './bank.js';
+import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
 let csrf=document.querySelector('meta[name="tnotes-csrf"]').content;
 const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
@@ -52,6 +52,8 @@ function drawErrors(){
  }
 }
 const channel=new BroadcastChannel('tnotes-cache');
+// Local changes, one after another: each reads the copy on this computer, changes it and writes it to disk. Nothing in this
+// queue waits for the sync server (see syncInner).
 function exclusive(task){const next=serial.then(task,task);serial=next.catch(()=>{});return next;}
 async function api(url,options={}) {
  const body=options.body?JSON.stringify(options.body):undefined;
@@ -81,58 +83,90 @@ function profile(){return cache.data.profile;}
 function status(text){$('sync-label').textContent=text;}
 function pending(){return cache.data?.items.filter(x=>x.pending).length||0;}
 async function decryptAll(items){const next=new Map();for(const item of items){const value=await decrypt(keys.key,profile().id,item.id,item.envelope);next.set(item.id,value);}return next;}
-async function loginRemote(){
+const sameEnvelope=(a,b)=>a.iv===b.iv&&a.data===b.data;
+const loggedOut=Error('已退出登录');
+async function loginRemote(mine,check){
  if(!cache.data.enrolled){
   let remoteProfile;
   try{remoteProfile=await api('/v1/profile?name='+encodeURIComponent(profile().name));}
   catch(e){if(e.status!==404)throw e;}
+  check();
   if(remoteProfile&&remoteProfile.id!==profile().id)throw Error('服务器已有同名资料库，本机数据未上传。请保留本机备份后联系管理员。');
-  if(!remoteProfile){if(!config.enrollment)throw Error('需要这台电脑的首次初始化授权才能创建服务器资料库');await api('/v1/register',{method:'POST',body:{...profile(),auth:keys.auth}});config.enrollment=false;}
-  cache.data.enrolled=true;await persist();
+  if(!remoteProfile){if(!config.enrollment)throw Error('需要这台电脑的首次初始化授权才能创建服务器资料库');await api('/v1/register',{method:'POST',body:{...profile(),auth:mine.auth}});config.enrollment=false;}
+  await exclusive(async()=>{check();cache.data.enrolled=true;await persist();});
  }
- token=(await api('/v1/login',{method:'POST',body:{name:profile().name,auth:keys.auth}})).token;
+ const login=await api('/v1/login',{method:'POST',body:{name:profile().name,auth:mine.auth}});check();token=login.token;
 }
+// A sync runs beside the window, never in its way. Everything that waits for the server happens outside the queue of local
+// changes (`exclusive`); only the short steps that read or change the copy on this computer take their turn in it (`local`).
+// So saving never waits for the server, and a record changed during a sync keeps the change, which goes up with the next one.
 async function syncInner(manual=false,retried=false){
  if(!keys)return;
  // Without a server there is nothing to retry and nothing wrong: the encrypted local copy is the vault.
  if(!config.remote){status('已加密保存在本机 · 未配置同步服务器');void takeRounds();return;}
+ // Logging out does not wait for the server either: a sync still on its way then stops without touching anything.
+ const mine=keys,check=()=>{if(keys!==mine)throw loggedOut;},local=step=>exclusive(()=>{check();return step();});
  status('同步中…');
  try {
-  if(!token)await loginRemote();
-  const remote=(await api('/v1/records')).items;
-  const remoteMap=new Map(remote.map(r=>[r.id,r])),changed=cache.data.items.some(r=>r.pending);let conflicts=0;
-  // The server takes 180 requests a minute; after a large import the rest goes up with the next checks.
-  for(const item of cache.data.items.filter(r=>r.pending).slice(0,60)) {
-   const other=remoteMap.get(item.id);
-   if(other&&other.envelope.iv===item.envelope.iv&&other.envelope.data===item.envelope.data){item.rev=other.rev;item.pending=false;continue;}
-   // Two computers took the same round or written question over (takeRounds): the one already on the server stays.
-   if(other&&item.rev===0&&(plain.get(item.id).inbox||plain.get(item.id).wrote)){Object.assign(item,other,{pending:false});plain.set(item.id,await decrypt(keys.key,profile().id,item.id,other.envelope));await persist();continue;}
-   let candidate=item;
-   if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
-    const value={...plain.get(item.id),title:plain.get(item.id).title+'（冲突副本）',deleted:false,updated:Date.now()};
-    const id=crypto.randomUUID();candidate={id,rev:0,pending:true,envelope:await encrypt(keys.key,profile().id,id,value)};
-    // A second list of the bank's categories is folded into the first (catalogOf); there is nothing to compare.
-    cache.data.items.push(candidate);plain.set(id,value);item.pending=false;if(value.kind!==catalogKind)conflicts++;
-    if(other){Object.assign(item,other);plain.set(item.id,await decrypt(keys.key,profile().id,item.id,other.envelope));}
-    await persist();
-   }
-   try {const result=await api('/v1/records',{method:'PUT',body:{id:candidate.id,base:candidate.rev,envelope:candidate.envelope}});candidate.rev=result.rev;candidate.pending=false;}
-   catch(e){if(e.status!==409)throw e;}
-   await persist();
+  if(!token)await loginRemote(mine,check);
+  const remote=(await api('/v1/records')).items;check();
+  const remoteMap=new Map(remote.map(r=>[r.id,r])),sent=new Set(),arrived=new Set();let conflicts=0,settled=0,written=0;
+  const take=(id,value)=>{plain.set(id,value);arrived.add(id);if(editing&&id===selected)overtaken=true;};
+  // The server takes 180 requests a minute; after a large import the rest goes up with the next checks. A change still
+  // being saved in the background goes up with the sync that follows it.
+  for(const item of await local(()=>cache.data.items.filter(r=>r.pending&&!unsaved.has(r.id)).slice(0,60))) {
+   const next=await local(async()=>{
+    if(!item.pending||unsaved.has(item.id))return null;
+    const other=remoteMap.get(item.id);
+    if(other&&sameEnvelope(other.envelope,item.envelope)){item.rev=other.rev;item.pending=false;settled++;return null;}
+    // Two computers took the same round or written question over (takeRounds): the one already on the server stays.
+    if(other&&item.rev===0&&(plain.get(item.id).inbox||plain.get(item.id).wrote)){Object.assign(item,other,{pending:false});take(item.id,await decrypt(mine.key,profile().id,item.id,other.envelope));await persist();return null;}
+    let candidate=item;
+    if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
+     const value={...plain.get(item.id),title:plain.get(item.id).title+'（冲突副本）',deleted:false,updated:Date.now()};
+     const id=crypto.randomUUID();candidate={id,rev:0,pending:true,envelope:await encrypt(mine.key,profile().id,id,value)};
+     // A second list of the bank's categories is folded into the first (catalogOf); there is nothing to compare.
+     cache.data.items.push(candidate);plain.set(id,value);item.pending=false;if(value.kind!==catalogKind)conflicts++;
+     arrived.add(id);if(other){Object.assign(item,other);take(item.id,await decrypt(mine.key,profile().id,item.id,other.envelope));}
+     await persist();
+    }
+    return {candidate,envelope:candidate.envelope,base:candidate.rev};
+   });
+   if(!next)continue;
+   const {candidate,envelope,base}=next;let result;
+   try{result=await api('/v1/records',{method:'PUT',body:{id:candidate.id,base,envelope}});}
+   catch(e){if(e.status!==409)throw e;continue;}
+   // Saved again on its way up: the newer text still waits, now based on the revision the server has. Of many going up in a
+   // row the copy is written once a second and at the end; one the server has already is recognised by its content.
+   await local(async()=>{
+    candidate.rev=result.rev;if(candidate.envelope===envelope)candidate.pending=false;sent.add(candidate.id);settled++;
+    if(Date.now()-written>1000){await persist();written=Date.now();settled=0;}
+   });
   }
-  // Asked again only when something went up; otherwise the list from above still stands.
-  const incoming=changed?(await api('/v1/records')).items:remote;
-  // Verify authentication tags before accepting remote records into the local cache.
-  const verified=await decryptAll(incoming);
-  // A change still being saved in the background is newer than anything the server has.
-  for(const item of incoming){const local=cache.data.items.find(x=>x.id===item.id);if(local?.pending||unsaved.has(item.id))continue;if(local)Object.assign(local,item,{pending:false});else cache.data.items.push({...item,pending:false});plain.set(item.id,verified.get(item.id));}
-  cache.data.lastSync=Date.now();await persist();
-  if(!editing){if(selected&&plain.has(selected))loadEditor(selected,false,!document.body.classList.contains('quick-list'));else openDefaultRecord();}
-  renderList();lastSyncError='';settleErrors('sync');
+  // What went up just now is newer than the list from above. Of the rest only records that differ from the copy here are
+  // decrypted, which verifies their authentication tags before they are accepted.
+  const here=new Map(cache.data.items.map(x=>[x.id,x])),news=[];
+  for(const item of remote){
+   const known=here.get(item.id);
+   if(!sent.has(item.id)&&!(known&&known.rev===item.rev&&sameEnvelope(known.envelope,item.envelope)))news.push([item,await decrypt(mine.key,profile().id,item.id,item.envelope)]);
+  }
+  await local(async()=>{
+   const now=new Map(cache.data.items.map(x=>[x.id,x])),first=!cache.data.lastSync;
+   // A change made here in the meantime is newer than anything the server has.
+   for(const [item,value] of news){const known=now.get(item.id);if(known?.pending||unsaved.has(item.id))continue;if(known)Object.assign(known,item,{pending:false});else cache.data.items.push({...item,pending:false});take(item.id,value);}
+   cache.data.lastSync=Date.now();if(first||settled||arrived.size)await persist();
+  });
+  // The page is drawn again only when something changed (or a new day did: 今天 is 昨天 then), so reading, selecting and
+  // typing are left alone by the checks every 30 seconds.
+  const today=new Date().toDateString(),day=today!==drawnOn;drawnOn=today;
+  if(!editing&&(day||arrived.size&&(!selected||arrived.has(selected)))){if(selected&&plain.has(selected))loadEditor(selected,false,!document.body.classList.contains('quick-list'));else openDefaultRecord();}
+  else if(day||arrived.size||settled||sent.size)renderList();
+  lastSyncError='';settleErrors('sync');
   status(pending()?String(pending())+' 条等待同步':'已同步 · '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
   if(conflicts)notice('已保留 '+conflicts+' 个冲突副本，请在资料库中核对。','keep');
   void takeRounds();
  } catch(e){
+  if(keys!==mine)return;
   if(e.status===401){token=null;if(!retried)return syncInner(manual,true);}
   status(pending()?'离线 · '+pending()+' 条待同步':'同步未完成');
   // The background check repeats every 30 seconds; show an unchanged failure again only when the user asked for a sync.
@@ -140,14 +174,25 @@ async function syncInner(manual=false,retried=false){
   lastSyncError=e.message;
  }
 }
-const sync=(manual=false)=>exclusive(()=>syncInner(manual));
+// One sync at a time. Asked for while one is running, one more follows it, however often it is asked for.
+let syncing=null,nextSync=null,nextManual=false,drawnOn='';
+function sync(manual=false){
+ if(!syncing)return syncing=syncInner(manual).finally(()=>{syncing=null;});
+ nextManual||=manual;
+ const go=()=>{const asked=nextManual;nextSync=null;nextManual=false;return sync(asked);};
+ return nextSync||=syncing.then(go,go);
+}
 function setIcon(button,name,label){
  if(button.dataset.icon===name)return;
  const symbol=document.createElement('i');symbol.dataset.lucide=name;button.dataset.icon=name;
  const parts=[symbol];if(label){const text=document.createElement('span');text.textContent=label;parts.push(text);}
  button.replaceChildren(...parts);
 }
-function markDirty(){dirty=true;$('edited').textContent='未保存的修改';}
+// How often the form was typed in, and how often it was filled anew: what changed while a save was being written.
+let typed=0,forms=0;
+// What the form was filled with, and whether a sync has brought another version of that record since.
+let filledWith=null,overtaken=false;
+function markDirty(){dirty=true;typed++;$('edited').textContent='未保存的修改';}
 // 内容 / 备注 / 说明 grow with their text, so all of it shows and only the panel scrolls, never a box inside it. The
 // CSS min-height keeps a short text's box at its usual size. Hidden boxes are left alone (they are fitted when shown).
 function fitText(box){
@@ -259,6 +304,7 @@ function showViewer(){
  }
 }
 function resetEditor(){
+ forms++;filledWith=null;overtaken=false;
  document.body.classList.remove('quick-list');
  const category=library?filter:quickFilter;
  if(category==='trash'||category==='grammar')categorySelection('all');
@@ -269,7 +315,7 @@ function resetEditor(){
  dirty=false;updateKind();setEditing(true);renderList();fitReadingWindow();$('title').focus();
 }
 function loadEditor(id,edit=false,open=true){
- const r=plain.get(id);if(!r)return;selected=id;
+ const r=plain.get(id);if(!r)return;selected=id;forms++;filledWith=r;overtaken=false;
  document.body.classList.toggle('quick-list',!open);
  for(const field of fields)$(field).value=r[field]||'';
  placeForm.set(r);placeChosen=!!r.category;
@@ -868,19 +914,29 @@ function doneHeading(ids){
  head.append(toggle,clear);return head;
 }
 async function saveInner(){
- if(!keys)return;
- const id=selected||crypto.randomUUID(),value=recordFromForm();
- const encoded=await encrypt(keys.key,profile().id,id,value);
+ // Pressed twice, the second finds the form already closed.
+ if(!keys||!editing)return;
+ const form=forms,before=typed,id=selected||crypto.randomUUID(),mine=recordFromForm();
+ const {value,copy}=overtaken?keepBoth(filledWith,plain.get(id),mine):{value:mine};
+ const encoded=await encrypt(keys.key,profile().id,id,value),beside=copy&&{id:crypto.randomUUID(),rev:0,envelope:null,pending:true};
+ if(beside)beside.envelope=await encrypt(keys.key,profile().id,beside.id,copy);
  const existing=cache.data.items.find(r=>r.id===id),previous=existing?{...existing}:null;
  if(existing){existing.envelope=encoded;existing.pending=true;}else cache.data.items.push({id,rev:0,envelope:encoded,pending:true});
- try{await persist();}catch(e){if(previous)Object.assign(existing,previous);else cache.data.items=cache.data.items.filter(x=>x.id!==id);throw e;}
- plain.set(id,value);selected=id;dirty=false;loadEditor(id,false,library);
- status('本机已加密保存 · '+pending()+' 条待同步');notice('已保存');settleErrors('save');
+ if(beside)cache.data.items.push(beside);
+ try{await persist();}catch(e){if(previous)Object.assign(existing,previous);cache.data.items=cache.data.items.filter(x=>x!==beside&&(previous||x.id!==id));throw e;}
+ plain.set(id,value);if(beside)plain.set(beside.id,copy);
+ // The form closes on what was saved. Typed on while it was being written, it stays open with the new text still to save;
+ // left for something else in the meantime, that stays open.
+ if(!editing||form!==forms){if(!editing&&selected===id)showViewer();renderList();}
+ else if(typed!==before){selected=id;filledWith=value;overtaken=false;setEditing(true);renderList();}
+ else{selected=id;dirty=false;loadEditor(id,false,library);}
+ status('本机已加密保存 · '+pending()+' 条待同步');settleErrors('save');
+ if(copy)notice('已保存。这条记录在别处也改过，那边的内容另存为“'+copy.title+'”，两份都在。','keep');else notice('已保存');
 }
 async function save(){await exclusive(saveInner);void sync();}
 // Quick changes (adding or checking off a to-do, pinning, deleting) show at once. They are encrypted and saved in the
-// background, one after another, behind any sync that is running, and synced together a moment after the last one,
-// so neither the server nor a running sync holds the window up. Until a change is saved, a sync does not overwrite it.
+// background, one after another, and synced together a moment after the last one, so nothing holds the window up. Until a
+// change is saved, a sync neither sends nor overwrites it.
 // If saving fails, records still showing the change go back to how they were and the error is shown.
 const unsaved=new Map();let syncTimer;
 function syncSoon(){clearTimeout(syncTimer);syncTimer=setTimeout(()=>{if(keys)void sync();},1500);}
@@ -1074,22 +1130,21 @@ async function importBackup(file){
  const incoming=[];
  try{for(const item of data.items)incoming.push([item,await decrypt(keys.key,profile().id,item.id,item.envelope)]);}
  catch{throw Error('备份内容校验失败，文件可能已损坏，未导入任何记录');}
- const signature=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note||'',r.lang||'',...(r.kind==='question'?[r.category||'',subsOf(r),r.qtype||'']:[])]);
  let restored=0,copies=0;
  await exclusive(async()=>{
-  const before=cache.data.items.length,added=[],known=new Set([...plain.values()].map(signature));
+  const before=cache.data.items.length,added=[],known=new Set([...plain.values()].map(textOf));
   for(const [item,value] of incoming){
    const local=plain.get(item.id);
    if(!local){
     // Revision 0 marks it as a new write: a server that lost the record accepts it, one that still has it matches the ciphertext.
-    cache.data.items.push({id:item.id,rev:0,envelope:item.envelope,pending:true});added.push([item.id,value]);known.add(signature(value));restored++;continue;
+    cache.data.items.push({id:item.id,rev:0,envelope:item.envelope,pending:true});added.push([item.id,value]);known.add(textOf(value));restored++;continue;
    }
-   if(value.deleted||signature(local)===signature(value))continue;
+   if(value.deleted||textOf(local)===textOf(value))continue;
    const duplicate={...value,title:value.title+'（备份副本）',pinned:false,deleted:false,updated:Date.now()};
    // Importing the same file twice must not pile up copies.
-   if(known.has(signature(duplicate)))continue;
+   if(known.has(textOf(duplicate)))continue;
    const id=crypto.randomUUID();
-   cache.data.items.push({id,rev:0,envelope:await encrypt(keys.key,profile().id,id,duplicate),pending:true});added.push([id,duplicate]);known.add(signature(duplicate));copies++;
+   cache.data.items.push({id,rev:0,envelope:await encrypt(keys.key,profile().id,id,duplicate),pending:true});added.push([id,duplicate]);known.add(textOf(duplicate));copies++;
   }
   if(!added.length)return;
   try{await persist();}catch(e){cache.data.items.length=before;throw e;}
@@ -1341,7 +1396,7 @@ document.addEventListener('keydown',event=>{
   else{const box=library?$('search'):$('quick-search');if(box.value){box.value='';renderList();}}
  }
 });
-setInterval(()=>{if(keys&&config.remote)void sync();},30000);
+setInterval(()=>{if(keys&&config.remote&&!syncing)void sync();},30000);
 // Rounds marked for the bank since the page opened show up while it is open.
 setInterval(()=>{if(keys&&inBank()&&!document.hidden)void takeRounds(true);},120000);
 // Lessons from conversations held since the page opened show up while 语法学习 is open.

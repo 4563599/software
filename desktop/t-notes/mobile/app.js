@@ -5,7 +5,7 @@
 import {derive,encrypt,decrypt,unb64} from './crypto.js';
 import {detectLang,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderRich,renderSite,richPaste,shortTime,tabCells} from './rich.js';
 import {entrySummary,fetchBooks,groupEntries,readBooks,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {catalogKind,catalogOf,codeHint,countOf,countPlaces,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
+import {catalogKind,catalogOf,codeHint,countOf,countPlaces,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
 
 const $=id=>document.getElementById(id);
 const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
@@ -720,8 +720,10 @@ const fittedWidth=new WeakMap(),widthWatch=new ResizeObserver(entries=>{
 });
 for(const id of ['ed-body','ed-note']){$(id).addEventListener('input',()=>fitText($(id)));widthWatch.observe($(id));}
 function formatHint(){const code=$('ed-kind').value==='config'?$('ed-body').value:'';$('ed-lang').options[0].textContent='自动识别'+(code.trim()?' · '+formatNames[detectLang(code)]:'');if($('ed-kind').value==='question')$('ed-bank-hint').textContent=codeHint($('ed-body').value);}
+// What the editor was filled with: if a sync has brought another version since, saving keeps both.
+let filledWith=null;
 function openEditor(id=null,kind='note'){
- const r=id?plain.get(id):null;editingId=id;editorDirty=false;
+ const r=id?plain.get(id):null;editingId=id;editorDirty=false;filledWith=r;
  $('editor-title').textContent=r?'编辑':'新建记录';
  $('ed-kind').value=r?.kind||kind;
  for(const [field,key] of [['ed-title','title'],['ed-account','account'],['ed-password','password'],['ed-site','site'],['ed-body','body'],['ed-note','note'],['ed-tag','tag'],['ed-lang','lang']])$(field).value=r?.[key]||'';
@@ -762,9 +764,9 @@ $('editor-save').addEventListener('click',()=>{
   const old=previous.kind==='question'?previous:{};
   Object.assign(value,placeForm.value(),{title:$('ed-title').value.trim()||splitQuestion(value.body).title||'未命名题目',level:old.level,from:old.from||'',inbox:false});
  }
- const id=editingId||crypto.randomUUID();
- applyLocal([{id,previous:editingId?previous:null,value}]);
- editorDirty=false;closeOverlay('editor');toast('已保存');
+ const id=editingId||crypto.randomUUID(),both=filledWith&&filledWith!==previous?keepBoth(filledWith,previous,value):{value};
+ applyLocal([{id,previous:editingId?previous:null,value:both.value},...(both.copy?[{id:crypto.randomUUID(),previous:null,value:both.copy}]:[])]);
+ editorDirty=false;closeOverlay('editor');toast(both.copy?'已保存。别处也改过这条，那边的内容另存为“冲突副本”':'已保存');
 });
 $('new-record').addEventListener('click',()=>openEditor(null,['note','prompt','password','config'].includes(recordFilter)?recordFilter:'note'));
 $('new-password').addEventListener('click',()=>openEditor(null,'password'));

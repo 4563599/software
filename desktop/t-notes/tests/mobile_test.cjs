@@ -309,7 +309,7 @@ function fakeServer(){
   await page.locator('.tab-btn[data-tab="records"]').click();
 
   // Remembered: reopening the page goes straight in, with the records kept on the phone.
-  await page.reload();await page.locator('#app').waitFor({state:'visible',timeout:20000});
+  await page.reload();await page.locator('#app').waitFor({state:'visible',timeout:20000});await row('record-list','手机上新建（改）').waitFor().catch(()=>{});
   assert(await page.locator('#login').isHidden()&&await row('record-list','手机上新建（改）').count()===1,'The remembered phone did not reopen the vault');
   // The books were kept on the phone: the lessons show again without downloading them a second time.
   await page.locator('.tab-btn[data-tab="grammar"]').click();
@@ -349,10 +349,31 @@ function fakeServer(){
   await shot('35-bank-editor');
   await page.locator('#editor-save').click();await toast('已保存');
   assert((await titles('bank-list'))[0]==='HashMap 怎么扩容？'&&(await titles('bank-list')).length===3,'The new question is not listed');
-  await page.waitForFunction(()=>document.getElementById('me-sync').textContent.startsWith('已同步'),null,{timeout:15000});await page.waitForTimeout(2500);
-  const sorted=await serverValue(ids.waiting);assert(sorted.inbox===false&&sorted.subs.join()==='协程,Flow'&&(await serverValue(ids.question)).level===2,'The changes did not reach the server');
+  // (The label may still say 已同步 from the sync before, so the server itself is watched.)
+  let sorted,level;
+  for(const deadline=Date.now()+15000;Date.now()<deadline;await page.waitForTimeout(300)){sorted=await serverValue(ids.waiting);level=(await serverValue(ids.question)).level;if(sorted.inbox===false&&level===2)break;}
+  assert(sorted.inbox===false&&sorted.subs.join()==='协程,Flow'&&level===2,'The changes did not reach the server: '+JSON.stringify([sorted.inbox,sorted.subs,level]));
   const look=tab=>page.evaluate(tab=>['body','.tabbar','.tab-btn.active','#tab-'+tab+' h1','#tab-'+tab+' .chip.active'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [c.color,c.backgroundColor,c.fontFamily,c.getPropertyValue('--accent')].join(' ');}).join('\n'),tab);
   const bankLook=await look('bank');await page.locator('.tab-btn[data-tab="records"]').click();assert(await look('records')===bankLook,'题库 and the other tabs have different colours');
+  // The computer's version of a record arrives while the same record is open in the editor: both are kept. When nothing was
+  // changed in the editor, the computer's text stays and there is no copy.
+  const fromComputer=async body=>{
+   const row=state.records.get(ids.note),value={...await serverValue(ids.note),title:'两边都改',body,updated:Date.now()};
+   state.records.set(ids.note,{id:ids.note,rev:row.rev+1,envelope:await encrypt(keys.key,profile.id,ids.note,value),updated:Date.now()});
+   const arrived=page.waitForResponse(r=>r.url().endsWith('/v1/records')&&r.request().method()==='GET');await page.evaluate(()=>window.dispatchEvent(new Event('online')));await arrived;await page.waitForTimeout(700);
+  };
+  const editNote=async title=>{await row('record-list',title).first().locator('.row-text').click();await sheetOpen();await page.locator('#sheet-actions button',{hasText:'编辑'}).click();await page.locator('#editor').waitFor({state:'visible'});};
+  const noteTexts=async()=>(await Promise.all([...state.records.keys()].map(serverValue))).filter(v=>v.title.startsWith('两边都改')).map(v=>v.title+'='+v.body).sort();
+  const reached=async(expected,message)=>{let got;for(let i=0;i<40;i++){got=JSON.stringify(await noteTexts());if(got===JSON.stringify(expected))break;await page.waitForTimeout(250);}await page.waitForTimeout(500);got=JSON.stringify(await noteTexts());assert(got===JSON.stringify(expected),message+': '+got);};
+  await editNote('部署笔记（电脑改）');await page.locator('#ed-title').fill('两边都改');await page.locator('#ed-body').fill('手机写的');await fromComputer('电脑写的');
+  assert(await page.locator('#ed-body').inputValue()==='手机写的','A sync changed the text in the editor');
+  await page.locator('#editor-save').click();await toast('冲突副本');await shot('36-both-kept');
+  await reached(['两边都改=手机写的','两边都改（冲突副本）=电脑写的'],'Saving on the phone lost the computer\'s text');
+  await page.waitForTimeout(600);await row('record-list','两边都改').first().waitFor();
+  assert((await titles('record-list')).filter(t=>t.startsWith('两边都改')).length===2,'Both versions are not listed');
+  const open=(await titles('record-list')).indexOf('两边都改');await page.locator('#record-list .row').nth(open).locator('.row-text').click();await sheetOpen();
+  await page.locator('#sheet-actions button',{hasText:'编辑'}).click();await page.locator('#editor').waitFor({state:'visible'});await fromComputer('只有电脑改了');
+  await page.locator('#editor-save').click();await toast('已保存');await reached(['两边都改=只有电脑改了','两边都改（冲突副本）=电脑写的'],'Saving an untouched editor put the old text back');
   await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-logout').click();
   await page.locator('#login').waitFor({state:'visible'});
   await page.reload();await page.locator('#login').waitFor({state:'visible'});

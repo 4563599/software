@@ -299,6 +299,19 @@ pub fn run(mode: &str) -> Result<(), String> {
     crate::toolbar::run(app, false)
 }
 
+/// A copy with a data folder of its own. The test that asked for it takes the folder away again.
+#[cfg(test)]
+pub fn test(name: &str) -> App {
+    let data = env::temp_dir().join(format!("desktop-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&data);
+    App {
+        bin: PathBuf::new(),
+        assets: PathBuf::new(),
+        data,
+        port: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

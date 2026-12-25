@@ -310,6 +310,13 @@ fn position(target: HWND, anchor: POINT, notes: bool, toggle: bool) {
                 SWP_NOZORDER | SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
             );
         }
+    }
+    front(target);
+}
+
+/// Makes a window the active one, or at least puts it before the others when Windows does not allow that.
+pub fn front(target: HWND) {
+    unsafe {
         if SetForegroundWindow(target) == 0 {
             for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
                 SetWindowPos(

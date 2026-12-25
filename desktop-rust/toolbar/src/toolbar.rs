@@ -2,7 +2,7 @@ use crate::{
     actions::{self, work_area},
     app::{own_name, wide, App},
     art::{self, Sprite},
-    guard, studio,
+    guard, hotkeys, studio,
     update::{self, Home, Step},
     upgrade,
 };
@@ -100,11 +100,14 @@ fn local(param: LPARAM) -> POINT {
     }
 }
 
+/// The bar on the screen, or null.
+pub fn window() -> HWND {
+    unsafe { FindWindowW(class().as_ptr(), null()) }
+}
+
 pub fn reveal() -> bool {
-    unsafe {
-        let win = FindWindowW(class().as_ptr(), null());
-        !win.is_null() && PostMessageW(win, REVEAL, 0, 0) != 0
-    }
+    let win = window();
+    !win.is_null() && unsafe { PostMessageW(win, REVEAL, 0, 0) } != 0
 }
 
 /// The bars that exist, with the process each of them belongs to.
@@ -252,21 +255,6 @@ impl Tray {
         Shell_NotifyIconW(NIM_ADD, &icon);
         Tray(icon)
     }
-
-    unsafe fn tell(&self, text: &str) {
-        let mut note = self.0;
-        note.uFlags = NIF_INFO;
-        note.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
-        let copy = |target: &mut [u16], text: &str| {
-            let room = target.len() - 1;
-            for (to, from) in target[..room].iter_mut().zip(text.encode_utf16()) {
-                *to = from;
-            }
-        };
-        copy(&mut note.szInfoTitle, "桌面小工具");
-        copy(&mut note.szInfo, text);
-        Shell_NotifyIconW(NIM_MODIFY, &note);
-    }
 }
 impl Drop for Tray {
     fn drop(&mut self) {
@@ -275,6 +263,27 @@ impl Drop for Tray {
             DestroyIcon(self.0.hIcon);
         }
     }
+}
+
+/// Shows a note beside the icon in the tray.
+pub fn tell(text: &str) {
+    let mut note = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window(),
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    let copy = |target: &mut [u16], text: &str| {
+        let room = target.len() - 1;
+        for (to, from) in target[..room].iter_mut().zip(text.encode_utf16()) {
+            *to = from;
+        }
+    };
+    copy(&mut note.szInfoTitle, "桌面小工具");
+    copy(&mut note.szInfo, text);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &note) };
 }
 
 unsafe fn popup(bar: &Bar) -> i32 {
@@ -306,6 +315,7 @@ unsafe fn popup(bar: &Bar) -> i32 {
         };
         AppendMenuW(menu, flags, 5, wide(label).as_ptr());
     }
+    AppendMenuW(menu, MF_STRING, 6, w!("Claude / Codex 快捷键…"));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, 3, w!("退出悬浮按钮"));
     let p = cursor();
@@ -446,8 +456,8 @@ impl Bar {
         if updates.looked.is_none_or(|at| at.elapsed() >= pause()) {
             updates.looked = Some(Instant::now());
             updates.next = updates.home.next();
-            if let (Some(text), Some(tray)) = (updates.home.notice(), &self.tray) {
-                unsafe { tray.tell(&text) };
+            if let Some(text) = updates.home.notice() {
+                tell(&text);
             }
         }
         if !self.auto_update {
@@ -637,6 +647,7 @@ impl Bar {
                             }
                             self.save();
                         }
+                        6 => hotkeys::choose(),
                         _ => {}
                     }
                 }
@@ -828,8 +839,9 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
         } else {
             bar.restore();
             guard::start();
+            bar.tray = Some(Tray::new(win, &bar.app));
+            hotkeys::start(bar.app.clone());
         }
-        bar.tray = (!test).then(|| Tray::new(win, &bar.app));
         let taskbar = RegisterWindowMessageW(w!("TaskbarCreated"));
         if SetTimer(win, RECOVER, if test { 15 } else { 3000 }, None) == 0 {
             return Err("计时器启动失败".into());

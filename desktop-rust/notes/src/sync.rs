@@ -331,7 +331,7 @@ impl State {
         }
         // The grammar books are blobs too, but of their own kind.
         let books: HashSet<String> = grammar::ids(server.key());
-        pending.retain(|id| !books.contains(id));
+        pending.retain(|id| id != crate::stocks::BLOB && !books.contains(id));
 
         let mut busy = false;
         let mut versions: BTreeMap<(String, String), Version> = BTreeMap::new();

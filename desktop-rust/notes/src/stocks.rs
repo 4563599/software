@@ -1,13 +1,20 @@
-//! Local CLS reports. Only the selected date is sent to the focus service.
+//! CLS reports. Only dates are sent to the focus service; the notes server sees ciphertext.
 use calamine::{open_workbook, Data, Reader, Xlsx};
-use chrono::{Duration, Local, NaiveDate};
+use chrono::{Duration, FixedOffset, NaiveDate, Utc};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-#[derive(serde::Serialize)]
+use crate::{blobs, files, relay::Relay, store::Store, sync::Credentials};
+use axum::http::Method;
+
+// One rolling snapshot per vault. The blob store scopes ids to the authenticated owner.
+pub const BLOB: &str = "22d5f872-9c0a-48d8-99cf-a6ecf0a4ba56";
+
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Stock {
     name: String,
     code: String,
@@ -17,7 +24,7 @@ struct Stock {
     reasons: Vec<String>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Section {
     title: String,
     attribution: String,
@@ -117,26 +124,58 @@ fn days(today: NaiveDate) -> impl Iterator<Item = String> {
     (0..7).map(move |n| (today - Duration::days(n)).format("%Y%m%d").to_string())
 }
 
-fn reports(root: &Path, today: NaiveDate, read: impl Fn(&Path) -> Option<Vec<Section>>) -> Value {
+#[derive(Deserialize, Serialize, PartialEq)]
+struct Report {
+    date: String,
+    edition: String,
+    time: Option<String>,
+    modified: u64,
+    sections: Vec<Section>,
+    focus: Option<Selection>,
+}
+
+fn china() -> FixedOffset {
+    FixedOffset::east_opt(8 * 3600).unwrap()
+}
+
+fn root() -> PathBuf {
+    super::env_path("TNOTES_STOCK_DIR").unwrap_or_else(|| r"C:\stock\python\涨停分析".into())
+}
+
+fn book(root: &Path, day: &str, edition: &str) -> PathBuf {
+    root.join(day)
+        .join(edition)
+        .join(format!("涨停分析_{edition}.xlsx"))
+}
+
+fn reports(
+    root: &Path,
+    today: NaiveDate,
+    read: impl Fn(&Path) -> Option<Vec<Section>>,
+) -> Vec<Report> {
     let mut week = vec![];
     for day in days(today) {
         for edition in ["收盘", "午间"] {
-            let path = root
-                .join(&day)
-                .join(edition)
-                .join(format!("涨停分析_{edition}.xlsx"));
+            let path = book(root, &day, edition);
             if let Some(sections) = read(&path) {
-                let time = path.metadata().and_then(|m| m.modified()).ok().map(|v| {
-                    chrono::DateTime::<Local>::from(v)
-                        .format("%H:%M")
-                        .to_string()
+                let stamp = path
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(chrono::DateTime::<Utc>::from);
+                week.push(Report {
+                    date: day,
+                    edition: edition.into(),
+                    sections,
+                    focus: None,
+                    modified: stamp.map_or(0, |t| t.timestamp_millis().max(0) as u64),
+                    time: stamp.map(|t| t.with_timezone(&china()).format("%H:%M").to_string()),
                 });
-                week.push(json!({"date":day,"edition":edition,"time":time,"sections":sections}));
                 break;
             }
         }
     }
-    json!({"days":week,"available":root.is_dir()})
+    week
 }
 
 #[derive(Deserialize)]
@@ -150,22 +189,33 @@ struct Focus {
 struct Groups {
     yi_yin_yi_yang_10d: Vec<Match>,
 }
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Match {
     code: String,
     #[serde(rename = "body_center_ma5_avg_pct_10d")]
     distance: Option<f64>,
 }
 
-fn parse_matches(body: &[u8], day: &str) -> Option<Value> {
+#[derive(Deserialize, Serialize, PartialEq)]
+struct Selection {
+    date: String,
+    updated: Option<String>,
+    matches: Vec<Match>,
+}
+
+fn parse_matches(body: &[u8], day: &str) -> Option<Selection> {
     let focus: Focus = serde_json::from_slice(body).ok()?;
     if !focus.success || focus.date.replace('-', "") != day {
         return None;
     }
-    Some(json!({"date":day,"updated":focus.updated_at,"matches":focus.groups.yi_yin_yi_yang_10d}))
+    Some(Selection {
+        date: day.into(),
+        updated: focus.updated_at,
+        matches: focus.groups.yi_yin_yi_yang_10d,
+    })
 }
 
-async fn matches(day: &str) -> Option<Value> {
+async fn matches(day: &str) -> Option<Selection> {
     let url = format!("http://175.24.178.113:9000/api/pz1/focus?page=3&date={day}");
     let mut response = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -193,8 +243,226 @@ async fn matches(day: &str) -> Option<Value> {
     .ok()?
 }
 
-pub async fn page(query: Option<&str>) -> super::ApiResult {
-    let today = Local::now().date_naive();
+fn merge(today: NaiveDate, remote: Vec<Report>, local: Vec<Report>) -> Vec<Report> {
+    let mut by_day: HashMap<_, Report> = HashMap::new();
+    for report in remote.into_iter().chain(local) {
+        let rank = |r: &Report| (r.edition == "收盘", r.modified);
+        if by_day
+            .get(&report.date)
+            .is_none_or(|old| rank(&report) > rank(old))
+        {
+            by_day.insert(report.date.clone(), report);
+        }
+    }
+    days(today)
+        .filter_map(|date| by_day.remove(&date))
+        .collect()
+}
+
+fn attach(report: &mut Report, mut selection: Selection) {
+    let codes: HashSet<_> = report
+        .sections
+        .iter()
+        .flat_map(|s| s.rows.iter().map(|r| r.code.as_str()))
+        .collect();
+    selection
+        .matches
+        .retain(|m| codes.contains(m.code.as_str()));
+    report.focus = Some(selection);
+}
+
+fn binding(login: &Credentials) -> String {
+    format!("tnotes-stocker-v1:{}", login.vault)
+}
+
+fn decode(login: &Credentials, data: &Value) -> Option<Vec<Report>> {
+    use std::io::Read;
+    let gzip = blobs::open_envelope(&login.key, &binding(login), &data["envelope"])?;
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(&gzip[..])
+        .take(4_194_305)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 4_194_304 {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn encode(login: &Credentials, week: &[Report], base: u64) -> Result<Value, &'static str> {
+    let plain = serde_json::to_vec(week).map_err(|_| "报表编码失败")?;
+    let gzip = files::gzip(&plain, flate2::Compression::default()).map_err(|_| "报表压缩失败")?;
+    if plain.len() > 4_194_304 || gzip.len() > blobs::SLICE {
+        return Err("本周报表过大，保留上次同步版本");
+    }
+    let envelope =
+        blobs::envelope(&login.key, &binding(login), &gzip).map_err(|_| "报表加密失败")?;
+    Ok(json!({"id":BLOB,"base":base,"envelope":envelope}))
+}
+
+pub fn cloud_path() -> String {
+    format!("/v1/blobs?id={BLOB}")
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct Upload {
+    problem: Option<&'static str>,
+    revision: Option<u64>,
+    pending_days: usize,
+}
+
+async fn save_week(
+    relay: &Relay,
+    login: &Credentials,
+    token: &str,
+    week: &[Report],
+    base: u64,
+) -> Result<u64, &'static str> {
+    // On conflict the next pass reads and merges again. Never overwrite a newer revision blindly.
+    let body = encode(login, week, base)?;
+    let (status, response) = relay
+        .call(Method::PUT, "/v1/blobs", Some(&body), Some(token))
+        .await
+        .map_err(|_| "上传暂时失败，稍后重试")?;
+    match status {
+        200 if response["id"] == BLOB => response["rev"]
+            .as_u64()
+            .filter(|&r| r > base)
+            .ok_or("未收到同步确认"),
+        409 => Err("其他电脑已更新，稍后重新合并"),
+        413 => Err("同步空间不足，保留上次同步版本"),
+        _ => Err("同步服务器暂不可用，稍后重试"),
+    }
+}
+
+async fn publish(
+    relay: &Relay,
+    login: Credentials,
+    today: NaiveDate,
+    local: Vec<Report>,
+) -> Result<Upload, &'static str> {
+    let unavailable = "同步服务器暂不可用，稍后重试";
+    let auth = json!({"name":login.name, "auth":login.auth});
+    let (status, data) = relay
+        .call(Method::POST, "/v1/login", Some(&auth), None)
+        .await
+        .map_err(|_| unavailable)?;
+    if status != 200 {
+        return Err("同步登录失败，请检查随手记登录状态");
+    }
+    let token = data["token"].as_str().ok_or(unavailable)?;
+    let (status, remote) = relay
+        .call(Method::GET, &cloud_path(), None, Some(token))
+        .await
+        .map_err(|_| unavailable)?;
+    let (mut base, old) = match status {
+        404 => (0, vec![]),
+        200 if remote["id"] == BLOB => (
+            remote["rev"]
+                .as_u64()
+                .filter(|&n| n > 0)
+                .ok_or(unavailable)?,
+            decode(&login, &remote).ok_or("云端报表校验失败，未覆盖")?,
+        ),
+        _ => return Err(unavailable),
+    };
+    let before = serde_json::to_vec(&old).map_err(|_| unavailable)?;
+    let mut week = merge(today, old, local);
+    // Make the report available even if the separate focus service is slow or down.
+    if serde_json::to_vec(&week).map_err(|_| unavailable)? != before {
+        base = save_week(relay, &login, token, &week, base).await?;
+    }
+    let mut changed = false;
+    let latest = today.format("%Y%m%d").to_string();
+    for report in &mut week {
+        if report.focus.is_none() || report.date == latest {
+            if let Some(selection) = matches(&report.date).await {
+                let prior = report.focus.take();
+                attach(report, selection);
+                changed |= report.focus != prior;
+            }
+        }
+    }
+    if changed {
+        base = save_week(relay, &login, token, &week, base).await?;
+    }
+    Ok(Upload {
+        revision: Some(base),
+        problem: None,
+        pending_days: week.iter().filter(|r| r.focus.is_none()).count(),
+    })
+}
+
+// Only a machine with source files publishes. No dependency on the AI archive drive or an open window.
+pub fn start(store: Arc<Mutex<Store>>, relay: Arc<Relay>) -> tokio::sync::watch::Receiver<Upload> {
+    let (status, reader) = tokio::sync::watch::channel(Upload::default());
+    tokio::spawn(async move {
+        use tokio::time::{sleep, Instant};
+        let mut last = None;
+        let mut next = Instant::now();
+        let root = root();
+        loop {
+            sleep(std::time::Duration::from_secs(if last.is_none() {
+                5
+            } else {
+                30
+            }))
+            .await;
+            let today = Utc::now().with_timezone(&china()).date_naive();
+            let mut stamps = vec![];
+            for day in days(today) {
+                for edition in ["收盘", "午间"] {
+                    let path = book(&root, &day, edition);
+                    if let Ok(meta) = path.metadata() {
+                        stamps.push((path, files::stamp(&meta)));
+                    }
+                }
+            }
+            let empty = stamps.is_empty();
+            let signature = (today, stamps);
+            let changed = last.as_ref() != Some(&signature);
+            last = Some(signature);
+            if empty {
+                status.send_replace(Upload::default());
+                continue;
+            }
+            if !changed && Instant::now() < next {
+                continue;
+            }
+            let dir = root.clone();
+            let store = store.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                let login = store
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .credentials()?;
+                Ok((login, reports(&dir, today, read_book)))
+            })
+            .await;
+            let result = match read {
+                Ok(Ok((login, week))) if !week.is_empty() => {
+                    publish(&relay, login, today, week).await
+                }
+                Ok(Err(problem)) => Err(problem),
+                _ => Err("本机报表暂不可读"),
+            };
+            let seconds = match result {
+                Ok(info) if info.pending_days == 0 => 3600,
+                Ok(_) => 600,
+                Err(_) => 60,
+            };
+            status.send_replace(result.unwrap_or_else(|problem| Upload {
+                problem: Some(problem),
+                ..Upload::default()
+            }));
+            next = Instant::now() + std::time::Duration::from_secs(seconds);
+        }
+    });
+    reader
+}
+
+pub async fn page(query: Option<&str>, upload: Upload) -> super::ApiResult {
+    let today = Utc::now().with_timezone(&china()).date_naive();
     if let Some(query) = query {
         let Some(day) = query
             .strip_prefix("date=")
@@ -203,13 +471,18 @@ pub async fn page(query: Option<&str>) -> super::ApiResult {
             return Ok(super::error(400, "日期不在最近一周内"));
         };
         return Ok(match matches(day).await {
-            Some(data) => super::reply(200, &data),
+            Some(data) => super::reply(200, &json!(data)),
             None => super::error(503, "同日选股数据暂不可用"),
         });
     }
-    let root =
-        super::env_path("TNOTES_STOCK_DIR").unwrap_or_else(|| r"C:\stock\python\涨停分析".into());
-    let data = tokio::task::spawn_blocking(move || reports(&root, today, read_book)).await?;
+    let root = root();
+    let data = tokio::task::spawn_blocking(move || {
+        json!({
+            "days":reports(&root, today, read_book), "available":root.is_dir(),
+            "dates":days(today).collect::<Vec<_>>(), "upload":upload
+        })
+    })
+    .await?;
     Ok(super::reply(200, &data))
 }
 
@@ -267,11 +540,10 @@ mod tests {
                 Some(extract([row("2101", "机器人").as_slice()].into_iter()))
             },
         );
-        let days = data["days"].as_array().unwrap();
-        assert_eq!(days.len(), 7);
-        assert_eq!(days[0]["edition"], "收盘");
-        assert_eq!(days[1]["edition"], "午间");
-        assert_eq!(days[6]["date"], "20261219");
+        assert_eq!(data.len(), 7);
+        assert_eq!(data[0].edition, "收盘");
+        assert_eq!(data[1].edition, "午间");
+        assert_eq!(data[6].date, "20261219");
     }
 
     #[test]
@@ -279,6 +551,66 @@ mod tests {
         let input=br#"{"success":true,"date":"2026-12-24","groups":{"yi_yin_yi_yang_10d":[{"code":"000001"}]}}"#;
         assert!(parse_matches(input, "20261225").is_none());
         let data = parse_matches(input, "20261224").unwrap();
-        assert!(data["matches"][0]["body_center_ma5_avg_pct_10d"].is_null());
+        assert!(data.matches[0].distance.is_none());
+    }
+
+    fn report(date: &str, edition: &str, modified: u64) -> Report {
+        Report {
+            date: date.into(),
+            edition: edition.into(),
+            modified,
+            time: None,
+            focus: None,
+            sections: extract([row("2101", "机器人").as_slice()].into_iter()),
+        }
+    }
+
+    #[test]
+    fn merge_keeps_cloud_only_days_and_never_replaces_close_with_noon() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let remote = vec![
+            report("20261218", "收盘", 9),
+            report("20261219", "收盘", 1),
+            report("20261223", "收盘", 3),
+            report("20261224", "收盘", 1),
+            report("20261225", "午间", 1),
+        ];
+        let local = vec![
+            report("20261223", "收盘", 2),
+            report("20261224", "午间", 9),
+            report("20261225", "收盘", 2),
+        ];
+        let week = merge(today, remote, local);
+        assert_eq!(week.len(), 4);
+        assert!(week.iter().all(|r| r.edition == "收盘"));
+        assert_eq!(week[0].date, "20261225");
+        assert_eq!(week[2].modified, 3);
+        assert_eq!(week[3].date, "20261219");
+        let week = merge(today, week, vec![report("20261225", "收盘", 4)]);
+        assert_eq!(week[0].modified, 4);
+    }
+
+    #[test]
+    fn snapshot_is_vault_bound_and_only_keeps_reported_picks() {
+        let mut day = report("20261225", "收盘", 2);
+        let focus = br#"{"success":true,"date":"20261225","groups":{"yi_yin_yi_yang_10d":[{"code":"002101","body_center_ma5_avg_pct_10d":2.5},{"code":"000001"}]}}"#;
+        attach(&mut day, parse_matches(focus, "20261225").unwrap());
+        let mut login = Credentials {
+            key: crate::sync::tests::key(),
+            auth: String::new(),
+            name: String::new(),
+            vault: "first".into(),
+        };
+        let week = vec![day];
+        let data = encode(&login, &week, 5).unwrap();
+        assert_eq!(data["base"], 5);
+        assert!(!data.to_string().contains("机器人"));
+        let copy = decode(&login, &data).unwrap();
+        assert!(week == copy);
+        let selected = &copy[0].focus.as_ref().unwrap().matches;
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].distance, Some(2.5));
+        login.vault = "other".into();
+        assert!(decode(&login, &data).is_none());
     }
 }

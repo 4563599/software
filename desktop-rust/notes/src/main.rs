@@ -50,6 +50,7 @@ struct Backend {
     enrollment: PathBuf,
     store: Arc<Mutex<Store>>,
     relay: Option<Arc<Relay>>,
+    stock_status: Option<tokio::sync::watch::Receiver<stocks::Upload>>,
     worker: Option<Worker>,
     #[cfg(windows)]
     share: Option<Share>,
@@ -183,7 +184,21 @@ impl Backend {
             ));
         }
         if path == "/api/stocks" && method == Method::GET {
-            return stocks::page(parts.uri.query()).await;
+            let upload = self
+                .stock_status
+                .as_ref()
+                .map(|s| *s.borrow())
+                .unwrap_or_default();
+            return stocks::page(parts.uri.query(), upload).await;
+        }
+        if path == "/api/stocks/cloud" && method == Method::GET {
+            let Some(relay) = &self.relay else {
+                return Ok(error(503, "服务器尚未配置"));
+            };
+            let uri = stocks::cloud_path().parse().expect("static stocker path");
+            return relay
+                .send(method, &uri, headers.get(header::AUTHORIZATION), None)
+                .await;
         }
         let page = match path {
             "/api/grammar" => Some((Page::Lessons, r#"{"lessons":[],"updating":false}"#)),
@@ -227,6 +242,24 @@ impl Backend {
             });
         }
         match path {
+            "/api/stocks/cloud" if *method == Method::PUT => {
+                let Some(relay) = &self.relay else {
+                    return Ok(error(503, "服务器尚未配置"));
+                };
+                let Some(base) = input["base"].as_u64() else {
+                    return Ok(error(400, "无效的报表版本"));
+                };
+                let body = json!({"id":stocks::BLOB,"base":base,"envelope":input["envelope"]});
+                let uri = "/v1/blobs".parse().expect("static blob path");
+                relay
+                    .send(
+                        method,
+                        &uri,
+                        headers.get(header::AUTHORIZATION),
+                        Some(serde_json::to_vec(&body)?),
+                    )
+                    .await
+            }
             "/api/session" | "/api/backup" | "/api/cache" => {
                 let store = self.store.clone();
                 let method = method.clone();
@@ -334,6 +367,10 @@ async fn run() -> io::Result<()> {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let store = Arc::new(Mutex::new(Store::load(data.clone(), backup)?));
+    let stock_status = relay
+        .as_ref()
+        .filter(|_| normal || env_path("TNOTES_STOCK_DIR").is_some())
+        .map(|relay| stocks::start(store.clone(), relay.clone()));
     let worker = if normal || env_path("TNOTES_AI_RECORDS").is_some() {
         Some(Worker::start(store.clone(), relay.clone()))
     } else {
@@ -353,6 +390,7 @@ async fn run() -> io::Result<()> {
         web: client.join("web"),
         open_log: env_path("TNOTES_OPEN_LOG"),
         enrollment: data.join("enrollment.once"),
+        stock_status,
         relay,
         worker,
         #[cfg(windows)]

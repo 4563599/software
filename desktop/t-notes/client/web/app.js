@@ -166,10 +166,13 @@ async function syncInner(manual=false,retried=false){
   lastSyncError='';settleErrors('sync');
   status(pending()?String(pending())+' 条等待同步':'已同步 · '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
   if(conflicts)notice('已保留 '+conflicts+' 个冲突副本，请在资料库中核对。','keep');
+  // Do not hold up note edits while a market feed is slow.
+  stockView?.sync(manual);
   void takeRounds();
  } catch(e){
   if(keys!==mine)return;
   if(e.status===401){token=null;if(!retried)return syncInner(manual,true);}
+  stockView?.offline();
   status(pending()?'离线 · '+pending()+' 条待同步':'同步未完成');
   // The background check repeats every 30 seconds; show an unchanged failure again only when the user asked for a sync.
   if(manual||e.message!==lastSyncError)notice(e.message,'error','sync');
@@ -1457,7 +1460,18 @@ for(let attempt=1;;attempt++){
   config=await api('/api/config');cache=await api('/api/cache');
   if(config.stocks){
    const {createStockView}=await import('./stocks.js');
-   stockView=createStockView($('stock-page'),api);
+   stockView=createStockView($('stock-page'),api,()=>{
+    if(!config.remote||!keys)return null;
+    const mine=keys;
+    return {vault:profile().id,key:mine.key,remembered,read:async()=>{
+     if(!token)await (syncing||sync());
+     if(keys!==mine||!token)throw loggedOut;
+     return api('/api/stocks/cloud');
+    },write:body=>{
+     if(keys!==mine||!token)throw loggedOut;
+     return api('/api/stocks/cloud',{method:'PUT',body});
+    }};
+   });
    document.querySelector('[data-filter="stocks"]').hidden=false;
    const quick=document.createElement('button');quick.textContent='stocker';
    quick.onclick=()=>chooseCategory('stocks');

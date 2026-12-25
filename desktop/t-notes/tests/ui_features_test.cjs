@@ -521,7 +521,7 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   await f.locator('#auth-submit').click();await f.locator('#workspace').waitFor({state:'visible',timeout:20000});
   await addRecord(f,'Plain note',async()=>{await f.locator('#body').fill('不是配置');});
   const order=await f.evaluate(()=>['[data-quick-filter]','[data-filter]','#kind option'].map(selector=>[...document.querySelectorAll(selector)].map(el=>el.dataset.quickFilter||el.dataset.filter||el.value).join(',')));
-  assert(JSON.stringify(order)===JSON.stringify(['all,note,prompt,password,config,todo,question,grammar,pinned','all,note,prompt,password,config,todo,question,grammar,pinned,trash','note,prompt,password,config,todo,question']),'配置 is not before 待办: '+JSON.stringify(order));
+  assert(JSON.stringify(order)===JSON.stringify(['all,note,prompt,password,config,todo,question,grammar,pinned','all,note,prompt,password,config,todo,question,grammar,stocks,pinned,trash','note,prompt,password,config,todo,question']),'配置 is not before 待办: '+JSON.stringify(order));
   assert(await f.evaluate(()=>document.getElementById('format-row').hidden&&document.getElementById('note-row').hidden),'A note shows the config fields');
   await f.locator('[data-quick-filter="config"]').click();
   assert(await f.locator('#quick-title').textContent()==='配置'&&await rows(f)===0,'The config list is not empty at first');

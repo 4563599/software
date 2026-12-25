@@ -56,6 +56,7 @@ try {
         Install = $null
         Account = $null
         More = $null
+        RemoteMenu = $null
         AaptPath = $null
         Cancel = $false
         Quit = $false
@@ -100,6 +101,7 @@ try {
         StackClass = New-Object System.Drawing.Font('Consolas', 8.5)
         Badge = New-Object System.Drawing.Font($uiFont, 8)
         DropIcon = New-Object System.Drawing.Font('Segoe MDL2 Assets', 22)
+        TileSetup = New-Object System.Drawing.Font('Segoe MDL2 Assets', 11)
     }
     $glyphs = [pscustomobject]@{
         Phone = [string][char]0xE8EA
@@ -119,6 +121,8 @@ try {
         Timeline = [string][char]0xE81C
         Power = [string][char]0xE7E8
         More = [string][char]0xE712
+        Remote = [string][char]0xE8AF
+        Settings = [string][char]0xE713
     }
     $doubleBuffered = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic, Instance')
     $newline = [Environment]::NewLine
@@ -298,6 +302,12 @@ try {
                     $track.Dispose()
                 }
             }
+            if ($null -ne $tile.Setup) {
+                # A gear at the right end, for a tile whose click needs something set beforehand.
+                $width -= 28
+                $gear = if (-not $enabled) { $theme.Disabled } elseif ($tile.SetupHover) { $theme.Accent } else { $theme.Muted }
+                [System.Windows.Forms.TextRenderer]::DrawText($graphics, $glyphs.Settings, $fonts.TileSetup, [System.Drawing.Rectangle]::new($sender.Width - 40, 0, 32, $sender.Height), $gear, $centered)
+            }
             $middle = [int]($sender.Height / 2)
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Title, $fonts.TileTitle, [System.Drawing.Rectangle]::new($left, $middle - 22, $width, 22), $(if ($enabled) { $theme.Text } else { $theme.Disabled }), $line)
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Hint, $fonts.TileHint, [System.Drawing.Rectangle]::new($left, $middle + 1, $width, 20), $(if ($enabled) { $theme.Muted } else { $theme.Disabled }), $line)
@@ -312,20 +322,36 @@ try {
 
     function New-ActionTile {
         # On: $true or $false draws a switch in that position; without it the tile is a plain button.
-        param([string]$Glyph, [string]$Title, [string]$Hint, [scriptblock]$Action, $On = $null)
+        # Setup: what the gear at the right end does, and a right-click anywhere on the tile; without it no gear.
+        param([string]$Glyph, [string]$Title, [string]$Hint, [scriptblock]$Action, $On = $null, [scriptblock]$Setup = $null)
 
         $panel = New-Object System.Windows.Forms.Panel
         $panel.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action; On = $On }
+        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action; On = $On; Setup = $Setup; SetupHover = $false }
         $doubleBuffered.SetValue($panel, $true, $null)
         $panel.Add_Paint($tilePaint)
         $panel.Add_MouseEnter({ param($sender, $eventArgs) $sender.Tag.Hover = $true; $sender.Invalidate() })
-        $panel.Add_MouseLeave({ param($sender, $eventArgs) $sender.Tag.Hover = $false; $sender.Invalidate() })
+        $panel.Add_MouseLeave({ param($sender, $eventArgs) $sender.Tag.Hover = $false; $sender.Tag.SetupHover = $false; $sender.Invalidate() })
+        if ($null -ne $Setup) {
+            $panel.Add_MouseMove({
+                param($sender, $eventArgs)
+                $over = $eventArgs.X -ge $sender.Width - 44
+                if ($over -ne $sender.Tag.SetupHover) {
+                    $sender.Tag.SetupHover = $over
+                    $sender.Invalidate()
+                }
+            })
+        }
         $panel.Add_EnabledChanged({ param($sender, $eventArgs) $sender.Invalidate() })
         $panel.Add_Click({
             param($sender, $eventArgs)
             if ($sender.Enabled -and -not $state.Busy) {
-                & $sender.Tag.Action
+                if ($null -ne $sender.Tag.Setup -and ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Right -or $eventArgs.X -ge $sender.Width - 44)) {
+                    & $sender.Tag.Setup
+                }
+                else {
+                    & $sender.Tag.Action
+                }
             }
         })
         return $panel
@@ -487,9 +513,12 @@ try {
     $refreshButton = New-SmallButton -Text $T.Refresh
 
     # Pairs: the app on screen, installing and building, screenshots, Bluetooth logs, the two log analyzers and under
-    # them, on a row of its own, the combined log of both; then the installer account and the AI records. Last, on a row
-    # of its own as well, what is seldom needed and has a window of its own.
+    # them, on a row of its own, the combined log of both; then the installer account and the AI records. Last the
+    # remote connection to another computer, and what is seldom needed and has a window of its own.
     $combinedTile = New-ActionTile -Glyph $glyphs.Timeline -Title $T.CombinedLog -Hint $T.CombinedLogHint -Action { Invoke-DevAction -Title $T.CombinedLog -Body { Open-CombinedLog } }
+    $remoteTile = New-ActionTile -Glyph $glyphs.Remote -Title $T.Remote -Hint $T.RemoteHintNone -Action { Connect-RemoteComputer } -Setup { Open-RemoteSettings }
+    $mainTips = New-Object System.Windows.Forms.ToolTip
+    $mainTips.SetToolTip($remoteTile, $T.RemoteTip)
     $tiles = @(
         (New-ActionTile -Glyph $glyphs.Phone -Title $T.Activity -Hint $T.ActivityHint -Action { Invoke-DevAction -Title $T.Activity -Body { Invoke-ActivityCheck } }),
         (New-ActionTile -Glyph $glyphs.Layers -Title $T.TaskStacks -Hint $T.TaskStacksHint -Action { Invoke-DevAction -Title $T.TaskStacks -Body { Open-TaskWindow } }),
@@ -504,6 +533,7 @@ try {
         $combinedTile,
         (New-ActionTile -Glyph $glyphs.Account -Title $T.AccountTitle -Hint $T.AccountHint -Action { Open-AccountWindow }),
         (New-ActionTile -Glyph $glyphs.Chat -Title $T.AiRecords -Hint $T.AiRecordsHint -Action { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } }),
+        $remoteTile,
         (New-ActionTile -Glyph $glyphs.More -Title $T.More -Hint $T.MoreHint -Action { Open-MoreWindow })
     )
 
@@ -544,6 +574,7 @@ try {
     $statusLabel.ForeColor = $theme.Muted
     $statusLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
     $statusLabel.AutoEllipsis = $true
+    $statusLabel.UseMnemonic = $false
     $statusLabel.Text = $T.Ready
     $clearButton = New-SmallButton -Text $T.Clear
     # Shown in place of "clear" while a long screenshot is being taken.
@@ -4034,6 +4065,313 @@ try {
         $window.Form.Activate()
         Update-AccountWindow
     }
+    # ---------------- Remote connection (RustDesk) ----------------
+
+    function Save-RemoteComputers {
+        param([object[]]$Computers = @())
+
+        $settings.RemoteComputers = [object[]]@($Computers)
+        try { Save-DevToolsSettings -Path $settingsPath -Settings $settings }
+        catch {
+            $message = $T.RemoteNotSaved -f $_.Exception.Message
+            Write-Result -Title $T.Remote -Lines @($message) -Success $false -Summary $message
+        }
+        Update-RemoteTile
+    }
+
+    function Get-RemoteLabel {
+        param($Computer)
+
+        if ($Computer.Name) { return $Computer.Name }
+        return (Format-RemoteId -Id $Computer.Id)
+    }
+
+    function Update-RemoteTile {
+        $computers = @($settings.RemoteComputers | Where-Object { $null -ne $_ })
+        $remoteTile.Tag.Hint = switch ($computers.Count) {
+            0 { $T.RemoteHintNone }
+            1 { $T.RemoteHintOne -f (Get-RemoteLabel -Computer $computers[0]) }
+            default { $T.RemoteHintMany -f $computers.Count }
+        }
+        $remoteTile.Invalidate()
+    }
+
+    function Import-RemoteShortcuts {
+        # Until a computer has been saved here, those of the RustDesk shortcuts on the desktop are taken over.
+        if ($null -eq $settings.RemoteComputers) {
+            $found = @(Read-RemoteShortcuts)
+            if ($found.Count -gt 0) { Save-RemoteComputers -Computers $found }
+        }
+        Update-RemoteTile
+    }
+
+    function Start-RemoteComputer {
+        param($Computer)
+
+        $program = Find-RustDesk
+        if (-not $program) {
+            Write-Result -Title $T.Remote -Lines @($T.RemoteMissing) -Success $false -Summary $T.RemoteMissing
+            return
+        }
+        $label = Get-RemoteLabel -Computer $Computer
+        try {
+            Start-Process -FilePath $program -ArgumentList (ConvertTo-ProcessArgumentString -Arguments (Get-RustDeskArguments -Computer $Computer)) -WorkingDirectory (Split-Path -Parent $program)
+        }
+        catch {
+            $message = $T.RemoteFailed -f $_.Exception.Message
+            Write-Result -Title $T.Remote -Lines @($message) -Success $false -Summary $message
+            return
+        }
+        # Whether the other computer answers is seen in RustDesk's own window, so this is not called a success.
+        $lines = @(
+            (New-ResultLine -Label $T.RemoteComputer -Value $label -Style Strong),
+            (New-ResultLine -Label $T.LabelNote -Value $T.RemotePassword)
+        )
+        Write-Result -Title $T.Remote -Lines $lines -Success $true -Summary ($T.RemoteStarted -f $label) -Word $T.RemoteOpened
+    }
+
+    function Connect-RemoteComputer {
+        # One computer is connected to at once, several are offered in a menu, none are asked for.
+        Import-RemoteShortcuts
+        $computers = @($settings.RemoteComputers | Where-Object { $null -ne $_ })
+        if ($computers.Count -eq 0) {
+            if (-not (Open-RemoteSettings -Connect)) { return }
+            $computers = @($settings.RemoteComputers)
+        }
+        if ($computers.Count -eq 1) {
+            Invoke-DevAction -Title $T.Remote -Body { Start-RemoteComputer -Computer $computers[0] }
+            return
+        }
+        if ($null -eq $state.RemoteMenu) {
+            $state.RemoteMenu = New-Object System.Windows.Forms.ContextMenuStrip
+            $state.RemoteMenu.Font = $fonts.Body
+            $state.RemoteMenu.ShowImageMargin = $false
+        }
+        $menu = $state.RemoteMenu
+        $menu.Items.Clear()
+        foreach ($computer in $computers) {
+            $item = $menu.Items.Add((Get-RemoteLabel -Computer $computer).Replace('&', '&&'))
+            $item.Tag = $computer
+            if ($computer.Name) { $item.ShortcutKeyDisplayString = Format-RemoteId -Id $computer.Id }
+            $item.Add_Click({
+                param($sender, $eventArgs)
+                Invoke-DevAction -Title $T.Remote -Body { Start-RemoteComputer -Computer $sender.Tag }
+            })
+        }
+        [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+        $menu.Items.Add($T.RemoteSettings).Add_Click({ [void](Open-RemoteSettings) })
+        $menu.Show($remoteTile, (New-Object System.Drawing.Point(0, $remoteTile.Height)))
+    }
+
+    function Get-RemoteEntryText {
+        # An entry of the settings window, which may still be half typed.
+        param($Entry)
+
+        if ($Entry.Name.Trim()) { return $Entry.Name.Trim() }
+        if ($Entry.Id.Trim()) { return (Format-RemoteId -Id ($Entry.Id -replace '\s', '')) }
+        return $T.RemoteNew
+    }
+
+    function Show-RemoteEntry {
+        param($Editor, [int]$Index)
+
+        # Fills the fields with one entry of the list, without taking that for typing.
+        $Editor.Loading = $true
+        try {
+            $Editor.List.SelectedIndex = $Index
+            $entry = $Editor.Entries[$Index]
+            $Editor.IdBox.Text = $entry.Id
+            $Editor.NameBox.Text = $entry.Name
+            $Editor.RelayBox.Checked = $entry.Relay
+            $Editor.Problem.Text = ''
+        }
+        finally { $Editor.Loading = $false }
+    }
+
+    function Add-RemoteEntry {
+        param($Editor, [string]$Name = '', [string]$Id = '', [bool]$Relay = $false)
+
+        $entry = [pscustomobject]@{ Name = $Name; Id = $Id; Relay = $Relay }
+        $Editor.Entries.Add($entry)
+        [void]$Editor.List.Items.Add((Get-RemoteEntryText -Entry $entry))
+    }
+
+    function Update-RemoteEntry {
+        # What is typed goes to the entry chosen in the list, and shows there.
+        param($Editor)
+
+        $index = $Editor.List.SelectedIndex
+        if ($Editor.Loading -or $index -lt 0) { return }
+        $entry = $Editor.Entries[$index]
+        $entry.Id = $Editor.IdBox.Text
+        $entry.Name = $Editor.NameBox.Text
+        $entry.Relay = $Editor.RelayBox.Checked
+        $Editor.Problem.Text = ''
+        $Editor.Loading = $true
+        try {
+            $Editor.List.Items[$index] = Get-RemoteEntryText -Entry $entry
+            $Editor.List.SelectedIndex = $index
+        }
+        finally { $Editor.Loading = $false }
+    }
+
+    function Save-RemoteEntries {
+        # True when all entries could be saved; the first that could not is shown with the reason.
+        param($Editor)
+
+        $computers = @()
+        for ($index = 0; $index -lt $Editor.Entries.Count; $index++) {
+            $entry = $Editor.Entries[$index]
+            if (-not $entry.Id.Trim() -and -not $entry.Name.Trim()) { continue }
+            $computer = ConvertTo-RemoteComputer -Name $entry.Name -Id $entry.Id -Relay $entry.Relay
+            if ($null -eq $computer) {
+                Show-RemoteEntry -Editor $Editor -Index $index
+                $Editor.Problem.Text = if ($entry.Id.Trim()) { $T.RemoteBadId } else { $T.RemoteNoId }
+                [void]$Editor.IdBox.Focus()
+                return $false
+            }
+            $computers += $computer
+        }
+        if ($computers.Count -eq 0 -and $Editor.Connect) {
+            $Editor.Problem.Text = $T.RemoteNoId
+            [void]$Editor.IdBox.Focus()
+            return $false
+        }
+        Save-RemoteComputers -Computers $computers
+        return $true
+    }
+
+    function New-RemoteSettings {
+        param([bool]$Connect)
+
+        $dialog = New-Object System.Windows.Forms.Form
+        $dialog.Text = $T.RemoteSettingsTitle
+        $dialog.Font = $fonts.Body
+        $dialog.BackColor = $theme.Page
+        $dialog.ForeColor = $theme.Text
+        $dialog.Icon = $form.Icon
+        $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $dialog.ShowInTaskbar = $false
+        $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+        $dialog.ClientSize = New-Object System.Drawing.Size(580, 316)
+
+        $help = New-Object System.Windows.Forms.Label
+        $help.Text = $T.RemoteHelp
+        $help.ForeColor = $theme.Muted
+        $help.SetBounds(18, 14, 544, 42)
+
+        $listFrame = New-Object System.Windows.Forms.Panel
+        $listFrame.BackColor = $theme.Border
+        $listFrame.Padding = New-Object System.Windows.Forms.Padding(1)
+        $listFrame.SetBounds(18, 66, 190, 186)
+        $list = New-Object System.Windows.Forms.ListBox
+        $list.BorderStyle = [System.Windows.Forms.BorderStyle]::None
+        $list.IntegralHeight = $false
+        $list.BackColor = $theme.Card
+        $list.ForeColor = $theme.Text
+        $list.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $listFrame.Controls.Add($list)
+        $addButton = New-SmallButton -Text $T.RemoteAdd
+        $addButton.SetBounds(18, 266, 90, 32)
+        $removeButton = New-SmallButton -Text $T.RemoteRemove
+        $removeButton.SetBounds(118, 266, 90, 32)
+
+        $idLabel = New-FieldLabel -Text $T.RemoteId
+        $idLabel.SetBounds(228, 66, 70, 32)
+        $idField = New-InputField
+        $idField.Frame.SetBounds(298, 66, 264, 32)
+        $nameLabel = New-FieldLabel -Text $T.RemoteName
+        $nameLabel.SetBounds(228, 108, 70, 32)
+        $nameField = New-InputField
+        $nameField.Frame.SetBounds(298, 108, 264, 32)
+        $relay = New-Object System.Windows.Forms.CheckBox
+        $relay.Text = $T.RemoteRelay
+        $relay.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $relay.SetBounds(298, 150, 264, 24)
+        $relayNote = New-Object System.Windows.Forms.Label
+        $relayNote.Text = $T.RemoteRelayNote
+        $relayNote.Font = $fonts.TileHint
+        $relayNote.ForeColor = $theme.Muted
+        $relayNote.SetBounds(298, 174, 264, 20)
+        $problem = New-Object System.Windows.Forms.Label
+        $problem.ForeColor = $theme.Error
+        $problem.SetBounds(228, 206, 334, 46)
+
+        $saveButton = New-PrimaryButton -Text $(if ($Connect) { $T.RemoteSaveConnect } else { $T.RemoteSave })
+        $saveButton.SetBounds(356, 266, 100, 32)
+        $cancelButton = New-SmallButton -Text $T.AccountCancel
+        $cancelButton.SetBounds(466, 266, 96, 32)
+        $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+        $dialog.Controls.AddRange([System.Windows.Forms.Control[]]@($help, $idLabel, $idField.Frame, $nameLabel, $nameField.Frame, $relay, $relayNote, $problem, $listFrame, $addButton, $removeButton, $saveButton, $cancelButton))
+        $dialog.AcceptButton = $saveButton
+        $dialog.CancelButton = $cancelButton
+
+        # Entries are copies: nothing changes until they are saved.
+        $editor = [pscustomobject]@{
+            Form = $dialog
+            Entries = (New-Object System.Collections.Generic.List[object])
+            List = $list
+            IdBox = $idField.Box
+            NameBox = $nameField.Box
+            RelayBox = $relay
+            Problem = $problem
+            Add = $addButton
+            Remove = $removeButton
+            Save = $saveButton
+            Connect = $Connect
+            Loading = $false
+        }
+        foreach ($control in $list, $idField.Box, $nameField.Box, $relay, $addButton, $removeButton, $saveButton) { $control.Tag = $editor }
+        $list.Add_SelectedIndexChanged({
+            param($sender, $eventArgs)
+            if (-not $sender.Tag.Loading -and $sender.SelectedIndex -ge 0) { Show-RemoteEntry -Editor $sender.Tag -Index $sender.SelectedIndex }
+        })
+        $idField.Box.Add_TextChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        $nameField.Box.Add_TextChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        $relay.Add_CheckedChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        $addButton.Add_Click({
+            param($sender, $eventArgs)
+            Add-RemoteEntry -Editor $sender.Tag
+            Show-RemoteEntry -Editor $sender.Tag -Index ($sender.Tag.Entries.Count - 1)
+            [void]$sender.Tag.IdBox.Focus()
+        })
+        $removeButton.Add_Click({
+            param($sender, $eventArgs)
+            $editor = $sender.Tag
+            $index = $editor.List.SelectedIndex
+            if ($index -lt 0) { return }
+            $editor.Loading = $true
+            $editor.Entries.RemoveAt($index)
+            $editor.List.Items.RemoveAt($index)
+            # The fields always belong to an entry; an empty one is not saved.
+            if ($editor.Entries.Count -eq 0) { Add-RemoteEntry -Editor $editor }
+            Show-RemoteEntry -Editor $editor -Index ([Math]::Min($index, $editor.Entries.Count - 1))
+        })
+        $saveButton.Add_Click({
+            param($sender, $eventArgs)
+            if (Save-RemoteEntries -Editor $sender.Tag) { $sender.Tag.Form.DialogResult = [System.Windows.Forms.DialogResult]::OK }
+        })
+
+        foreach ($computer in @($settings.RemoteComputers | Where-Object { $null -ne $_ })) {
+            Add-RemoteEntry -Editor $editor -Name $computer.Name -Id (Format-RemoteId -Id $computer.Id) -Relay $computer.Relay
+        }
+        if ($editor.Entries.Count -eq 0) { Add-RemoteEntry -Editor $editor }
+        Show-RemoteEntry -Editor $editor -Index 0
+        $dialog.ActiveControl = $idField.Box
+        return $editor
+    }
+
+    function Open-RemoteSettings {
+        # The computers to connect to. True when they were saved.
+        param([switch]$Connect)
+
+        $editor = New-RemoteSettings -Connect ([bool]$Connect)
+        try { return ($editor.Form.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) }
+        finally { $editor.Form.Dispose() }
+    }
+
     # ---------------- Events ----------------
 
     $refreshButton.Add_Click({
@@ -4168,6 +4506,7 @@ try {
     # An APK dropped anywhere on the tool window opens the install window with it.
     Enable-ApkDrop -Control $form
 
+    Import-RemoteShortcuts
     Update-MainLayout
     $anchorParts = @()
     if ($Anchor -and (Get-Command -Name 'ConvertFrom-TNotesAnchor' -CommandType Function -ErrorAction SilentlyContinue)) {

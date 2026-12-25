@@ -1147,10 +1147,69 @@ try{
  if(-not (Get-FastStartupState -Root $powerRoot -Boot $null).FastStartup){throw 'Fast startup is on unless Windows says otherwise.'}
 }finally{[IO.Directory]::Delete($powerRoot,$true)}
 
+# Remote connection: the IDs that may reach RustDesk's command line, its arguments, and the shortcuts already on the desktop.
+# The IDs here are made up.
+$ids=@(@('123 456 789','123456789'),@(' 1 234 567 890 ','1234567890'),@('１２３４５６７８９','123456789'),@('office-pc','office-pc'),@('192.168.1.20:21118','192.168.1.20:21118'),@('',''),@($null,''),@('1234',''),@('1234567890123',''),@('--password',''),@('123456789 --password x',''),@('123456789"&calc',''),@('a@b?key=c',''))
+foreach($case in $ids){if((ConvertTo-RemoteId -Text $case[0]) -cne $case[1]){throw "Remote ID check regressed: $($case[0])"}}
+if((Format-RemoteId -Id '1234567890') -ne '1 234 567 890' -or (Format-RemoteId -Id '123456789') -ne '123 456 789' -or (Format-RemoteId -Id 'office-pc') -ne 'office-pc'){throw 'Remote IDs must be grouped as RustDesk shows them.'}
+$remote=ConvertTo-RemoteComputer -Name ' Office ' -Id '123 456 789' -Relay $true
+if($remote.Name -ne 'Office' -or ((Get-RustDeskArguments -Computer $remote) -join ' ') -ne '--connect 123456789 --relay'){throw 'RustDesk arguments through the relay regressed.'}
+$remote.Relay=$false
+if(((Get-RustDeskArguments -Computer $remote) -join ' ') -ne '--connect 123456789'){throw 'RustDesk arguments regressed.'}
+if($null -ne (ConvertTo-RemoteComputer -Name 'Office' -Id '')){throw 'A computer without an ID cannot be connected to.'}
+$links=@(
+ @('RustDesk 远程 office','C:\Apps\rustdesk\rustdesk.exe','--connect 123456789 --relay','office|123456789|True'),
+ @('RustDesk','C:\Apps\RustDesk.exe','--relay --connect "987654321"','|987654321|True'),
+ @('123456789','C:\Apps\rustdesk-1.4.9-x86_64.exe','--connect 123456789 --password secret','|123456789|False'),
+ @('RustDesk','C:\Apps\rustdesk.exe','',''),
+ @('Files','C:\Apps\rustdesk.exe','--file-transfer 123456789',''),
+ @('Other','C:\Apps\other.exe','--connect 123456789','')
+)
+foreach($case in $links){
+ $found=ConvertFrom-RemoteShortcut -Name $case[0] -Target $case[1] -Arguments $case[2]
+ $text=if($null -eq $found){''}else{$found.Name+'|'+$found.Id+'|'+$found.Relay}
+ if($text -ne $case[3]){throw "RustDesk shortcut reading regressed: $($case[0]) -> $text"}
+ if($null -ne $found -and (($found.PSObject.Properties|ForEach-Object Name) -join ',') -ne 'Name,Id,Relay'){throw 'Nothing but name, ID and relay may be taken from a shortcut.'}
+}
+$remoteRoot=Join-Path ([IO.Path]::GetTempPath()) ('dev-tools-remote-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($remoteRoot)
+try{
+ $shell=New-Object -ComObject WScript.Shell
+ foreach($entry in @('RustDesk office','--connect 123456789 --relay'),@('RustDesk second','--connect 123456789'),@('RustDesk','')){
+  $link=$shell.CreateShortcut((Join-Path $remoteRoot ($entry[0]+'.lnk')));$link.TargetPath=Join-Path $remoteRoot 'rustdesk.exe';$link.Arguments=$entry[1];$link.Save()
+ }
+ $found=@(Read-RemoteShortcuts -Folders @($remoteRoot,(Join-Path $remoteRoot 'none'),''))
+ if($found.Count -ne 1 -or $found[0].Name -ne 'office' -or -not $found[0].Relay){throw 'Each computer of the desktop shortcuts must be found once.'}
+ if($null -ne (Find-RustDesk -Folders @('',$remoteRoot))){throw 'RustDesk must not be found where it is not.'}
+ [IO.File]::WriteAllText((Join-Path $remoteRoot 'rustdesk.exe'),'x')
+ if((Find-RustDesk -Folders @('',$remoteRoot)) -ne (Join-Path $remoteRoot 'rustdesk.exe')){throw 'RustDesk was not found in its folder.'}
+ # Saved computers come back; "never set" and "all removed" stay apart, and unusable entries are dropped.
+ $file=Join-Path $remoteRoot 'dev-tools.json'
+ $remoteSettings=Read-DevToolsSettings -Path $file
+ if($null -ne $remoteSettings.RemoteComputers){throw 'No computer may be set at first.'}
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ if($null -ne (Read-DevToolsSettings -Path $file).RemoteComputers){throw 'Unset computers must stay unset.'}
+ $remoteSettings.RemoteComputers=[object[]]@($remote)
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
+ if(@($loaded).Count -ne 1 -or $loaded[0].Name -ne 'Office' -or $loaded[0].Id -ne '123456789' -or $loaded[0].Relay -ne $false){throw 'One computer did not round-trip.'}
+ $remoteSettings.RemoteComputers=[object[]]@($remote,(ConvertTo-RemoteComputer -Name '' -Id '987654321' -Relay $true))
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
+ if((@($loaded)|ForEach-Object{$_.Id+$_.Relay}) -join ',' -ne '123456789False,987654321True'){throw 'Several computers did not round-trip.'}
+ $remoteSettings.RemoteComputers=[object[]]@()
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
+ if($null -eq $loaded -or $loaded.Count -ne 0){throw 'Removing the last computer must be remembered.'}
+ [IO.File]::WriteAllText($file,'{"Serial":"abc","RemoteComputers":[{"Name":"bad","Id":"--password","Relay":false},{"Name":"good","Id":"123456789","Relay":true}]}')
+ $loaded=Read-DevToolsSettings -Path $file
+ if($loaded.Serial -ne 'abc' -or @($loaded.RemoteComputers).Count -ne 1 -or $loaded.RemoteComputers[0].Name -ne 'good'){throw 'An unusable ID in the settings must be dropped.'}
+}finally{Remove-Item -LiteralPath $remoteRoot -Recurse -Force -ErrorAction SilentlyContinue}
+
 # Every text the window uses exists in text.json.
 $text=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json
 $source=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\DevTools.ps1'))+[IO.File]::ReadAllText((Join-Path $root 'codex-floating-button.ps1'))
 $missing=@([regex]::Matches($source,'\$(?:T|devToolsText)\.([A-Za-z]+)')|ForEach-Object{$_.Groups[1].Value}|Sort-Object -Unique|Where-Object{$null -eq $text.PSObject.Properties[$_]})
 if($missing.Count){throw ('Missing dev tool texts: '+($missing -join ', '))}
 
-Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records.'
+Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records.'

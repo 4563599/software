@@ -106,6 +106,9 @@ function Get-DevToolsDefaultSettings {
         EvchargoEnv = 'dev'
         EvchargoEmail = ''
         EvchargoPassword = ''
+        # Remote connection: the computers to connect to with RustDesk (Name, Id, Relay), never their passwords. Null
+        # until the first are saved, so the shortcuts on the desktop are looked at only that long.
+        RemoteComputers = $null
     }
 }
 
@@ -339,6 +342,10 @@ function Read-DevToolsSettings {
                 $settings.$name = $property.Value.Trim()
             }
         }
+        $property = $saved.PSObject.Properties['RemoteComputers']
+        if ($null -ne $property -and $property.Value -is [array]) {
+            $settings.RemoteComputers = [object[]]@($property.Value | ForEach-Object { ConvertTo-RemoteComputer -Name $_.Name -Id $_.Id -Relay ($_.Relay -eq $true) })
+        }
     }
     catch {
     }
@@ -357,6 +364,10 @@ function Save-DevToolsSettings {
 
     $directory = Split-Path -Parent $Path
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $computers = $null
+    if ($null -ne $Settings.PSObject.Properties['RemoteComputers'] -and $null -ne $Settings.RemoteComputers) {
+        $computers = [object[]]@($Settings.RemoteComputers)
+    }
     $json = [pscustomobject]@{
         RemoteLogPath = [string]$Settings.RemoteLogPath
         ExportPath = [string]$Settings.ExportPath
@@ -375,7 +386,8 @@ function Save-DevToolsSettings {
         BleProject = (Get-DevProjectKey -Settings $Settings)
         EvchargoRemoteLogPath = (Get-DevProjectValue -Settings $Settings -Name 'RemoteLogPath' -Project 'evchargo')
         EvchargoApLogPackage = (Get-DevProjectValue -Settings $Settings -Name 'ApLogPackage' -Project 'evchargo')
-    } | ConvertTo-Json
+        RemoteComputers = $computers
+    } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText($Path, $json, (New-Object Text.UTF8Encoding($false)))
 }
 
@@ -1727,4 +1739,107 @@ function Unprotect-DevToolsSecret {
     catch {
         return ''
     }
+}
+
+# ---------------- Remote connection (RustDesk) ----------------
+
+function ConvertTo-RemoteId {
+    # What may follow "rustdesk --connect": the ID as RustDesk shows it (digits, in groups or not), an ID chosen there
+    # by its owner, or an address with an optional port. Empty for anything else, so nothing typed or read from a
+    # shortcut can become another option of the program.
+    param([AllowEmptyString()][AllowNull()][string]$Text)
+
+    # Full-width digits, as a Chinese input method types them, count as digits.
+    $id = ([string]$Text).Normalize([Text.NormalizationForm]::FormKC).Trim()
+    if ($id -match '^[0-9\s]+$') {
+        $id = $id -replace '\s', ''
+        if ($id.Length -ge 6 -and $id.Length -le 12) { return $id }
+        return ''
+    }
+    if ($id -match '^[A-Za-z0-9][A-Za-z0-9._-]{2,62}(:[0-9]{1,5})?$') { return $id }
+    return ''
+}
+
+function Format-RemoteId {
+    # In groups of three from the right, as RustDesk shows it.
+    param([string]$Id)
+
+    if ($Id -notmatch '^[0-9]+$') { return $Id }
+    return ($Id -replace '(?<=[0-9])(?=([0-9]{3})+$)', ' ')
+}
+
+function ConvertTo-RemoteComputer {
+    # A computer to connect to; nothing without a usable ID.
+    param([AllowNull()][string]$Name, [AllowNull()][string]$Id, [bool]$Relay = $false)
+
+    $usable = ConvertTo-RemoteId -Text $Id
+    if (-not $usable) { return }
+    return [pscustomobject]@{ Name = ([string]$Name).Trim(); Id = $usable; Relay = $Relay }
+}
+
+function ConvertFrom-RemoteShortcut {
+    # The computer a shortcut such as 'rustdesk.exe --connect 123456789 --relay' connects to; nothing for others.
+    # A password in it stays there: it is neither kept nor shown here.
+    param([string]$Name, [string]$Target, [string]$Arguments)
+
+    if (($Target -split '[\\/]')[-1] -notmatch '^rustdesk.*\.exe$') { return }
+    $connect = [regex]::Match($Arguments, '(?:^|\s)--connect\s+(?:"([^"]+)"|(\S+))')
+    if (-not $connect.Success) { return }
+    # "RustDesk <remote> office" is the computer "office"; a shortcut made by RustDesk itself is named after the ID.
+    $label = $Name -replace '^\s*rustdesk\s*[-_]*\s*', '' -replace '^\u8fdc\u7a0b(\u8fde\u63a5|\u684c\u9762|\u63a7\u5236)?\s*', ''
+    $computer = ConvertTo-RemoteComputer -Name $label -Id ($connect.Groups[1].Value + $connect.Groups[2].Value) -Relay ($Arguments -match '(?:^|\s)--relay(?:\s|$)')
+    if ($null -ne $computer -and (ConvertTo-RemoteId -Text $label) -eq $computer.Id) { $computer.Name = '' }
+    return $computer
+}
+
+function Read-RemoteShortcuts {
+    # The computers the RustDesk shortcuts on the desktop connect to, each once.
+    param([string[]]$Folders = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory')))
+
+    $seen = @{}
+    $shell = $null
+    foreach ($folder in $Folders) {
+        if (-not $folder -or -not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
+        foreach ($file in (Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
+            try {
+                if ($null -eq $shell) { $shell = New-Object -ComObject WScript.Shell }
+                $link = $shell.CreateShortcut($file.FullName)
+                $computer = ConvertFrom-RemoteShortcut -Name $file.BaseName -Target $link.TargetPath -Arguments $link.Arguments
+            }
+            catch { continue }
+            if ($null -eq $computer -or $seen.ContainsKey($computer.Id)) { continue }
+            $seen[$computer.Id] = $true
+            $computer
+        }
+    }
+}
+
+function Find-RustDesk {
+    # The installed program, then the folder the single-file version unpacks itself to, then one that is running.
+    param([string[]]$Folders)
+
+    if (-not $PSBoundParameters.ContainsKey('Folders')) {
+        $installed = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk' -ErrorAction SilentlyContinue
+        $Folders = @(
+            $(if ($null -ne $installed -and $null -ne $installed.PSObject.Properties['InstallLocation']) { [string]$installed.InstallLocation }),
+            $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'RustDesk' }),
+            $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'rustdesk' }),
+            (Get-Process -Name 'rustdesk' -ErrorAction SilentlyContinue | ForEach-Object { try { Split-Path -Parent $_.Path } catch { } })
+        ) | ForEach-Object { $_ }
+    }
+    foreach ($folder in $Folders) {
+        if (-not $folder) { continue }
+        $program = Join-Path $folder.Trim('"') 'rustdesk.exe'
+        if (Test-Path -LiteralPath $program -PathType Leaf) { return $program }
+    }
+    return $null
+}
+
+function Get-RustDeskArguments {
+    param([Parameter(Mandatory = $true)] $Computer)
+
+    # RustDesk 1.4.9: a RustDesk that is already open takes the connection over. It asks for the password itself.
+    $arguments = @('--connect', $Computer.Id)
+    if ($Computer.Relay) { $arguments += '--relay' }
+    return $arguments
 }

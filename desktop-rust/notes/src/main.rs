@@ -8,6 +8,7 @@ mod files;
 mod grammar;
 mod relay;
 mod sqlite;
+mod stocks;
 mod store;
 mod sync;
 mod windows;
@@ -103,9 +104,8 @@ fn asset(path: &str) -> Option<(&str, &'static str)> {
         "/" => Some(("index.html", "text/html; charset=utf-8")),
         "/style.css" => Some(("style.css", "text/css; charset=utf-8")),
         "/icon.svg" => Some(("icon.svg", "image/svg+xml; charset=utf-8")),
-        "/app.js" | "/rich.js" | "/crypto.js" | "/grammar.js" | "/bank.js" | "/lucide.js" => {
-            Some((&path[1..], "application/javascript; charset=utf-8"))
-        }
+        "/app.js" | "/rich.js" | "/crypto.js" | "/grammar.js" | "/bank.js" | "/lucide.js"
+        | "/stocks.js" => Some((&path[1..], "application/javascript; charset=utf-8")),
         _ => None,
     }
 }
@@ -168,9 +168,13 @@ impl Backend {
                 200,
                 &json!({
                     "remote": self.relay.as_ref().map(|r| r.origin.as_str()),
+                    "stocks": true,
                     "enrollment": self.enrollment.is_file(), "rememberSupported": cfg!(windows)
                 }),
             ));
+        }
+        if path == "/api/stocks" && method == Method::GET {
+            return stocks::page(parts.uri.query()).await;
         }
         let page = match path {
             "/api/grammar" => Some((Page::Lessons, r#"{"lessons":[],"updating":false}"#)),

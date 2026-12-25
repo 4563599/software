@@ -27,7 +27,7 @@ $assets = @(
     'dev-tools\DevTools.ps1', 'dev-tools\InstallerEcc.cs.txt', 'dev-tools\log-tools.ps1',
     'dev-tools\net-log.ps1', 'dev-tools\NetLog.cs.txt', 'dev-tools\NetLogWindow.cs.txt',
     'dev-tools\RustLogs.cs.txt', 'dev-tools\TaskbarLook.cs.txt', 'dev-tools\text.json',
-    't-notes\window.ps1', 't-notes\client\web\app.js', 't-notes\client\web\bank.js', 't-notes\client\web\crypto.js', 't-notes\client\web\grammar.js',
+    't-notes\window.ps1', 't-notes\client\web\app.js', 't-notes\client\web\bank.js', 't-notes\client\web\crypto.js', 't-notes\client\web\grammar.js', 't-notes\client\web\stocks.js',
     't-notes\client\web\icon.svg', 't-notes\client\web\index.html', 't-notes\client\web\LUCIDE-LICENSE.txt',
     't-notes\client\web\lucide.js', 't-notes\client\web\rich.js', 't-notes\client\web\style.css'
 )

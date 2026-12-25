@@ -238,7 +238,7 @@ const separateKinds=new Set(['todo','config','question']);
 function inCategory(r,category){return category==='trash'||(separateKinds.has(category)?r.kind===category:!separateKinds.has(r.kind));}
 // Passwords are deliberately not searchable; everything else a record shows is.
 function matches(r,query){return !query||[r.title,r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
-function categorySelection(value){filter=value;quickFilter=value==='trash'?'all':value;}
+function categorySelection(value){filter=value;quickFilter=value==='trash'||value==='stocks'?'all':value;}
 function syncCategoryButtons(){
  for(const [selector,current,field] of [['[data-filter]',filter,'filter'],['[data-quick-filter]',quickFilter,'quickFilter']]){
   document.querySelectorAll(selector).forEach(button=>{const active=button.dataset[field]===current;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
@@ -250,6 +250,12 @@ function libraryRecords(){
  return orderedRecords().filter(([,r])=>(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
 }
 function chooseCategory(value){
+ if(value==='stocks'){
+  if(!config.stocks||!mayLeave())return;
+  categorySelection(value);
+  openDefaultRecordForStocks();
+  return;
+ }
  const draft=editing&&selected===null;
  if(library&&editing&&!draft&&!mayLeave())return;
  categorySelection(value);
@@ -307,7 +313,7 @@ function resetEditor(){
  forms++;filledWith=null;overtaken=false;
  document.body.classList.remove('quick-list');
  const category=library?filter:quickFilter;
- if(category==='trash'||category==='grammar')categorySelection('all');
+ if(category==='trash'||category==='grammar'||category==='stocks')categorySelection('all');
  selected=null;$('kind').value=isRecordKind(category)?category:'note';for(const id of fields)$(id).value='';
  if($('kind').value==='todo')$('tag').value=todoTag;
  placeForm.set({category:bankPlace.category===none?'':bankPlace.category,subs:bankPlace.sub?[bankPlace.sub]:[],qtype:bankShow.type});placeChosen=!!bankPlace.sub;
@@ -342,7 +348,7 @@ function restorePlace(){
  let place=null;try{place=JSON.parse(localStorage.getItem(placeKey)||'null');}catch{}
  if(!place||typeof place!=='object'){openDefaultRecord();return;}
  const known=value=>typeof value==='string'&&(isRecordKind(value)||['all','pinned','trash','grammar'].includes(value));
- if(known(place.filter))filter=place.filter;
+ if(known(place.filter)||(config.stocks&&place.filter==='stocks'))filter=place.filter;
  if(known(place.quickFilter)&&place.quickFilter!=='trash')quickFilter=place.quickFilter;
  if(typeof place.todoTag==='string')setTodoTag(place.todoTag);
  const text=value=>typeof value==='string'?value:'';
@@ -377,6 +383,7 @@ function showQuickList(){
  $('quick-search').focus({preventScroll:true});restoreScroll();
 }
 function focusSearch(){
+ if(library&&filter==='stocks'){stockView?.focus();return;}
  if(!library&&!document.body.classList.contains('quick-list')){showQuickList();return;}
  const box=library?$('search'):$('quick-search');box.focus();box.select();
 }
@@ -547,8 +554,18 @@ function renderGrammar(){
  if(entry){renderLessons($('grammar-day'),entry,renderRich);$('grammar-page').scrollTop=0;}
  else $('grammar-day').replaceChildren(Object.assign(document.createElement('p'),{className:'empty',textContent:list.textContent}));
 }
+let stockView;
+function openDefaultRecordForStocks(){
+ if(!library)setView(true);
+ openDefaultRecord();
+ rememberPlace();
+}
 function renderList(){
  syncCategoryButtons();if(inBank())checkPlace();
+ const stockOpen=!!(keys&&library&&filter==='stocks'&&stockView);
+ document.body.classList.toggle('stock-library',stockOpen);
+ $('stock-page').hidden=!stockOpen;
+ stockView?.setActive(stockOpen);
  const grammarLibrary=library&&filter==='grammar',grammarQuick=!library&&quickFilter==='grammar';
  document.body.classList.toggle('bank-open',inBank());
  document.body.classList.toggle('grammar-library',grammarLibrary);
@@ -1178,6 +1195,7 @@ function showBackup(info){
 }
 async function loadBackup(){try{showBackup(await api('/api/backup'));}catch(e){$('backup-state').textContent=e.message;}}
 function clearUnlocked(){
+ stockView?.reset();
  if(!library)closeBig();keys=null;token=null;plain.clear();selected=null;dirty=false;editing=false;remembered=false;lastSyncError='';
  $('master').value='';$('master-confirm').value='';$('workspace').hidden=true;$('auth-screen').hidden=false;$('lock-state').textContent='未登录';
  for(const id of [...fields,'prompt-output','view-password','search','quick-search','tag-filter','todo-add-quick','todo-add-library','todo-title-quick','todo-title-library','todo-tag-quick','todo-tag-library'])$(id).value='';
@@ -1434,6 +1452,14 @@ channel.onmessage=event=>{
 for(let attempt=1;;attempt++){
  try{
   config=await api('/api/config');cache=await api('/api/cache');
+  if(config.stocks){
+   const {createStockView}=await import('./stocks.js');
+   stockView=createStockView($('stock-page'),api);
+   document.querySelector('[data-filter="stocks"]').hidden=false;
+   const quick=document.createElement('button');quick.textContent='stocker';
+   quick.onclick=()=>chooseCategory('stocks');
+   document.querySelector('.quick-filters').append(quick);
+  }
   if(cache.data)$('username').value=cache.data.profile.name;
   // Restoring is only offered where it cannot overwrite anything: a computer without a vault.
   $('restore-backup').hidden=!!cache.data;

@@ -337,7 +337,7 @@
   "AiRecords": "AI 对话记录",
   "AiRecordsHint": "按项目查看、搜索 AI 帮你做过的事",
   "More": "更多工具",
-  "MoreHint": "手机投屏、文件、日志，快速启动",
+  "MoreHint": "手机投屏、文件，取色、量尺寸",
   "Remote": "远程连接",
   "RemoteTip": "点一下，用 RustDesk 连接另一台电脑\n点右边的齿轮，或者点右键，填写、更换要连接的电脑",
   "RemoteHintNone": "点一下，填对方的 ID",
@@ -405,5 +405,15 @@
     { "Page": "emulators", "Glyph": "E977", "Title": "模拟器", "Hint": "启动、关闭模拟器" }
   ],
   "PhoneProgramMissing": "没有找到手机助手程序（desktop-phone.exe），请重新安装桌面小工具",
-  "PhoneProgramFailed": "手机助手没有打开：{0}"
+  "PhoneProgramFailed": "手机助手没有打开：{0}",
+  "ScreenCaption": "电脑屏幕",
+  "ScreenTools": [
+    { "Tool": "color", "Glyph": "EF3C", "Title": "屏幕取色", "Hint": "点一下屏幕，复制颜色值", "Tip": "这个窗口会先收起，再到屏幕上取色\n点一下就复制颜色值，旁边列出其他写法\n滚轮放大，按 Esc 退出" },
+    { "Tool": "ruler", "Glyph": "ED5E", "Title": "量尺寸", "Hint": "量屏幕上的间距和大小", "Tip": "这个窗口会先收起，屏幕上方出现工具条\n指着哪里就量哪里，也可以自己拖框，点一下复制\n按 Esc 退出" },
+    { "Tool": "text", "Glyph": "E8C1", "Title": "提取文字", "Hint": "框住图片，复制里面的字", "Tip": "这个窗口会先收起，再框住屏幕上的文字\n松开鼠标就认出来并复制好，只在这台电脑上识别\n按 Esc 退出" },
+    { "Tool": "pin", "Glyph": "E718", "Title": "窗口置顶", "Hint": "选一个窗口一直在最前", "Tip": "选一个打开的窗口，让它一直在最前面，四周有蓝框\n打勾的是已经置顶的，再点一次取消" },
+    { "Tool": "hosts", "Glyph": "E968", "Title": "改 hosts", "Hint": "把域名指到别的 IP，点一下开关就能切换", "Tip": "改这台电脑的 hosts 文件，保存前自动备份\n保存时要管理员权限，Windows 会问一下" }
+  ],
+  "ScreenProgramMissing": "没有找到电脑屏幕程序（desktop-screen.exe），请重新安装桌面小工具",
+  "ScreenProgramFailed": "没有打开：{0}"
 }

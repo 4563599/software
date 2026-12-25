@@ -43,6 +43,7 @@
 - 右键菜单的“Claude / Codex 快捷键…”给这两个程序各设一个在所有程序里都有效的快捷键：点一下方框再按键，单个键（例如 Pause）或组合键（例如 Ctrl + Alt + 1）都行，两个程序也可以用同一个键一起开关。按一次收起看得见的窗口，再按一次打开；窗口被挡住时先拿到最前面，程序没有运行时启动它。默认不设，存在 `%LOCALAPPDATA%\TNotes\hotkeys.json`。平时打字要用的键和别的程序占用的键不能设，退出悬浮栏后快捷键不起作用。
 - Claude 对话存档、Codex 导出、AI 记录同步、语法学习和“加入题库”都由笔记服务完成。Codex 的数据库只读打开，用 Windows 自带的 SQLite 读取。存档、同步状态和服务器上的加密内容与原 Node 组件逐字节兼容，新旧版本和多台电脑可以混用。
 - 开发工具“更多工具”里的手机功能由 `desktop-phone.exe` 完成：它直接和 adb 服务通信，不用每次启动 `adb.exe`，界面是只在本机打开的网页窗口（`127.0.0.1`，每次启动换一把钥匙）。窗口关掉几秒后它自己退出，平时不占内存。在手机上不安装任何东西。
+- “更多工具”里屏幕取色、量尺寸、提取文字、窗口置顶、改 hosts 由 `desktop-screen.exe` 完成：每点一次启动一次，做完就退出，窗口直接用 Win32 画，按各块屏幕自己的缩放显示。文字识别调用 Windows 自带的 `Windows.Media.Ocr`。需要管理员权限时（写 hosts 文件、置顶用管理员身份运行的窗口），它只为这一步再启动一次自己，由 Windows 弹出确认。
 - C 和 AS 需要用户确认。强制关闭程序可能造成未保存的工作丢失。AS 按进程创建时间和 PID 复核目标。C 继续使用原版需要管理员授权的清理脚本。
 
 ## 五阶段的实现范围
@@ -53,6 +54,7 @@
 | 2 | 本地 HTTP 接口、缓存、备份、DPAPI、TLS 同步转发、Claude 对话归档、Codex 导出、AI 记录同步、语法学习 | 原网页加密和编辑器、原有远端服务 |
 | 3 | ADB 和 aapt 调用、设备与任务解析、APK 参数和结果、截图拼接计算、Gradle 匹配（默认不启用，见下） | WinForms 窗口及部分操作编排 |
 | 4 | 蓝牙帧检查、网络日志解析、综合日志排序、会话解析等原生 DLL 接口 | 原 C# 窗口、协议说明、部分配对及会话整理 |
+| 电脑屏幕 | 屏幕取色、量尺寸、提取文字、窗口置顶、改 hosts | 入口在 WinForms 的“更多工具”窗口 |
 | 手机助手 | adb 通信、投屏和操控、应用、文件、进程、性能、日志、命令行、布局、网页调试、端口转发、无线连接、模拟器 | 入口在 WinForms 的“更多工具”窗口 |
 | 5 | Windows 发布程序、启动和服务自检 | PowerShell 构建、打包、安装和回退脚本 |
 
@@ -65,9 +67,10 @@
 ```powershell
 .\Build.ps1
 python.exe .\notes\tests\compatibility.py .\target\release\tnotes-backend.exe
+python.exe .\screen\tests\tools.py .\target\release\desktop-screen.exe
 python.exe .\tests\release.py
 ```
 
-`Build.ps1` 执行格式检查、Clippy、Rust 测试、发布构建、隐藏窗口自检、模拟 Android 及日志双路径对照，并生成 `dist\DesktopTools-Rust.zip` 和校验文件。依赖已缓存时可加 `-Offline`。DPAPI 测试需要正常登录的 Windows 用户。兼容测试另需 Python、Node.js、Playwright、Chrome 和 OpenSSL，可使用 Git for Windows 附带的 OpenSSL。测试使用临时资料库、本地随机端口和测试证书。
+`Build.ps1` 执行格式检查、Clippy、Rust 测试、发布构建、隐藏窗口自检、模拟 Android 及日志双路径对照，并生成 `dist\DesktopTools-Rust.zip` 和校验文件。依赖已缓存时可加 `-Offline`。DPAPI 测试需要正常登录的 Windows 用户。兼容测试另需 Python、Node.js、Playwright、Chrome 和 OpenSSL，可使用 Git for Windows 附带的 OpenSSL。测试使用临时资料库、本地随机端口和测试证书。`screen\tests\tools.py` 只需要 Python，在一个看不见的桌面上把屏幕取色、量尺寸、提取文字、窗口置顶、改 hosts 各操作一遍，不碰屏幕、剪贴板和真正的 hosts 文件；其中提取文字要 Windows 装有中文的“光学字符识别”。
 
 可使用 `bin\desktop-tools.exe --self-test` 仅测试隐藏窗口和渲染，无需退出旧版。集成测试不执行真实进程清理，不修改实际设备。正式切换前，建议在目标机器上核对显示缩放、托盘、设备操作和开机启动。

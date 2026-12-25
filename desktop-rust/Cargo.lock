@@ -271,6 +271,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-screen"
+version = "0.1.0"
+dependencies = [
+ "windows-link",
+ "windows-sys",
+]
+
+[[package]]
 name = "desktop-tools"
 version = "1.0.0"
 dependencies = [

@@ -1,5 +1,5 @@
 [workspace]
-members = ["toolbar", "notes", "android", "logs", "phone"]
+members = ["toolbar", "notes", "android", "logs", "phone", "screen"]
 resolver = "2"
 
 [profile.release]

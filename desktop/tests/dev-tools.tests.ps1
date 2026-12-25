@@ -1209,10 +1209,20 @@ try{
  if($loaded.Serial -ne 'abc' -or @($loaded.RemoteComputers).Count -ne 1 -or $loaded.RemoteComputers[0].Name -ne 'good' -or $loaded.RemoteComputers[0].Mode -ne 'rustdesk'){throw 'An unusable ID in the settings must be dropped.'}
 }finally{Remove-Item -LiteralPath $remoteRoot -Recurse -Force -ErrorAction SilentlyContinue}
 
-# Every text the window uses exists in text.json.
-$text=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json
+# The buttons for this computer's own screen; that desktop-screen.exe knows each job is checked with the program.
+$screenTools=@(([IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json).ScreenTools)
+if($screenTools.Count -ne 5){throw "Five buttons fill the rows for the screen, not $($screenTools.Count)."}
+foreach($entry in $screenTools){
+ if(-not $entry.Tool -or -not $entry.Title -or -not $entry.Hint -or -not $entry.Tip -or $entry.Glyph -notmatch '^[0-9A-F]{4}$'){throw "The screen button is incomplete: $($entry.Tool)"}
+}
+
+# Every text the window uses exists in text.json, once: of two with the same name the later one would replace the other.
+$textSource=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)
+$text=$textSource|ConvertFrom-Json
+$twice=@([regex]::Matches($textSource,'(?m)^  "([A-Za-z]+)":')|ForEach-Object{$_.Groups[1].Value}|Group-Object|Where-Object Count -gt 1|ForEach-Object Name)
+if($twice.Count){throw ('Dev tool texts with the same name: '+($twice -join ', '))}
 $source=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\DevTools.ps1'))+[IO.File]::ReadAllText((Join-Path $root 'codex-floating-button.ps1'))
 $missing=@([regex]::Matches($source,'\$(?:T|devToolsText)\.([A-Za-z]+)')|ForEach-Object{$_.Groups[1].Value}|Sort-Object -Unique|Where-Object{$null -eq $text.PSObject.Properties[$_]})
 if($missing.Count){throw ('Missing dev tool texts: '+($missing -join ', '))}
 
-Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records.'
+Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, offer the screen tools, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records.'

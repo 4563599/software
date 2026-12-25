@@ -1471,7 +1471,7 @@ try {
         $moreForm.Font = $fonts.Body
         $moreForm.BackColor = $theme.Page
         $moreForm.ForeColor = $theme.Text
-        $moreForm.ClientSize = New-Object System.Drawing.Size(810, 498)
+        $moreForm.ClientSize = New-Object System.Drawing.Size(810, 676)
         $moreForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
         $moreForm.MaximizeBox = $false
         $moreForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
@@ -1488,9 +1488,24 @@ try {
             $phoneTiles += $tile
         }
         $powerTile.SetBounds(280, 314, 512, 64)
+        # Under them what is done on this computer's own screen, three in a row as well; the last one takes the rest of its row.
+        $screenCaption = New-Caption -Text $T.ScreenCaption
+        $screenCaption.SetBounds(18, 390, 774, 20)
+        $screenTips = New-Object System.Windows.Forms.ToolTip
+        $screenTiles = @()
+        foreach ($entry in $T.ScreenTools) {
+            $glyph = [string][char][Convert]::ToInt32($entry.Glyph, 16)
+            $tile = New-ActionTile -Glyph $glyph -Title $entry.Title -Hint $entry.Hint -Action { Open-ScreenTool -Tile $sender }
+            $tile.Tag | Add-Member -NotePropertyName Tool -NotePropertyValue $entry.Tool
+            $screenTips.SetToolTip($tile, $entry.Tip)
+            $place = $screenTiles.Count
+            $tile.SetBounds(18 + 262 * ($place % 3), 418 + 74 * [Math]::Floor($place / 3), 250, 64)
+            $screenTiles += $tile
+        }
+        $tile.Width = 792 - $tile.Left
         $result = New-FramedRichText
-        $result.Frame.SetBounds(18, 390, 774, 90)
-        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]](@($phoneTiles) + @($powerTile, $result.Frame)))
+        $result.Frame.SetBounds(18, 568, 774, 90)
+        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]](@($phoneTiles) + @($powerTile, $screenCaption) + @($screenTiles) + @($result.Frame)))
         # It may have been changed elsewhere while another window was in front.
         $moreForm.Add_Activated({ if (-not $state.Busy) { Update-FastStartupTile } })
         $moreForm.Add_FormClosed({ $state.More = $null })
@@ -1520,6 +1535,27 @@ try {
         catch {
             $message = $T.PhoneProgramFailed -f $_.Exception.Message
             Write-Result -Title $T.More -Lines @($message) -Success $false -Summary $message -Box $box
+        }
+    }
+
+    function Open-ScreenTool {
+        # One job of desktop-screen.exe. It puts both windows of these tools out of the way while the screen is picked
+        # from, brings them back when that is cancelled, and shows by itself what came of it.
+        param($Tile)
+
+        $title = $Tile.Tag.Title
+        $box = $state.More.Result
+        $program = if ($env:DESKTOP_RUST_BIN) { Join-Path $env:DESKTOP_RUST_BIN 'desktop-screen.exe' } else { '' }
+        if (-not $program -or -not (Test-Path -LiteralPath $program)) {
+            Write-Result -Title $title -Lines @($T.ScreenProgramMissing) -Success $false -Summary $T.ScreenProgramMissing -Box $box
+            return
+        }
+        try {
+            Start-Process -FilePath $program -ArgumentList ('{0} --tools {1},{2} --near {3}' -f $Tile.Tag.Tool, $form.Handle, $state.More.Form.Handle, $Tile.Handle)
+        }
+        catch {
+            $message = $T.ScreenProgramFailed -f $_.Exception.Message
+            Write-Result -Title $title -Lines @($message) -Success $false -Summary $message -Box $box
         }
     }
 

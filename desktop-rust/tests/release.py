@@ -39,7 +39,7 @@ def extract(archive, destination):
                 original = ROOT.parent / name
                 assert package.read(name) == original.read_bytes(), name
         package.extractall(destination)
-    for name in ("desktop-tools.exe", "desktop-android.exe", "desktop-phone.exe", "desktop_logs.dll", "tnotes-backend.exe"):
+    for name in ("desktop-tools.exe", "desktop-android.exe", "desktop-phone.exe", "desktop-screen.exe", "desktop_logs.dll", "tnotes-backend.exe"):
         assert sha(destination / "bin" / name) == sha(ROOT / "target" / "release" / name)
     print(f"Verified {len(names)} files, original UI resources and release binary hashes")
 

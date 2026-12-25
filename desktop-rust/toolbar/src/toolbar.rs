@@ -353,7 +353,10 @@ struct Updates {
     home: Home,
     looked: Option<Instant>,
     next: Option<Step>,
-    install: Option<thread::JoinHandle<()>>,
+    /// Installing a version or removing old ones.
+    work: Option<thread::JoinHandle<()>>,
+    /// When to remove old versions: once this one has shown that it runs, and then every day.
+    tidy: Instant,
 }
 struct Bar {
     app: App,
@@ -376,6 +379,7 @@ struct Bar {
 }
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 // How often to look for a new version, and how long the computer has to rest before changing to it.
 fn pause() -> Duration {
@@ -446,11 +450,11 @@ impl Bar {
         let Some(updates) = self.updates.as_mut() else {
             return;
         };
-        if let Some(work) = updates.install.take_if(|work| work.is_finished()) {
+        if let Some(work) = updates.work.take_if(|work| work.is_finished()) {
             let _ = work.join();
             updates.looked = None;
         }
-        if updates.install.is_some() {
+        if updates.work.is_some() {
             return;
         }
         if updates.looked.is_none_or(|at| at.elapsed() >= pause()) {
@@ -460,14 +464,19 @@ impl Bar {
                 tell(&text);
             }
         }
+        let (home, app) = (updates.home.clone(), self.app.clone());
+        if updates.next.is_none() && Instant::now() >= updates.tidy {
+            updates.tidy += DAY;
+            updates.work = Some(thread::spawn(move || home.tidy(&app)));
+            return;
+        }
         if !self.auto_update {
             return;
         }
         match updates.next.clone() {
             Some(Step::Install) => {
                 updates.next = None;
-                let (home, app) = (updates.home.clone(), self.app.clone());
-                updates.install = Some(thread::spawn(move || home.install(&app)));
+                updates.work = Some(thread::spawn(move || home.install(&app)));
             }
             Some(Step::Switch(id)) if self.unused(notes) => {
                 if let Some(updates) = self.updates.as_mut() {
@@ -798,7 +807,8 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
                 home,
                 looked: None,
                 next: None,
-                install: None,
+                work: None,
+                tidy: Instant::now() + 10 * pause(),
             }),
         };
         if !bar.paint() {

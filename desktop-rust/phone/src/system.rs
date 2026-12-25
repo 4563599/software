@@ -121,6 +121,7 @@ pub fn open_window(data: &Path, address: &str) -> io::Result<()> {
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",
+            "--disable-component-update",
             "--window-size=1180,800",
         ])
         .stdout(Stdio::null())
@@ -140,6 +141,7 @@ pub fn open_inspector(profile: &Path) -> io::Result<()> {
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",
+            "--disable-component-update",
             "--window-size=1200,820",
             "about:blank",
         ])

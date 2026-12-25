@@ -403,6 +403,27 @@ fn browser_preferences(profile: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Edge comes with much that this window never uses. Without its background add-ons, the page it keeps ready for the
+/// next address and a process of its own for the network, it needs a quarter less memory. Without updates of its
+/// extra parts it does not load hundreds of megabytes of them into the profile either.
+const LEAN: [&str; 5] = [
+    "--disable-component-update",
+    "--disable-background-networking",
+    "--disable-component-extensions-with-background-pages",
+    "--disable-features=SpareRendererForSitePerProcess",
+    "--enable-features=NetworkServiceInProcess2",
+];
+
+/// The largest of these parts, from the time when they were still updated.
+fn remove_parts(profile: &Path) {
+    let parts = ["component_crx_cache", "ProvenanceData"].map(|name| profile.join(name));
+    if parts.iter().any(|part| part.is_dir()) && matches!(profile_in_use(profile), Ok(false)) {
+        for part in parts {
+            let _ = fs::remove_dir_all(part);
+        }
+    }
+}
+
 fn open_notes(app: &App, anchor: POINT) -> Result<(), String> {
     let browser = [
         (
@@ -420,6 +441,7 @@ fn open_notes(app: &App, anchor: POINT) -> Result<(), String> {
     let profile = app.data.join("browser-v3");
     browser_preferences(&profile)
         .map_err(|e| format!("无法设置 T Notes 专用浏览器的隐私选项。\n{e}"))?;
+    remove_parts(&profile);
     let (x, y, w, h) = bounds(anchor, 470, 810, work_area(anchor), true);
     app.command(browser)
         .arg(format!("--app=http://127.0.0.1:{}/?v=4", app.port))
@@ -430,6 +452,7 @@ fn open_notes(app: &App, anchor: POINT) -> Result<(), String> {
             "--no-default-browser-check",
             "--disable-sync",
         ])
+        .args(LEAN)
         .arg(format!("--window-position={x},{y}"))
         .arg(format!("--window-size={w},{h}"))
         .spawn()
@@ -572,6 +595,21 @@ mod tests {
             r#"chrome.exe "--user-data-dir=C:\my notes\browser-v3" --type=renderer"#,
             p
         ));
+    }
+    #[test]
+    fn only_parts_of_the_browser_are_removed() {
+        let profile = env::temp_dir().join(format!("desktop-profile-{}", process::id()));
+        for name in ["component_crx_cache", "ProvenanceData", "Default"] {
+            fs::create_dir_all(profile.join(name)).unwrap();
+            fs::write(profile.join(name).join("file"), "x").unwrap();
+        }
+        remove_parts(&profile);
+        let left: Vec<_> = fs::read_dir(&profile)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["Default"]);
+        fs::remove_dir_all(&profile).unwrap();
     }
     #[test]
     fn notes_above_or_below_and_contained() {

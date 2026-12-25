@@ -116,6 +116,23 @@ pub fn stop(program: &Path) {
     }
 }
 
+/// Whether a program of the version a path belongs to runs, or a window made by one of its scripts is open.
+pub fn in_use(path: &Path) -> bool {
+    let wanted = version(path);
+    let Ok(all) = studio::processes() else {
+        return true;
+    };
+    all.iter().any(|item| {
+        let Ok(handle) = studio::open(item.pid, 0) else {
+            return false;
+        };
+        let of = |path: &str| version(Path::new(path)) == wanted;
+        let command = studio::command_line(handle.as_raw_handle()).unwrap_or_default();
+        of(&studio::image_path(handle.as_raw_handle()))
+            || actions::arguments(&command).iter().any(|item| of(item))
+    })
+}
+
 /// Stops the other versions that run and says whether there were any.
 /// Their windows close the way they do after a long time unused: T Notes asks first when something
 /// is not saved, and the dev tools stay when they are in use.

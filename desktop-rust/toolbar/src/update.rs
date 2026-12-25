@@ -10,20 +10,27 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    ptr::null,
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{
-    SystemInformation::GetLocalTime,
-    Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW},
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE},
+    System::{
+        SystemInformation::GetLocalTime,
+        Threading::{CreateMutexW, ReleaseMutex, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW},
+    },
 };
 
 use crate::{
-    app::{healthy, App, Instance},
+    app::{healthy, wide, App, Instance},
     toolbar, upgrade,
 };
 
 const TEST: &str = "DESKTOP_RUST_TEST_ROOT";
+
+/// How many versions stay installed: the one in use and two to go back to.
+const KEPT: usize = 3;
 
 /// Where a test keeps its installation. It also keeps the test apart from the toolbar in use, see `app::own_name`.
 pub fn test_root() -> Option<PathBuf> {
@@ -171,6 +178,101 @@ impl Home {
     pub fn leave(&self, id: &str) {
         let _ = start(&self.program(&self.id), &["--switch", id]);
     }
+
+    /// The folders of versions nobody goes back to: all but the newest ones on the installer's list and this one.
+    fn outdated(&self) -> Vec<PathBuf> {
+        let state = read(&self.root.join("state.json"));
+        let mut kept = Vec::new();
+        for id in state["History"].as_array().into_iter().flatten() {
+            if !kept.contains(&id) {
+                kept.push(id);
+            }
+        }
+        if state["Pending"] != false || !kept.iter().any(|id| **id == self.id.as_str()) {
+            return Vec::new();
+        }
+        kept.truncate(KEPT);
+        let folders = fs::read_dir(self.root.join("versions"));
+        let gone = |name: &str| match name.strip_suffix(OLD) {
+            // Removing it was not finished.
+            Some(id) => valid(id),
+            None => valid(name) && name != self.id && !kept.iter().any(|id| **id == name),
+        };
+        folders
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_str().is_some_and(gone))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    /// Removes them. One that is still in use stays until the next time.
+    pub fn tidy(&self, app: &App) {
+        if self.outdated().is_empty() {
+            return;
+        }
+        let Some(_installer) = Installer::hold() else {
+            return;
+        };
+        for folder in self.outdated() {
+            let mut old = folder.clone().into_os_string();
+            if folder.extension().is_none() {
+                old.push(OLD);
+                // Windows does not rename a folder while one of its files is open.
+                if upgrade::in_use(&folder.join("bin")) || fs::rename(&folder, &old).is_err() {
+                    continue;
+                }
+            }
+            match fs::remove_dir_all(&old) {
+                Ok(()) => log(app, &format!("Removed {}", folder.display())),
+                Err(error) => log(app, &format!("{}: {error}", folder.display())),
+            }
+        }
+    }
+}
+
+/// The end of a folder's name while it is being removed.
+const OLD: &str = ".old";
+
+/// Keeps Install.ps1 waiting, by the mutex it uses. Cannot be had while that is at work.
+struct Installer(HANDLE);
+
+impl Installer {
+    fn name() -> String {
+        // The tests below have one of their own, as a real installation may be going on at the same time.
+        let of = if cfg!(test) {
+            std::process::id().to_string()
+        } else if test_root().is_some() {
+            "True".into()
+        } else {
+            "False".into()
+        };
+        format!(r"Local\DesktopToolsRust-Install-{of}")
+    }
+
+    fn hold() -> Option<Self> {
+        unsafe {
+            let mutex = CreateMutexW(null(), 1, wide(&Self::name()).as_ptr());
+            if mutex.is_null() {
+                return None;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(mutex);
+                return None;
+            }
+            Some(Self(mutex))
+        }
+    }
+}
+
+impl Drop for Installer {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
 }
 
 fn log_file(app: &App) -> PathBuf {
@@ -317,13 +419,13 @@ pub fn switch(app: &App, id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const OLD: &str = "0123456789abcdef01234567";
+    const FIRST: &str = "0123456789abcdef01234567";
     const NEW: &str = "89abcdef0123456789abcdef";
 
     fn home(name: &str) -> Home {
         let root = env::temp_dir().join(format!("desktop-update-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let home = Home::at(&root.join("versions").join(OLD).join("bin")).unwrap();
+        let home = Home::at(&root.join("versions").join(FIRST).join("bin")).unwrap();
         fs::create_dir_all(home.program(NEW).parent().unwrap()).unwrap();
         fs::write(home.program(NEW), "x").unwrap();
         fs::create_dir_all(root.join("package")).unwrap();
@@ -332,12 +434,12 @@ mod tests {
 
     #[test]
     fn only_installed_copies_have_a_home() {
-        let home = Home::at(Path::new(&format!(r"C:\Tools\Versions\{OLD}\bin"))).unwrap();
+        let home = Home::at(Path::new(&format!(r"C:\Tools\Versions\{FIRST}\bin"))).unwrap();
         assert_eq!(home.root, Path::new(r"C:\Tools"));
-        assert_eq!(home.id, OLD);
+        assert_eq!(home.id, FIRST);
         assert!(Home::at(Path::new(r"D:\portable\bin")).is_none());
         assert!(Home::at(Path::new(r"C:\Tools\versions\new\bin")).is_none());
-        assert!(Home::at(Path::new(&format!(r"C:\Tools\other\{OLD}\bin"))).is_none());
+        assert!(Home::at(Path::new(&format!(r"C:\Tools\other\{FIRST}\bin"))).is_none());
     }
 
     #[test]
@@ -347,11 +449,11 @@ mod tests {
         let source = home.root.join("package");
         let mark = |text: &str| fs::write(source.join("package.txt"), text).unwrap();
         let state = |id: &str, pending: bool| {
-            let text = json!({"History": [id, OLD], "Pending": pending}).to_string();
+            let text = json!({"History": [id, FIRST], "Pending": pending}).to_string();
             // Windows PowerShell may put a mark in front.
             fs::write(home.root.join("state.json"), format!("\u{feff}{text}")).unwrap();
         };
-        state(OLD, false);
+        state(FIRST, false);
         home.note(json!({"Source": source, "Package": "one"}));
         assert_eq!(home.next(), None);
         mark("one\r\n");
@@ -381,6 +483,61 @@ mod tests {
         assert_eq!(home.notice().as_deref(), Some("更新了"));
         assert_eq!(home.notice(), None);
         assert_eq!(home.notes()["Source"], "kept");
+        fs::remove_dir_all(&home.root).unwrap();
+    }
+
+    #[test]
+    fn the_newest_three_versions_stay() {
+        let home = home("tidy");
+        let app = App {
+            bin: home.version(FIRST).join("bin"),
+            assets: PathBuf::new(),
+            data: home.root.join("data"),
+            port: 0,
+        };
+        let id = |n: u8| format!("{n:024x}");
+        for n in 1..=5 {
+            fs::create_dir_all(home.version(&id(n)).join("bin")).unwrap();
+            fs::write(home.program(&id(n)), "x").unwrap();
+        }
+        fs::create_dir_all(&app.bin).unwrap();
+        fs::create_dir_all(home.version("notes")).unwrap();
+        fs::create_dir_all(home.version(&format!("{}.old", id(9)))).unwrap();
+        let there = || {
+            let mut names: Vec<_> = fs::read_dir(home.root.join("versions"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let state = |history: &[&str], pending: bool| {
+            let text = json!({"History": history, "Pending": pending}).to_string();
+            fs::write(home.root.join("state.json"), text).unwrap();
+        };
+        let all = there();
+        let (one, two, three, four) = (id(1), id(2), id(3), id(4));
+        // Nothing without a list that knows this version, nor while that is being changed.
+        home.tidy(&app);
+        state(&[&one, &two, &three], false);
+        home.tidy(&app);
+        state(&[&one, &two, FIRST], true);
+        home.tidy(&app);
+        assert_eq!(there(), all);
+        // The same version can be on the list twice. Number 5 and `NEW` are not on it, and a file of number 4 is open.
+        state(&[&one, &two, &one, &three, &four, FIRST], false);
+        let installing = Installer::hold().unwrap();
+        home.tidy(&app);
+        assert_eq!(there(), all);
+        drop(installing);
+        let open = File::open(home.program(&four)).unwrap();
+        home.tidy(&app);
+        let mut left = vec![one, two, three, four.clone(), FIRST.into(), "notes".into()];
+        assert_eq!(there(), left);
+        drop(open);
+        home.tidy(&app);
+        left.retain(|name| *name != four);
+        assert_eq!(there(), left);
         fs::remove_dir_all(&home.root).unwrap();
     }
 

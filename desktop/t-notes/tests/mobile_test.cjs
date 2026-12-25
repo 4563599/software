@@ -4,6 +4,7 @@
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),os=require('node:os'),zlib=require('node:zlib');
 const {chromium,devices}=require(path.join(__dirname,'..','..','node_modules','playwright'));
+const answer=require('./fake_records.cjs');
 const root=path.join(__dirname,'..'),shots=process.env.TNOTES_MOBILE_SHOTS||'';
 // The same headers server.py sends with the page, so the page is tested under the same rules.
 const policy="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
@@ -11,7 +12,7 @@ const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js'
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
 
 function fakeServer(){
- const state={user:null,records:new Map(),sessions:new Map(),puts:0,blobs:new Map(),blobGets:0};
+ const state={user:null,records:new Map(),sessions:new Map(),puts:0,blobs:new Map(),blobGets:0,answers:[]};
  const send=(res,code,data)=>{const raw=Buffer.from(JSON.stringify(data));res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Content-Length':raw.length,'Cache-Control':'no-store'});res.end(raw);};
  const server=http.createServer((req,res)=>{
   const url=new URL(req.url,'http://x');
@@ -28,7 +29,7 @@ function fakeServer(){
      if(!state.user||data.name!==state.user.name||crypto.createHash('sha256').update(String(data.auth)).digest('hex')!==state.user.authHash)throw [401,'Invalid credentials'];
      const token=crypto.randomBytes(16).toString('hex');state.sessions.set(token,Date.now()+3600000);return send(res,200,{token});
     }
-    if(req.method==='GET'&&url.pathname==='/v1/records'){owner();return send(res,200,{items:[...state.records.values()]});}
+    if(req.method==='GET'&&url.pathname==='/v1/records'){owner();const found=answer(url.searchParams,state.records.values());state.answers.push(found);return send(res,200,found);}
     if(req.method==='PUT'&&url.pathname==='/v1/records'){
      owner();const row=state.records.get(data.id);state.puts++;
      if(row&&JSON.stringify(row.envelope)===JSON.stringify(data.envelope))return send(res,200,{id:data.id,rev:row.rev});
@@ -360,7 +361,8 @@ function fakeServer(){
   const fromComputer=async body=>{
    const row=state.records.get(ids.note),value={...await serverValue(ids.note),title:'两边都改',body,updated:Date.now()};
    state.records.set(ids.note,{id:ids.note,rev:row.rev+1,envelope:await encrypt(keys.key,profile.id,ids.note,value),updated:Date.now()});
-   const arrived=page.waitForResponse(r=>r.url().endsWith('/v1/records')&&r.request().method()==='GET');await page.evaluate(()=>window.dispatchEvent(new Event('online')));await arrived;await page.waitForTimeout(700);
+   state.answers=[];const arrived=page.waitForResponse(r=>new URL(r.url()).searchParams.has('id'));await page.evaluate(()=>window.dispatchEvent(new Event('online')));await arrived;await page.waitForTimeout(700);
+   assert(state.answers[0].list?.length===state.records.size&&state.answers[1].items.map(item=>item.id).join()===ids.note,'More than the changed record came down');
   };
   const editNote=async title=>{await row('record-list',title).first().locator('.row-text').click();await sheetOpen();await page.locator('#sheet-actions button',{hasText:'编辑'}).click();await page.locator('#editor').waitFor({state:'visible'});};
   const noteTexts=async()=>(await Promise.all([...state.records.keys()].map(serverValue))).filter(v=>v.title.startsWith('两边都改')).map(v=>v.title+'='+v.body).sort();
@@ -374,8 +376,18 @@ function fakeServer(){
   const open=(await titles('record-list')).indexOf('两边都改');await page.locator('#record-list .row').nth(open).locator('.row-text').click();await sheetOpen();
   await page.locator('#sheet-actions button',{hasText:'编辑'}).click();await page.locator('#editor').waitFor({state:'visible'});await fromComputer('只有电脑改了');
   await page.locator('#editor-save').click();await toast('已保存');await reached(['两边都改=只有电脑改了','两边都改（冲突副本）=电脑写的'],'Saving an untouched editor put the old text back');
+  // A check that finds nothing new brings one word and leaves the page alone.
+  await page.waitForTimeout(1800);await synced();state.answers=[];await page.evaluate(()=>{document.querySelector('#record-list .row').dataset.kept='yes';});
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));for(let i=0;i<40&&!state.answers.length;i++)await page.waitForTimeout(50);await page.waitForTimeout(300);
+  assert(JSON.stringify(state.answers)==='[{"same":true}]'&&await page.locator('#record-list .row[data-kept]').count()===1,'A check without news loaded or drew something: '+JSON.stringify(state.answers).slice(0,200));
+  // A long list draws its rows as they come into view.
+  for(let i=0;i<200;i++){const id=crypto.randomUUID();state.records.set(id,{id,rev:1,updated:now,envelope:await encrypt(keys.key,profile.id,id,{...base,kind:'note',title:'很多 '+i,created:i,updated:i})});}
+  await page.locator('#sync-now').click();await page.waitForFunction(()=>document.querySelectorAll('#record-list .row').length>=80,null,{timeout:8000});await synced();
+  const rowsDrawn=()=>page.locator('#record-list .row').count();assert(await rowsDrawn()===80,'A long list is drawn at once: '+await rowsDrawn());
+  await page.locator('#tab-records').evaluate(async tab=>{for(let i=0;i<8;i++){tab.scrollTop=tab.scrollHeight;await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,30)));}});
+  assert(await rowsDrawn()>200,'Scrolling does not draw the rest: '+await rowsDrawn());
   await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-logout').click();
-  await page.locator('#login').waitFor({state:'visible'});
+  await page.locator('#login').waitFor({state:'visible'});assert(await rowsDrawn()===0,'Records stay in the page after logging out');
   await page.reload();await page.locator('#login').waitFor({state:'visible'});
   assert(await page.locator('#login-name').inputValue()==='qa-phone','The vault name is not offered again');
   assert(!errors.length,'The page reported errors: '+errors.join(' | '));

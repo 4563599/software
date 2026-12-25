@@ -15,7 +15,7 @@ const assert=(condition,message)=>{if(!condition)throw Error(message);};
   const row=(p,title)=>p.locator('#recent-list .record').filter({has:p.getByText(title,{exact:true})});
   if(phase==='restart'){
    await b.goto('http://127.0.0.1:'+portB);await visible(b);await syncDone(b);await viewing(b);
-   assert(await b.locator('#record-list .record').count()===4,'Records missing after restarting desktop agent');
+   assert(await b.locator('#recent-list .record').count()===4,'Records missing after restarting desktop agent');
    assert(await b.locator('#master').inputValue()==='','Master password retained in form');
    console.log(JSON.stringify({remember_after_agent_restart:'passed',runtime_errors:errors}));return;
   }

@@ -5,6 +5,29 @@ let measureCanvas=null;
 // How a link in a record opens: the desktop asks its local backend to use the default browser; elsewhere a new tab.
 let openLinkHandler=href=>window.open(href,'_blank','noopener,noreferrer');
 export function setLinkOpener(handler){openLinkHandler=handler;}
+// A list that draws its rows as far as they are looked at: some at once, more when the end comes near. So it takes no
+// longer with thousands of records than with a few. `scroller` is what scrolls, `ready` finishes rows about to be added.
+export function longList(list,{scroller=list,ready=()=>{}}={}){
+ let rows=[],drawn=0,shown=null,top=0;
+ function more(){
+  const part=document.createDocumentFragment();
+  for(const end=Math.min(drawn+80,rows.length);drawn<end;drawn++)part.append(rows[drawn]());
+  ready(part);list.append(part);
+ }
+ // Draws as far as this place, and a screen beyond what shows there.
+ const reach=place=>{while(drawn<rows.length&&scroller.clientHeight&&scroller.scrollHeight<place+2*scroller.clientHeight+600)more();};
+ scroller.addEventListener('scroll',()=>{top=scroller.scrollTop;reach(top);});
+ return {reach,
+  // `next` holds a function for each row. `shows` says what the list shows: the list keeps its place while that stays the
+  // same and starts from the top when it changes.
+  fill(shows,next){
+   const same=shown===null||shows===shown,before=same&&top?drawn:0;
+   shown=shows;rows=next;drawn=0;list.replaceChildren();
+   if(!same&&top)scroller.scrollTop=top=0;
+   do more();while(drawn<Math.min(before,rows.length));
+  },
+  clear(){rows=[];drawn=top=0;shown=null;list.replaceChildren();}};
+}
 // Web addresses in notes become links (see setLinkOpener for how they open).
 const linkPattern=/(?:https?:\/\/|www\.)[^\s<>"'`，。；、！？（）【】《》「」]+/gi;
 const trailing=/[.,;:!?'"。，；：！？…]+$/u;

@@ -220,7 +220,7 @@ python tools\verify_source.py
 npm run test:ui
 ```
 
-同步时保存的测试用一个很慢的假服务器，检查 Ctrl+S 不等同步、两台电脑的修改都不丢。它用 Rust 版后台，要先编译 `desktop-rust`：
+同步时保存的测试用一个很慢的假服务器，检查 Ctrl+S 不等同步、两台电脑的修改都不丢、只有变化的记录才传、很长的列表边看边显示。它用 Rust 版后台，要先编译 `desktop-rust`：
 
 ```powershell
 npm run test:save

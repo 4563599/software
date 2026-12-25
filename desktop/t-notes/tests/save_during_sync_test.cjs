@@ -4,6 +4,7 @@
 const {chromium}=require('playwright');
 const {spawn}=require('node:child_process');
 const crypto=require('node:crypto'),fs=require('node:fs'),net=require('node:net'),os=require('node:os'),path=require('node:path');
+const answer=require('./fake_records.cjs');
 const root=path.resolve(__dirname,'..'),repo=path.resolve(root,'..','..');
 const backend=process.env.TNOTES_BACKEND||path.join(repo,'desktop-rust','target','debug','tnotes-backend.exe');
 const work=fs.mkdtempSync(path.join(os.tmpdir(),'tnotes-save-test-')),master=crypto.randomBytes(15).toString('base64');
@@ -22,7 +23,7 @@ async function start(name){
 const vault={user:null,items:new Map(),gate:{},down:false,lists:0,puts:[]};
 const hold=kind=>{let open;vault.gate[kind]=new Promise(resolve=>{open=resolve;});return ()=>{vault.gate[kind]=null;open();};};
 async function computer(browser,name){
- const {port,data}=await start(name),page=await(await browser.newContext({viewport:{width:1320,height:880}})).newPage(),errors=[],box={page,data,errors,asked:0};
+ const {port,data}=await start(name),page=await(await browser.newContext({viewport:{width:1320,height:880}})).newPage(),errors=[],box={page,data,errors,uploads:0,answers:[]};
  page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>dialog.accept());
  await page.route(url=>url.pathname.startsWith('/v1/')||url.pathname==='/api/config',async route=>{
   const request=route.request(),url=new URL(request.url()),send=(status,json)=>route.fulfill({status,json}).catch(()=>{}),body=request.postDataJSON(),method=request.method();
@@ -30,12 +31,12 @@ async function computer(browser,name){
   if(url.pathname==='/v1/profile')return vault.user?send(200,vault.user):send(404,{error:'Vault not found'});
   if(url.pathname==='/v1/register'){const {auth,...user}=body;vault.user=user;return send(200,{ok:true});}
   if(url.pathname==='/v1/login')return send(200,{token:'t'});
-  box.asked++;
-  // The list is what the server had when it was asked, however long it takes to arrive.
-  const list=method==='GET'?{items:[...vault.items.values()]}:null;if(list)vault.lists++;
+  // An answer is what the server had when it was asked, however long it takes to arrive.
+  const found=method==='GET'?answer(url.searchParams,vault.items.values()):null;
+  if(!found)box.uploads++;else if(!found.items)vault.lists++;
   await vault.gate[method];
   if(vault.down)return send(502,{error:'同步服务器暂时无法连接，本机已保存的内容会继续保留 (ETIMEDOUT)'});
-  if(list)return send(200,list);
+  if(found){box.answers.push(found);return send(200,found);}
   const row=vault.items.get(body.id);
   if(row?row.rev!==body.base:body.base!==0)return send(409,{error:'Revision conflict'});
   const rev=(row?.rev||0)+1;vault.items.set(body.id,{id:body.id,rev,envelope:body.envelope,updated:Date.now()});vault.puts.push(body.id);return send(200,{id:body.id,rev});
@@ -79,7 +80,7 @@ const quick=(ms,what)=>assert(ms<1000,what+' waited '+ms+' ms');
 
   // Saved again while the first version is going up: both go up in order, without a 冲突副本.
   const settled=async pc=>{for(let i=0;i<60;i++){if(/^已同步/.test(await pc.label())&&!pc.cache().data.items.some(x=>x.pending))return;await wait(100);}throw Error('Changes never went up: '+await pc.label());};
-  open=hold('PUT');await one.edit('第三版');await one.save();const asked=one.asked;await wait(600);assert(one.asked>=asked,'No upload was started');
+  open=hold('PUT');const uploads=one.uploads;await one.edit('第三版');await one.save();await wait(600);assert(one.uploads>uploads,'No upload was started');
   await one.edit('第四版');quick(await one.save(),'Saving during an upload');open();await settled(one);
   same([vault.items.size,[...vault.items.values()][0].rev,await one.body(),await one.titles()],[1,4,'第四版',['慢网络']],'Saving twice during an upload');
 
@@ -91,7 +92,8 @@ const quick=(ms,what)=>assert(ms<1000,what+' waited '+ms+' ms');
 
   // Checks that find nothing new write nothing and leave the page alone; asked for five times, one more follows.
   const version=one.cache().version;await one.page.evaluate(()=>getSelection().selectAllChildren(document.getElementById('read-body')));
-  await one.sync();same([one.cache().version,await one.page.evaluate(()=>getSelection().toString())],[version,'第五版'],'An idle sync wrote the copy again or lost the selection');
+  one.answers=[];await one.sync();same([one.cache().version,await one.page.evaluate(()=>getSelection().toString())],[version,'第五版'],'An idle sync wrote the copy again or lost the selection');
+  same(one.answers,[{same:true}],'An idle sync loaded more than one word');
   open=hold('GET');const lists=vault.lists;for(let i=0;i<5;i++)await one.page.locator('#sync-now').click();open();await wait(900);assert(vault.lists-lists<=2,'Five clicks on sync asked for '+(vault.lists-lists)+' lists');
 
   // Changed on two computers, the second one while the first one's version is still on its way to it: both are kept.
@@ -123,7 +125,7 @@ const quick=(ms,what)=>assert(ms<1000,what+' waited '+ms+' ms');
   // one during that upload keeps both versions as well.
   await one.open('新来的');await one.edit('电脑一又改了');await one.save();await settled(one);
   vault.down=true;await two.open('正在写');await two.edit('上传要等');await two.save();await two.sync();vault.down=false;
-  open=hold('PUT');const before=two.asked;await two.page.locator('#sync-now').click();while(two.asked<before+2)await wait(50);
+  open=hold('PUT');const before=two.uploads;await two.page.locator('#sync-now').click();while(two.uploads===before)await wait(50);
   await two.open('新来的');await two.edit('电脑二也改了');quick(await two.save(),'Saving during the upload of another record');open();
   await two.page.locator('#record-list .record strong',{hasText:'新来的（冲突副本）'}).waitFor();await settled(two);await one.sync();
   same([(await both(one)).filter(x=>x.startsWith('新来的')),(await both(two)).filter(x=>x.startsWith('新来的'))],Array(2).fill(['新来的=电脑一又改了','新来的（冲突副本）=电脑二也改了']),'A change saved during another upload was lost');
@@ -134,7 +136,7 @@ const quick=(ms,what)=>assert(ms<1000,what+' waited '+ms+' ms');
   await one.login();await one.idle();const names=['慢网络','慢网络（冲突副本）','新来的','新来的（冲突副本）','正在写'];same(await one.titles(),names,'Records after logging in again');
   // The same while a change is going up: the server has it, and the next login finds that out without a second copy.
   await one.open('正在写');vault.down=true;await one.edit('退出前上传');await one.save();await one.sync();vault.down=false;
-  open=hold('PUT');const sofar=one.asked;await one.page.locator('#sync-now').click();while(one.asked<sofar+2)await wait(50);await one.page.locator('#lock').click();await one.page.locator('#auth-screen').waitFor({state:'visible'});
+  open=hold('PUT');const sofar=one.uploads;await one.page.locator('#sync-now').click();while(one.uploads===sofar)await wait(50);await one.page.locator('#lock').click();await one.page.locator('#auth-screen').waitFor({state:'visible'});
   const last=one.cache().version;open();await wait(500);same([await one.label(),one.cache().version],['已退出登录',last],'An upload wrote to the copy after logging out');
   await one.login();await settled(one);await one.open('正在写');same([await one.titles(),await one.body()],[names,'退出前上传'],'Records after logging out during an upload');
 
@@ -169,8 +171,25 @@ const quick=(ms,what)=>assert(ms<1000,what+' waited '+ms+' ms');
 
   // Left alone, both end up with the same as the server.
   await one.sync();await two.sync();
-  const all=pc=>pc.cache().data.items.map(x=>x.id+x.rev+x.envelope.iv).sort(),server=[...vault.items.values()].map(x=>x.id+x.rev+x.envelope.iv).sort();
-  same([all(one),all(two)],[server,server],'The computers and the server differ');
-  same([one.errors,two.errors],[[],[]],'Page errors');
+  const all=pc=>pc.cache().data.items.map(x=>x.id+x.rev+x.envelope.iv).sort(),server=()=>[...vault.items.values()].map(x=>x.id+x.rev+x.envelope.iv).sort();
+  same([all(one),all(two)],[server(),server()],'The computers and the server differ');
+
+  // Only what changed travels: the one record changed on the other computer.
+  await exactly(one,'新来的');await one.edit('只有这条变了');await one.save();await settled(one);two.answers=[];await two.sync();
+  same([two.answers.length,two.answers[0].list?.length,two.answers[1].items.length],[2,vault.items.size,1],'One changed record brought more than itself');
+  await exactly(two,'新来的');same(await two.body(),'只有这条变了','The changed record did not arrive');
+  // Many new ones come in parts of a size a slow line can carry, also to a computer that has nothing yet.
+  const {derive,encrypt}=await import('file:///'+path.join(root,'client','web','crypto.js').replace(/\\/g,'/')),{key}=await derive(master,vault.user.salt);
+  for(let i=0;i<130;i++){const id=crypto.randomUUID();vault.items.set(id,{id,rev:1,updated:Date.now(),envelope:await encrypt(key,vault.user.id,id,{kind:'note',title:'很多 '+i,body:'字'.repeat(2500),tag:'',pinned:false,deleted:false,created:i,updated:i})});}
+  const parts=pc=>pc.answers.filter(x=>x.items),count=pc=>parts(pc).reduce((sum,x)=>sum+x.items.length,0),largest=pc=>Math.max(...parts(pc).map(x=>JSON.stringify(x).length));
+  one.answers=[];await one.sync();same([all(one),count(one),parts(one).length>2,largest(one)<450000],[server(),130,true,true],'Many new records did not arrive in parts');
+  const three=await computer(browser,'three');await three.idle();same([all(three),count(three),largest(three)<450000],[server(),vault.items.size,true],'A new computer did not get everything in parts');
+  three.answers=[];await three.sync();same(three.answers,[{same:true}],'A new computer loads everything again');
+  // The list draws the rows as they are looked at.
+  const drawn=()=>one.page.locator('#record-list .record').count();
+  await one.page.locator('#search').fill('很多');same(await drawn(),80,'A long list is drawn at once');
+  await one.page.locator('#record-list').evaluate(async list=>{for(let i=0;i<6;i++){list.scrollTop=list.scrollHeight;await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,30)));}});same([await drawn(),(await one.titles()).length],[130,130],'Scrolling does not draw the rest');
+  await one.page.locator('#search').fill('很多 1');same([await one.page.locator('#record-list').evaluate(list=>list.scrollTop),await drawn()],[0,41],'A search does not start from the top');
+  same([one.errors,two.errors,three.errors],[[],[],[]],'Page errors');
  }finally{await browser?.close();for(const child of children)child.kill();await wait(300);fs.rmSync(work,{recursive:true,force:true});}
 })().then(()=>console.log('save during sync: ok'),error=>{console.error(error);process.exitCode=1;});

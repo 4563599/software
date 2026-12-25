@@ -2,8 +2,8 @@
 // records (rich.js), synced with the same server. Records are decrypted only here; the server and the network only
 // ever see ciphertext. Layout: design A (list + bottom tab bar), rows slide left for pin and delete, and a record opens
 // in a sheet that slides up from the bottom.
-import {derive,encrypt,decrypt,unb64} from './crypto.js';
-import {detectLang,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderRich,renderSite,richPaste,shortTime,tabCells} from './rich.js';
+import {derive,encrypt,decrypt,serverRecords,unb64} from './crypto.js';
+import {detectLang,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderRich,renderSite,richPaste,shortTime,tabCells} from './rich.js';
 import {entrySummary,fetchBooks,groupEntries,readBooks,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
 import {catalogKind,catalogOf,codeHint,countOf,countPlaces,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
 
@@ -77,7 +77,7 @@ const kvGet=key=>kv('readonly',store=>store.get(key)).catch(()=>undefined);
 const kvSet=(key,value)=>kv('readwrite',store=>store.put(value,key));
 const kvDel=key=>kv('readwrite',store=>store.delete(key)).catch(()=>undefined);
 
-let cache=null,keys=null,token=null,lastSyncError='',syncTimer=null,syncing=false;
+let cache=null,keys=null,token=null,lastSyncError='',syncTimer=null,syncing=false,drawnOn='';
 const plain=new Map(),unsaved=new Map();
 let serial=Promise.resolve();
 function exclusive(task){const next=serial.then(task,task);serial=next.catch(()=>{});return next;}
@@ -163,18 +163,18 @@ $('login-form').addEventListener('submit',async event=>{
 });
 
 // ---- Sync, as the desktop does it: changes waiting on the phone go up first (a record changed in both places keeps
-// both, the phone's as a 冲突副本), then everything comes down, checked before it is kept.
+// both, the phone's as a 冲突副本), then what is new comes down, checked before it is kept.
 function setSync(text,state=''){$('sync-line').textContent=text;$('sync-line').classList.toggle('error',state==='error');$('me-sync').textContent=text;}
 async function syncInner(manual=false,retried=false){
  if(!keys||!cache)return;
  syncing=true;setSync('同步中…');
  try{
   if(!token)token=(await api('/v1/login',{method:'POST',body:{name:cache.profile.name,auth:keys.auth}})).token;
-  const remote=(await api('/v1/records')).items;
-  const remoteMap=new Map(remote.map(r=>[r.id,r])),changed=cache.items.some(r=>r.pending);let conflicts=0;
+  const remote=await serverRecords(api,cache.items);
+  const remoteMap=new Map(remote.map(r=>[r.id,r])),sent=new Set(),first=!cache.lastSync;let conflicts=0,changed=0;
   for(const item of cache.items.filter(r=>r.pending)){
-   const other=remoteMap.get(item.id);
-   if(other&&other.envelope.iv===item.envelope.iv&&other.envelope.data===item.envelope.data){item.rev=other.rev;item.pending=false;continue;}
+   const other=remoteMap.get(item.id);changed++;
+   if(other?.envelope?.iv===item.envelope.iv){item.rev=other.rev;item.pending=false;continue;}
    let candidate=item;
    if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
     const mine=plain.get(item.id)||{};
@@ -184,22 +184,29 @@ async function syncInner(manual=false,retried=false){
     if(other){Object.assign(item,other);plain.set(item.id,await decrypt(keys.key,cache.profile.id,item.id,other.envelope));}
     await saveCache();
    }
-   try{const result=await api('/v1/records',{method:'PUT',body:{id:candidate.id,base:candidate.rev,envelope:candidate.envelope}});candidate.rev=result.rev;candidate.pending=false;}
+   try{const result=await api('/v1/records',{method:'PUT',body:{id:candidate.id,base:candidate.rev,envelope:candidate.envelope}});candidate.rev=result.rev;candidate.pending=false;sent.add(candidate.id);}
    catch(e){if(e.status!==409)throw e;}
    await saveCache();
   }
-  // Asked again only when something went up; otherwise the list from above still stands.
-  const incoming=changed?(await api('/v1/records')).items:remote,verified=new Map();
-  for(const item of incoming)verified.set(item.id,await decrypt(keys.key,cache.profile.id,item.id,item.envelope));
+  // What went up just now is newer than the list from above. Of the rest only records that differ from the copy here are
+  // decrypted, which verifies them before any is kept.
+  const here=new Map(cache.items.map(x=>[x.id,x])),news=[];
+  for(const item of remote){
+   const local=here.get(item.id);
+   if(item.envelope&&!sent.has(item.id)&&!(local&&local.rev===item.rev&&local.envelope.iv===item.envelope.iv))news.push([item,await decrypt(keys.key,cache.profile.id,item.id,item.envelope)]);
+  }
   // A change still being saved on the phone is newer than anything the server has.
-  for(const item of incoming){
-   const local=cache.items.find(x=>x.id===item.id);
+  for(const [item,value] of news){
+   const local=here.get(item.id);
    if(local?.pending||unsaved.has(item.id))continue;
    if(local)Object.assign(local,item,{pending:false});else cache.items.push({...item,pending:false});
-   plain.set(item.id,verified.get(item.id));
+   plain.set(item.id,value);changed++;
   }
-  cache.lastSync=Date.now();await saveCache();
-  lastSyncError='';settleErrors('sync');render();refreshSheet();
+  cache.lastSync=Date.now();if(changed||first)await saveCache();
+  // Drawn again only when something changed (or a new day did: 今天 is 昨天 then), so the checks every 30 seconds leave
+  // reading and selecting alone.
+  const today=new Date().toDateString(),draw=changed||today!==drawnOn;drawnOn=today;
+  lastSyncError='';settleErrors('sync');if(draw){render();refreshSheet();}
   setSync(pending()?pending()+' 条等待同步':'已同步 · '+shortTime(cache.lastSync));
   if(conflicts)toast('已保留 '+conflicts+' 个冲突副本，请核对');
  }catch(e){
@@ -348,6 +355,9 @@ function todoRow(id,r){
  return row;
 }
 function emptyRow(text){return el('li',{class:'empty',text});}
+// These lists can get long, so they draw their rows as they come into view.
+const lists=Object.fromEntries([['record-list','tab-records'],['todo-done-list','tab-todo'],['vault-list','tab-vault'],['bank-list','tab-bank'],['me-sub-list','tab-me']].map(([id,tab])=>[id,longList($(id),{scroller:$(tab)})]));
+function fillList(id,shows,rows,row,empty){lists[id].fill(shows,rows.length?rows.map(entry=>()=>row(...entry)):[()=>emptyRow(empty)]);}
 
 // ---- Tabs
 let currentTab='records',recordFilter='all',todoTag='',meView='home';
@@ -366,13 +376,14 @@ function render(){
  if(!cache)return;
  if(sliding||openRow){renderQueued=true;renderBadges();return;}
  renderQueued=false;
- renderRecords();renderTodos();renderVault();renderBank();renderMe();renderBadges();
+ // Only what is on the screen: a tab is drawn when it is opened.
+ ({records:renderRecords,todo:renderTodos,vault:renderVault,bank:renderBank,me:renderMe})[currentTab]?.();renderBadges();
 }
 function renderRecords(){
  const chips=$('record-chips');chips.replaceChildren(...recordChips.map(([value,label])=>button({class:'chip'+(value===recordFilter?' active':''),'aria-pressed':String(value===recordFilter),onClick:()=>{recordFilter=value;renderRecords();}},label)));
  const query=$('record-search').value.trim().toLowerCase();
  const rows=ordered().filter(([,r])=>!r.deleted&&(recordFilter==='all'||r.kind===recordFilter||(recordFilter==='pinned'&&r.pinned))&&inCategory(r,recordFilter)&&matches(r,query));
- $('record-list').replaceChildren(...(rows.length?rows.map(([id,r])=>recordRow(id,r)):[emptyRow(query?'没有找到匹配的记录':'暂无记录')]));
+ fillList('record-list',recordFilter+' '+query,rows,recordRow,query?'没有找到匹配的记录':'暂无记录');
 }
 function todoTagCounts(){
  const tags=new Map();
@@ -400,7 +411,7 @@ function renderTodos(){
  $('todo-list').replaceChildren(...(open.length?open.map(([id,r])=>todoRow(id,r)):[emptyRow(done.length?'待办都完成了':'暂无待办')]));
  $('todo-done-head').hidden=!done.length;$('todo-done-list').hidden=!done.length||!showDone;
  const toggle=$('todo-done-toggle');toggle.replaceChildren(icon(showDone?'chevron-down':'chevron-right'),'已完成 '+done.length);toggle.setAttribute('aria-expanded',String(showDone));
- $('todo-done-list').replaceChildren(...(showDone?done.map(([id,r])=>todoRow(id,r)):[]));
+ if(showDone&&done.length)fillList('todo-done-list',todoTag,done,todoRow);else lists['todo-done-list'].clear();
  $('todo-clear').onclick=()=>clearDone(done.map(([id])=>id));
 }
 function chooseTodoTag(tag){todoTag=tag;$('todo-tag').value=tag;renderTodos();}
@@ -418,7 +429,7 @@ $('todo-done-toggle').addEventListener('click',()=>{showDone=!showDone;try{local
 function renderVault(){
  const query=$('vault-search').value.trim().toLowerCase();
  const rows=ordered().filter(([,r])=>!r.deleted&&r.kind==='password'&&matches(r,query));
- $('vault-list').replaceChildren(...(rows.length?rows.map(([id,r])=>recordRow(id,r)):[emptyRow(query?'没有找到匹配的账号':'还没有账号密码')]));
+ fillList('vault-list',query,rows,recordRow,query?'没有找到匹配的账号':'还没有账号密码');
 }
 // ---- 题库: the questions and answers kept on the computer or added here (bank.js), by category and sub-category.
 let bankPlace={inbox:false,category:'',sub:''},bankShow={type:'',level:''};
@@ -444,7 +455,7 @@ function renderBank(){
  $('bank-level').classList.toggle('chosen',!!bankShow.level);
  const query=$('bank-search').value,rows=listQuestions(plain,bankPlace,{...bankShow,query}),filtered=query.trim()||bankShow.type||bankShow.level;
  $('bank-count').textContent=(counts.get('all')||0)+' 题'+(waiting?' · '+waiting+' 条待整理':'');
- $('bank-list').replaceChildren(...(rows.length?rows.map(([id,r])=>questionRow(id,r)):[emptyRow(filtered?'没有找到匹配的题目':inbox?'没有等着整理的内容':'这里还没有题目。点右上角“＋”，把 Claude 或 Codex 的回答粘贴进来。')]));
+ fillList('bank-list',JSON.stringify([bankPlace,bankShow,query]),rows,questionRow,filtered?'没有找到匹配的题目':inbox?'没有等着整理的内容':'这里还没有题目。点右上角“＋”，把 Claude 或 Codex 的回答粘贴进来。');
 }
 function questionRow(id,r){
  const {row,main}=rowShell(id,r,'question'),meta=el('span',{class:'row-meta'});
@@ -495,17 +506,16 @@ function renderMe(){
  if(meView!=='home')renderMeSub();
 }
 function renderMeSub(){
- const list=$('me-sub-list');
  if(meView==='trash'){
   $('me-sub-title').textContent='回收站';$('me-sub-action').hidden=true;
   const rows=[...plain].filter(([,r])=>r.deleted&&r.kind!==catalogKind).sort((a,b)=>b[1].updated-a[1].updated);
-  list.replaceChildren(...(rows.length?rows.map(([id,r])=>{
+  fillList('me-sub-list','trash',rows,(id,r)=>{
    const row=el('li',{class:'row'});const main=el('div',{class:'row-main'},el('span',{class:'mark '+r.kind,'aria-hidden':'true',text:marks[r.kind]||'记'}),el('div',{class:'row-text'},titleLine(r),el('span',{class:'row-meta',text:names[r.kind]+' · 删除于 '+shortTime(r.updated)})),el('div',{class:'row-quick'},button({'aria-label':'恢复',onClick:()=>restoreRecord(id)},icon('undo'))));
    main.addEventListener('click',event=>{if(!event.target.closest('button'))openSheet(id);});row.append(main);return row;
-  }):[emptyRow('回收站是空的')]));
+  },'回收站是空的');
  }else if(meView==='errors'){
   $('me-sub-title').textContent='错误日志';$('me-sub-action').hidden=!errorLog.length;$('me-sub-action').textContent='清空';
-  list.replaceChildren(...(errorLog.length?errorLog.map(e=>el('li',{class:'log-row'+(e.done?' done':'')},el('time',{text:shortTime(e.at)}),el('span',{text:e.text}),e.done?el('small',{text:'已于 '+shortTime(e.done)+(e.kind==='sync'?' 同步成功':' 保存成功')}):null)):[emptyRow('没有错误')]));
+  fillList('me-sub-list','errors',errorLog.map(e=>[e]),e=>el('li',{class:'log-row'+(e.done?' done':'')},el('time',{text:shortTime(e.at)}),el('span',{text:e.text}),e.done?el('small',{text:'已于 '+shortTime(e.done)+(e.kind==='sync'?' 同步成功':' 保存成功')}):null),'没有错误');
  }
 }
 function openMeSub(view){meView=view;$('me-home').hidden=true;$('me-sub').hidden=false;renderMeSub();pushOverlay('me-sub',()=>{meView='home';$('me-home').hidden=false;$('me-sub').hidden=true;renderMe();});}
@@ -517,7 +527,8 @@ $('me-sync-now').addEventListener('click',()=>sync(true));
 $('sync-now').addEventListener('click',()=>sync(true));
 $('me-logout').addEventListener('click',async()=>{
  if(!confirm('退出登录？这台手机记住的登录会被清除，下次要输入主密码。'))return;
- keys=null;token=null;plain.clear();grammarLessons=[];grammarDrawn='';$('grammar-day').replaceChildren();await kvDel('remember');closeSheet();showLogin();
+ keys=null;token=null;plain.clear();grammarLessons=[];grammarDrawn='';$('grammar-day').replaceChildren();$('todo-list').replaceChildren();for(const list of Object.values(lists))list.clear();
+ await kvDel('remember');closeSheet();showLogin();
 });
 $('record-search').addEventListener('input',renderRecords);
 $('vault-search').addEventListener('input',renderVault);

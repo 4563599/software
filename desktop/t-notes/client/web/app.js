@@ -1,12 +1,14 @@
-import {derive,restore,encrypt,decrypt,randomSalt} from './crypto.js';
-import {detectLang,firstLink,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
+import {derive,restore,encrypt,decrypt,randomSalt,serverRecords} from './crypto.js';
+import {detectLang,firstLink,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
 import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
 let csrf=document.querySelector('meta[name="tnotes-csrf"]').content;
 const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
 const icons={note:'sticky-note',prompt:'sparkles',password:'key-round',todo:'list-checks',config:'file-code',question:'library'};
-const refreshIcons=()=>globalThis.lucide?.createIcons();
+// Draws the icons that are still place holders. Without the mark the finished ones carry, the next call would draw every
+// icon of the page again.
+function refreshIcons(root=document){globalThis.lucide?.createIcons({root});for(const icon of root.querySelectorAll('svg[data-lucide]'))icon.removeAttribute('data-lucide');}
 const fields=['title','body','tag','account','password','site','note','lang'];
 let config={},cache={version:0,data:null},keys=null,token=null,plain=new Map(),selected=null;
 let createMode=false,filter='all',quickFilter='all',dirty=false,pinned=false,library=false,editing=false,busy=true,remembered=false,clipboardTimer;
@@ -83,7 +85,7 @@ function profile(){return cache.data.profile;}
 function status(text){$('sync-label').textContent=text;}
 function pending(){return cache.data?.items.filter(x=>x.pending).length||0;}
 async function decryptAll(items){const next=new Map();for(const item of items){const value=await decrypt(keys.key,profile().id,item.id,item.envelope);next.set(item.id,value);}return next;}
-const sameEnvelope=(a,b)=>a.iv===b.iv&&a.data===b.data;
+const sameEnvelope=(a,b)=>a?.iv===b.iv&&a.data===b.data;
 const loggedOut=Error('已退出登录');
 async function loginRemote(mine,check){
  if(!cache.data.enrolled){
@@ -109,7 +111,7 @@ async function syncInner(manual=false,retried=false){
  status('同步中…');
  try {
   if(!token)await loginRemote(mine,check);
-  const remote=(await api('/v1/records')).items;check();
+  const remote=await serverRecords(api,cache.data.items);check();
   const remoteMap=new Map(remote.map(r=>[r.id,r])),sent=new Set(),arrived=new Set();let conflicts=0,settled=0,written=0;
   const take=(id,value)=>{plain.set(id,value);arrived.add(id);if(editing&&id===selected)overtaken=true;};
   // The server takes 180 requests a minute; after a large import the rest goes up with the next checks. A change still
@@ -148,7 +150,7 @@ async function syncInner(manual=false,retried=false){
   const here=new Map(cache.data.items.map(x=>[x.id,x])),news=[];
   for(const item of remote){
    const known=here.get(item.id);
-   if(!sent.has(item.id)&&!(known&&known.rev===item.rev&&sameEnvelope(known.envelope,item.envelope)))news.push([item,await decrypt(mine.key,profile().id,item.id,item.envelope)]);
+   if(item.envelope&&!sent.has(item.id)&&!(known&&known.rev===item.rev&&sameEnvelope(known.envelope,item.envelope)))news.push([item,await decrypt(mine.key,profile().id,item.id,item.envelope)]);
   }
   await local(async()=>{
    const now=new Map(cache.data.items.map(x=>[x.id,x])),first=!cache.data.lastSync;
@@ -334,6 +336,7 @@ function loadEditor(id,edit=false,open=true){
 // how far each list was scrolled. Only record ids and category names are kept, in this window's own browser
 // storage; never any record content. It is put back after every login, including the automatic one.
 const placeKey='tnotes-place',listScroll={quick:0,library:0};let placeTimer;
+const lists=Object.fromEntries([['quick','recent-list'],['library','record-list']].map(([view,id])=>[view,{box:$(id),rows:longList($(id),{ready:refreshIcons})}]));
 function rememberPlace(){
  if(!keys)return;
  const place={library,filter,quickFilter,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],open:!document.body.classList.contains('quick-list'),scroll:listScroll};
@@ -341,8 +344,8 @@ function rememberPlace(){
 }
 function rememberPlaceSoon(){clearTimeout(placeTimer);placeTimer=setTimeout(rememberPlace,300);}
 function restoreScroll(){
- const list=library?$('record-list'):$('recent-list'),top=library?listScroll.library:listScroll.quick;
- if(top)requestAnimationFrame(()=>{list.scrollTop=top;});
+ const view=library?'library':'quick',{box,rows}=lists[view],top=listScroll[view];
+ if(top)requestAnimationFrame(()=>{rows.reach(top);box.scrollTop=top;});
 }
 function restorePlace(){
  let place=null;try{place=JSON.parse(localStorage.getItem(placeKey)||'null');}catch{}
@@ -573,20 +576,17 @@ function renderList(){
  // A tag filter whose to-dos are all gone shows everything again.
  const tags=todoTags();if(todoTag&&!tags.some(([tag])=>tag===todoTag))setTodoTag('',false);
  const quickQuery=$('quick-search').value.trim().toLowerCase();
- const ordered=orderedRecords(),waiting=new Set((cache.data?.items||[]).filter(x=>x.pending).map(x=>x.id));
- const visible=libraryRecords();
+ const waiting=new Set((cache.data?.items||[]).filter(x=>x.pending).map(x=>x.id));
  // In the 待办 category open to-dos come first, newest added on top, then the finished ones folded under 已完成,
  // most recently finished on top. Editing one does not move it.
- function draw(container,rows,previews=false,todos=false,questions=false){
-  container.replaceChildren();
+ function draw(view,shows,rows,previews=false,todos=false,questions=false){
   const added=r=>r.created||r.updated,finishedAt=r=>r.doneAt||r.updated;
   const open=todos?rows.filter(([,r])=>!r.done).sort(([,a],[,b])=>Number(!!b.pinned)-Number(!!a.pinned)||added(b)-added(a)):rows;
   const done=todos?rows.filter(([,r])=>r.done).sort(([,a],[,b])=>finishedAt(b)-finishedAt(a)):[];
-  if(!open.length){const p=document.createElement('p');p.className='empty';p.textContent=todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():'暂无记录';container.append(p);}
-  for(const row of open)container.append(recordRow(row,previews));
-  if(!done.length)return;
-  container.append(doneHeading(done.map(([id])=>id)));
-  if(showDone)for(const row of done)container.append(recordRow(row,previews));
+  const row=entry=>()=>recordRow(entry,previews);
+  lists[view].rows.fill(JSON.stringify(shows),[
+   ...(open.length?open.map(row):[()=>element('p','empty',todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():'暂无记录')]),
+   ...(done.length?[()=>doneHeading(done.map(([id])=>id)),...(showDone?done.map(row):[])]:[])]);
  }
  function recordRow([id,r],previews){
    const todo=r.kind==='todo',config=r.kind==='config',question=r.kind==='question';
@@ -643,7 +643,8 @@ function renderList(){
    }
    b.append(actions);return b;
  }
- const quickRows=quickFilter==='question'?listQuestions(plain,bankPlace,{query:quickQuery}):ordered.filter(([,r])=>!r.deleted&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
+ // Only the list on the screen has rows; the other one is drawn when it is opened.
+ const visible=library?libraryRecords():[],quickRows=library?[]:quickFilter==='question'?listQuestions(plain,bankPlace,{query:quickQuery}):orderedRecords().filter(([,r])=>!r.deleted&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
  for(const [id,category] of [['todo-add-quick',quickFilter],['todo-add-library',filter]])$(id).parentElement.hidden=category!=='todo';
  // Tag filters for to-dos: 全部 and each tag with its open count. A tag with nothing left to do is left out, unless it
  // is the one being filtered by. Choosing the chosen tag again shows all.
@@ -667,7 +668,9 @@ function renderList(){
   }
  }
  $('todo-tag-list').replaceChildren(...todoTagHistory().map(tag=>Object.assign(document.createElement('option'),{value:tag})));
- draw($('record-list'),visible,false,filter==='todo',filter==='question');draw($('recent-list'),quickRows,true,quickFilter==='todo',quickFilter==='question');
+ lists[library?'quick':'library'].box.replaceChildren();
+ if(library)draw('library',[filter,todoTag,bankPlace,bankShow,$('search').value,$('tag-filter').value],visible,false,filter==='todo',filter==='question');
+ else draw('quick',[quickFilter,todoTag,bankPlace,quickQuery],quickRows,true,quickFilter==='todo',quickFilter==='question');
  renderBank(visible.length);
  $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习',question:'题库'}[quickFilter]||names[quickFilter];
  $('quick-count').textContent=quickFilter==='todo'?quickRows.filter(([,r])=>!r.done).length+' 条未完成':quickRows.length+' 条';
@@ -1205,7 +1208,8 @@ function clearUnlocked(){
  for(const id of ['todo-tags-quick','todo-tags-library','todo-tag-list'])$(id).replaceChildren();
  for(const menu of document.querySelectorAll('.todo-tag-menu')){menu.hidden=true;menu.replaceChildren();}
  for(const id of ['read-title','read-body','read-tag','read-when','read-account','read-site','read-format','read-lines'])$(id).textContent='';
- $('record-list').replaceChildren();$('recent-list').replaceChildren();$('variables').replaceChildren();$('read-code').replaceChildren();
+ for(const {rows} of Object.values(lists))rows.clear();
+ $('variables').replaceChildren();$('read-code').replaceChildren();
  for(const d of document.querySelectorAll('dialog[open]'))d.close();closeRowMenu();
  for(const id of ['view','lock','sync-now','export','import','backup-now'])$(id).disabled=true;
  status('已退出登录');notice('');
@@ -1437,8 +1441,7 @@ function showUnsaved(){
 setInterval(showUnsaved,2000);
 document.addEventListener('visibilitychange',showUnsaved);
 window.addEventListener('pagehide',rememberPlace);
-$('recent-list').addEventListener('scroll',()=>{listScroll.quick=$('recent-list').scrollTop;rememberPlaceSoon();});
-$('record-list').addEventListener('scroll',()=>{listScroll.library=$('record-list').scrollTop;rememberPlaceSoon();});
+for(const [view,{box}] of Object.entries(lists))box.addEventListener('scroll',()=>{listScroll[view]=box.scrollTop;rememberPlaceSoon();});
 channel.onmessage=event=>{
  if(event.data.type==='logout'){
   void exclusive(async()=>{remembered=false;if(dirty)notice('另一窗口已退出登录。请先保存当前修改，再退出此窗口，避免丢失内容。','error');else clearUnlocked();});return;

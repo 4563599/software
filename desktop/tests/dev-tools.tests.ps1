@@ -1156,6 +1156,9 @@ $remote=ConvertTo-RemoteComputer -Name ' Office ' -Id '123 456 789' -Relay $true
 if($remote.Name -ne 'Office' -or ((Get-RustDeskArguments -Computer $remote) -join ' ') -ne '--connect 123456789 --relay'){throw 'RustDesk arguments through the relay regressed.'}
 $remote.Relay=$false
 if(((Get-RustDeskArguments -Computer $remote) -join ' ') -ne '--connect 123456789'){throw 'RustDesk arguments regressed.'}
+$desk=ConvertTo-RemoteComputer -Name 'Office' -Id '123456789' -Mode 'mstsc' -Relay $true
+if(((Get-RustDeskArguments -Computer $desk) -join ' ') -ne '--rdp 123456789 --relay'){throw 'Remote Desktop through RustDesk regressed.'}
+if((ConvertTo-RemoteComputer -Name '' -Id '123456789' -Mode 'other').Mode -ne 'rustdesk' -or $remote.Mode -ne 'rustdesk'){throw 'Without a known way to connect RustDesk itself must be used.'}
 if($null -ne (ConvertTo-RemoteComputer -Name 'Office' -Id '')){throw 'A computer without an ID cannot be connected to.'}
 $links=@(
  @('RustDesk 远程 office','C:\Apps\rustdesk\rustdesk.exe','--connect 123456789 --relay','office|123456789|True'),
@@ -1169,7 +1172,7 @@ foreach($case in $links){
  $found=ConvertFrom-RemoteShortcut -Name $case[0] -Target $case[1] -Arguments $case[2]
  $text=if($null -eq $found){''}else{$found.Name+'|'+$found.Id+'|'+$found.Relay}
  if($text -ne $case[3]){throw "RustDesk shortcut reading regressed: $($case[0]) -> $text"}
- if($null -ne $found -and (($found.PSObject.Properties|ForEach-Object Name) -join ',') -ne 'Name,Id,Relay'){throw 'Nothing but name, ID and relay may be taken from a shortcut.'}
+ if($null -ne $found -and (($found.PSObject.Properties|ForEach-Object Name) -join ',') -ne 'Name,Id,Mode,Relay' -or ($null -ne $found -and $found.Mode -ne 'rustdesk')){throw 'Nothing but name, ID and relay may be taken from a shortcut.'}
 }
 $remoteRoot=Join-Path ([IO.Path]::GetTempPath()) ('dev-tools-remote-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($remoteRoot)
@@ -1193,17 +1196,17 @@ try{
  Save-DevToolsSettings -Path $file -Settings $remoteSettings
  $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
  if(@($loaded).Count -ne 1 -or $loaded[0].Name -ne 'Office' -or $loaded[0].Id -ne '123456789' -or $loaded[0].Relay -ne $false){throw 'One computer did not round-trip.'}
- $remoteSettings.RemoteComputers=[object[]]@($remote,(ConvertTo-RemoteComputer -Name '' -Id '987654321' -Relay $true))
+ $remoteSettings.RemoteComputers=[object[]]@($remote,(ConvertTo-RemoteComputer -Name '' -Id '987654321' -Mode 'mstsc' -Relay $true))
  Save-DevToolsSettings -Path $file -Settings $remoteSettings
  $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
- if((@($loaded)|ForEach-Object{$_.Id+$_.Relay}) -join ',' -ne '123456789False,987654321True'){throw 'Several computers did not round-trip.'}
+ if((@($loaded)|ForEach-Object{$_.Id+$_.Mode+$_.Relay}) -join ',' -ne '123456789rustdeskFalse,987654321mstscTrue'){throw 'Several computers did not round-trip.'}
  $remoteSettings.RemoteComputers=[object[]]@()
  Save-DevToolsSettings -Path $file -Settings $remoteSettings
  $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
  if($null -eq $loaded -or $loaded.Count -ne 0){throw 'Removing the last computer must be remembered.'}
  [IO.File]::WriteAllText($file,'{"Serial":"abc","RemoteComputers":[{"Name":"bad","Id":"--password","Relay":false},{"Name":"good","Id":"123456789","Relay":true}]}')
  $loaded=Read-DevToolsSettings -Path $file
- if($loaded.Serial -ne 'abc' -or @($loaded.RemoteComputers).Count -ne 1 -or $loaded.RemoteComputers[0].Name -ne 'good'){throw 'An unusable ID in the settings must be dropped.'}
+ if($loaded.Serial -ne 'abc' -or @($loaded.RemoteComputers).Count -ne 1 -or $loaded.RemoteComputers[0].Name -ne 'good' -or $loaded.RemoteComputers[0].Mode -ne 'rustdesk'){throw 'An unusable ID in the settings must be dropped.'}
 }finally{Remove-Item -LiteralPath $remoteRoot -Recurse -Force -ErrorAction SilentlyContinue}
 
 # Every text the window uses exists in text.json.

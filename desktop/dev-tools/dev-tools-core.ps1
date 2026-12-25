@@ -106,8 +106,8 @@ function Get-DevToolsDefaultSettings {
         EvchargoEnv = 'dev'
         EvchargoEmail = ''
         EvchargoPassword = ''
-        # Remote connection: the computers to connect to with RustDesk (Name, Id, Relay), never their passwords. Null
-        # until the first are saved, so the shortcuts on the desktop are looked at only that long.
+        # Remote connection: the computers to connect to with RustDesk (Name, Id, Mode, Relay), never their passwords.
+        # Null until the first are saved, so the shortcuts on the desktop are looked at only that long.
         RemoteComputers = $null
     }
 }
@@ -344,7 +344,11 @@ function Read-DevToolsSettings {
         }
         $property = $saved.PSObject.Properties['RemoteComputers']
         if ($null -ne $property -and $property.Value -is [array]) {
-            $settings.RemoteComputers = [object[]]@($property.Value | ForEach-Object { ConvertTo-RemoteComputer -Name $_.Name -Id $_.Id -Relay ($_.Relay -eq $true) })
+            $settings.RemoteComputers = [object[]]@($property.Value | ForEach-Object {
+                # Computers saved before there was a choice have no Mode.
+                $mode = if ($null -ne $_.PSObject.Properties['Mode']) { [string]$_.Mode } else { '' }
+                ConvertTo-RemoteComputer -Name $_.Name -Id $_.Id -Mode $mode -Relay ($_.Relay -eq $true)
+            })
         }
     }
     catch {
@@ -1769,12 +1773,13 @@ function Format-RemoteId {
 }
 
 function ConvertTo-RemoteComputer {
-    # A computer to connect to; nothing without a usable ID.
-    param([AllowNull()][string]$Name, [AllowNull()][string]$Id, [bool]$Relay = $false)
+    # A computer to connect to; nothing without a usable ID. Mode: 'rustdesk' shares its screen, 'mstsc' signs in with
+    # Windows' own Remote Desktop, through RustDesk's connection. Relay: always through the relay server.
+    param([AllowNull()][string]$Name, [AllowNull()][string]$Id, [AllowNull()][string]$Mode = '', [bool]$Relay = $false)
 
     $usable = ConvertTo-RemoteId -Text $Id
     if (-not $usable) { return }
-    return [pscustomobject]@{ Name = ([string]$Name).Trim(); Id = $usable; Relay = $Relay }
+    return [pscustomobject]@{ Name = ([string]$Name).Trim(); Id = $usable; Mode = $(if ($Mode -eq 'mstsc') { 'mstsc' } else { 'rustdesk' }); Relay = $Relay }
 }
 
 function ConvertFrom-RemoteShortcut {
@@ -1839,7 +1844,9 @@ function Get-RustDeskArguments {
     param([Parameter(Mandatory = $true)] $Computer)
 
     # RustDesk 1.4.9: a RustDesk that is already open takes the connection over. It asks for the password itself.
-    $arguments = @('--connect', $Computer.Id)
+    # With --rdp it opens mstsc on a port of this computer that leads to Remote Desktop on the other one, so that one's
+    # port 3389 needs to be reachable from nowhere else.
+    $arguments = @($(if ($Computer.Mode -eq 'mstsc') { '--rdp' } else { '--connect' }), $Computer.Id)
     if ($Computer.Relay) { $arguments += '--relay' }
     return $arguments
 }

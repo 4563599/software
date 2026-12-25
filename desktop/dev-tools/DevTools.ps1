@@ -4090,7 +4090,7 @@ try {
         $computers = @($settings.RemoteComputers | Where-Object { $null -ne $_ })
         $remoteTile.Tag.Hint = switch ($computers.Count) {
             0 { $T.RemoteHintNone }
-            1 { $T.RemoteHintOne -f (Get-RemoteLabel -Computer $computers[0]) }
+            1 { $(if ($computers[0].Mode -eq 'mstsc') { $T.RemoteHintRdp } else { $T.RemoteHintOne }) -f (Get-RemoteLabel -Computer $computers[0]) }
             default { $T.RemoteHintMany -f $computers.Count }
         }
         $remoteTile.Invalidate()
@@ -4110,7 +4110,7 @@ try {
 
         $program = Find-RustDesk
         if (-not $program) {
-            Write-Result -Title $T.Remote -Lines @($T.RemoteMissing) -Success $false -Summary $T.RemoteMissing
+            Write-Result -Title $T.Remote -Lines @($T.RustDeskMissing) -Success $false -Summary $T.RustDeskMissing
             return
         }
         $label = Get-RemoteLabel -Computer $Computer
@@ -4123,11 +4123,16 @@ try {
             return
         }
         # Whether the other computer answers is seen in RustDesk's own window, so this is not called a success.
-        $lines = @(
-            (New-ResultLine -Label $T.RemoteComputer -Value $label -Style Strong),
-            (New-ResultLine -Label $T.LabelNote -Value $T.RemotePassword)
-        )
-        Write-Result -Title $T.Remote -Lines $lines -Success $true -Summary ($T.RemoteStarted -f $label) -Word $T.RemoteOpened
+        $lines = @((New-ResultLine -Label $T.RemoteComputer -Value $label -Style Strong))
+        if ($Computer.Mode -eq 'mstsc') {
+            $summary = $T.RemoteRdpStarted -f $label
+            foreach ($note in $T.RemoteRdpNotes) { $lines += New-ResultLine -Label $T.LabelNote -Value $note }
+        }
+        else {
+            $summary = $T.RemoteStarted -f $label
+            $lines += New-ResultLine -Label $T.LabelNote -Value $T.RemotePassword
+        }
+        Write-Result -Title $T.Remote -Lines $lines -Success $true -Summary $summary -Word $T.RemoteOpened
     }
 
     function Connect-RemoteComputer {
@@ -4150,7 +4155,9 @@ try {
         $menu = $state.RemoteMenu
         $menu.Items.Clear()
         foreach ($computer in $computers) {
-            $item = $menu.Items.Add((Get-RemoteLabel -Computer $computer).Replace('&', '&&'))
+            $label = Get-RemoteLabel -Computer $computer
+            if ($computer.Mode -eq 'mstsc') { $label = $T.RemoteMenuRdp -f $label }
+            $item = $menu.Items.Add($label.Replace('&', '&&'))
             $item.Tag = $computer
             if ($computer.Name) { $item.ShortcutKeyDisplayString = Format-RemoteId -Id $computer.Id }
             $item.Add_Click({
@@ -4182,6 +4189,9 @@ try {
             $entry = $Editor.Entries[$Index]
             $Editor.IdBox.Text = $entry.Id
             $Editor.NameBox.Text = $entry.Name
+            $Editor.RdpBox.Checked = $entry.Mode -eq 'mstsc'
+            $Editor.DeskBox.Checked = -not $Editor.RdpBox.Checked
+            $Editor.ModeNote.Text = if ($Editor.RdpBox.Checked) { $T.RemoteModeRdpNote } else { $T.RemoteModeDeskNote }
             $Editor.RelayBox.Checked = $entry.Relay
             $Editor.Problem.Text = ''
         }
@@ -4189,9 +4199,9 @@ try {
     }
 
     function Add-RemoteEntry {
-        param($Editor, [string]$Name = '', [string]$Id = '', [bool]$Relay = $false)
+        param($Editor, [string]$Name = '', [string]$Id = '', [string]$Mode = 'rustdesk', [bool]$Relay = $false)
 
-        $entry = [pscustomobject]@{ Name = $Name; Id = $Id; Relay = $Relay }
+        $entry = [pscustomobject]@{ Name = $Name; Id = $Id; Mode = $Mode; Relay = $Relay }
         $Editor.Entries.Add($entry)
         [void]$Editor.List.Items.Add((Get-RemoteEntryText -Entry $entry))
     }
@@ -4205,7 +4215,9 @@ try {
         $entry = $Editor.Entries[$index]
         $entry.Id = $Editor.IdBox.Text
         $entry.Name = $Editor.NameBox.Text
+        $entry.Mode = if ($Editor.RdpBox.Checked) { 'mstsc' } else { 'rustdesk' }
         $entry.Relay = $Editor.RelayBox.Checked
+        $Editor.ModeNote.Text = if ($Editor.RdpBox.Checked) { $T.RemoteModeRdpNote } else { $T.RemoteModeDeskNote }
         $Editor.Problem.Text = ''
         $Editor.Loading = $true
         try {
@@ -4223,7 +4235,7 @@ try {
         for ($index = 0; $index -lt $Editor.Entries.Count; $index++) {
             $entry = $Editor.Entries[$index]
             if (-not $entry.Id.Trim() -and -not $entry.Name.Trim()) { continue }
-            $computer = ConvertTo-RemoteComputer -Name $entry.Name -Id $entry.Id -Relay $entry.Relay
+            $computer = ConvertTo-RemoteComputer -Name $entry.Name -Id $entry.Id -Mode $entry.Mode -Relay $entry.Relay
             if ($null -eq $computer) {
                 Show-RemoteEntry -Editor $Editor -Index $index
                 $Editor.Problem.Text = if ($entry.Id.Trim()) { $T.RemoteBadId } else { $T.RemoteNoId }
@@ -4255,7 +4267,7 @@ try {
         $dialog.MaximizeBox = $false
         $dialog.ShowInTaskbar = $false
         $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
-        $dialog.ClientSize = New-Object System.Drawing.Size(580, 316)
+        $dialog.ClientSize = New-Object System.Drawing.Size(580, 372)
 
         $help = New-Object System.Windows.Forms.Label
         $help.Text = $T.RemoteHelp
@@ -4265,7 +4277,7 @@ try {
         $listFrame = New-Object System.Windows.Forms.Panel
         $listFrame.BackColor = $theme.Border
         $listFrame.Padding = New-Object System.Windows.Forms.Padding(1)
-        $listFrame.SetBounds(18, 66, 190, 186)
+        $listFrame.SetBounds(18, 66, 190, 242)
         $list = New-Object System.Windows.Forms.ListBox
         $list.BorderStyle = [System.Windows.Forms.BorderStyle]::None
         $list.IntegralHeight = $false
@@ -4274,9 +4286,9 @@ try {
         $list.Dock = [System.Windows.Forms.DockStyle]::Fill
         $listFrame.Controls.Add($list)
         $addButton = New-SmallButton -Text $T.RemoteAdd
-        $addButton.SetBounds(18, 266, 90, 32)
+        $addButton.SetBounds(18, 322, 90, 32)
         $removeButton = New-SmallButton -Text $T.RemoteRemove
-        $removeButton.SetBounds(118, 266, 90, 32)
+        $removeButton.SetBounds(118, 322, 90, 32)
 
         $idLabel = New-FieldLabel -Text $T.RemoteId
         $idLabel.SetBounds(228, 66, 70, 32)
@@ -4286,25 +4298,39 @@ try {
         $nameLabel.SetBounds(228, 108, 70, 32)
         $nameField = New-InputField
         $nameField.Frame.SetBounds(298, 108, 264, 32)
+        $modeLabel = New-FieldLabel -Text $T.RemoteMode
+        $modeLabel.SetBounds(228, 150, 70, 24)
+        $deskBox = New-Object System.Windows.Forms.RadioButton
+        $deskBox.Text = $T.RemoteModeDesk
+        $deskBox.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $deskBox.SetBounds(298, 150, 86, 24)
+        $rdpBox = New-Object System.Windows.Forms.RadioButton
+        $rdpBox.Text = $T.RemoteModeRdp
+        $rdpBox.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $rdpBox.SetBounds(384, 150, 178, 24)
+        $modeNote = New-Object System.Windows.Forms.Label
+        $modeNote.Font = $fonts.TileHint
+        $modeNote.ForeColor = $theme.Muted
+        $modeNote.SetBounds(298, 174, 264, 20)
         $relay = New-Object System.Windows.Forms.CheckBox
         $relay.Text = $T.RemoteRelay
         $relay.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $relay.SetBounds(298, 150, 264, 24)
+        $relay.SetBounds(298, 206, 264, 24)
         $relayNote = New-Object System.Windows.Forms.Label
         $relayNote.Text = $T.RemoteRelayNote
         $relayNote.Font = $fonts.TileHint
         $relayNote.ForeColor = $theme.Muted
-        $relayNote.SetBounds(298, 174, 264, 20)
+        $relayNote.SetBounds(298, 230, 264, 20)
         $problem = New-Object System.Windows.Forms.Label
         $problem.ForeColor = $theme.Error
-        $problem.SetBounds(228, 206, 334, 46)
+        $problem.SetBounds(228, 262, 334, 46)
 
         $saveButton = New-PrimaryButton -Text $(if ($Connect) { $T.RemoteSaveConnect } else { $T.RemoteSave })
-        $saveButton.SetBounds(356, 266, 100, 32)
+        $saveButton.SetBounds(356, 322, 100, 32)
         $cancelButton = New-SmallButton -Text $T.AccountCancel
-        $cancelButton.SetBounds(466, 266, 96, 32)
+        $cancelButton.SetBounds(466, 322, 96, 32)
         $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-        $dialog.Controls.AddRange([System.Windows.Forms.Control[]]@($help, $idLabel, $idField.Frame, $nameLabel, $nameField.Frame, $relay, $relayNote, $problem, $listFrame, $addButton, $removeButton, $saveButton, $cancelButton))
+        $dialog.Controls.AddRange([System.Windows.Forms.Control[]]@($help, $idLabel, $idField.Frame, $nameLabel, $nameField.Frame, $modeLabel, $deskBox, $rdpBox, $modeNote, $relay, $relayNote, $problem, $listFrame, $addButton, $removeButton, $saveButton, $cancelButton))
         $dialog.AcceptButton = $saveButton
         $dialog.CancelButton = $cancelButton
 
@@ -4315,6 +4341,9 @@ try {
             List = $list
             IdBox = $idField.Box
             NameBox = $nameField.Box
+            DeskBox = $deskBox
+            RdpBox = $rdpBox
+            ModeNote = $modeNote
             RelayBox = $relay
             Problem = $problem
             Add = $addButton
@@ -4323,13 +4352,15 @@ try {
             Connect = $Connect
             Loading = $false
         }
-        foreach ($control in $list, $idField.Box, $nameField.Box, $relay, $addButton, $removeButton, $saveButton) { $control.Tag = $editor }
+        foreach ($control in $list, $idField.Box, $nameField.Box, $rdpBox, $relay, $addButton, $removeButton, $saveButton) { $control.Tag = $editor }
         $list.Add_SelectedIndexChanged({
             param($sender, $eventArgs)
             if (-not $sender.Tag.Loading -and $sender.SelectedIndex -ge 0) { Show-RemoteEntry -Editor $sender.Tag -Index $sender.SelectedIndex }
         })
         $idField.Box.Add_TextChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
         $nameField.Box.Add_TextChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        # One of the two changes with the other, so listening to one is enough.
+        $rdpBox.Add_CheckedChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
         $relay.Add_CheckedChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
         $addButton.Add_Click({
             param($sender, $eventArgs)
@@ -4355,7 +4386,7 @@ try {
         })
 
         foreach ($computer in @($settings.RemoteComputers | Where-Object { $null -ne $_ })) {
-            Add-RemoteEntry -Editor $editor -Name $computer.Name -Id (Format-RemoteId -Id $computer.Id) -Relay $computer.Relay
+            Add-RemoteEntry -Editor $editor -Name $computer.Name -Id (Format-RemoteId -Id $computer.Id) -Mode $computer.Mode -Relay $computer.Relay
         }
         if ($editor.Entries.Count -eq 0) { Add-RemoteEntry -Editor $editor }
         Show-RemoteEntry -Editor $editor -Index 0

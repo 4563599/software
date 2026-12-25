@@ -7,6 +7,8 @@ mod codex;
 mod files;
 mod grammar;
 mod relay;
+#[cfg(windows)]
+mod share;
 mod sqlite;
 mod stocks;
 mod store;
@@ -30,6 +32,8 @@ use serde_json::{json, Value};
 use tokio::time::{sleep, timeout};
 
 use relay::Relay;
+#[cfg(windows)]
+use share::Share;
 use store::Store;
 use worker::{Page, Worker};
 
@@ -47,6 +51,8 @@ struct Backend {
     store: Arc<Mutex<Store>>,
     relay: Option<Arc<Relay>>,
     worker: Option<Worker>,
+    #[cfg(windows)]
+    share: Option<Share>,
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -158,6 +164,9 @@ impl Backend {
             ));
         }
         if text_header(headers, "x-tnotes-csrf") != Some(self.csrf.as_str()) {
+            // What the request brings is read first. The connection would break off otherwise, and a page with something
+            // to save would never see this answer, by which it goes on after a restart.
+            let _ = timeout(Duration::from_secs(15), to_bytes(body, LIMIT)).await;
             return Ok(reply(
                 403,
                 &json!({"error":"本地服务已重启，页面校验已失效，请刷新后重试","code":"LOCAL_SESSION_STALE"}),
@@ -192,6 +201,11 @@ impl Backend {
             let json = "application/json; charset=utf-8";
             return Ok(response(200, json, page.into_bytes()));
         }
+        #[cfg(windows)]
+        if let (Some(share), "/api/files", &Method::GET) = (&self.share, path, method) {
+            let view = share.view(parts.uri.query().unwrap_or("")).await?;
+            return Ok(reply(200, &view));
+        }
         let bytes = match timeout(Duration::from_secs(15), to_bytes(body, LIMIT)).await {
             Ok(Ok(bytes)) => bytes,
             Ok(Err(_)) => return Ok(error(413, "Body too large")),
@@ -205,6 +219,13 @@ impl Backend {
                 Err(_) => return Ok(error(400, "Invalid JSON")),
             }
         };
+        #[cfg(windows)]
+        if let (Some(share), Some(what)) = (&self.share, share::acts(method, path)) {
+            return Ok(match share.act(&what, input).await? {
+                Ok(done) => reply(200, &done),
+                Err(problem) => error(409, &problem),
+            });
+        }
         match path {
             "/api/session" | "/api/backup" | "/api/cache" => {
                 let store = self.store.clone();
@@ -318,6 +339,12 @@ async fn run() -> io::Result<()> {
     } else {
         None
     };
+    #[cfg(windows)]
+    let share = if normal || env_path("TNOTES_FILES_ROOT").is_some() {
+        Some(Share::start(store.clone(), relay.clone(), &data)?)
+    } else {
+        None
+    };
     let backend = Arc::new(Backend {
         host,
         origin,
@@ -328,6 +355,8 @@ async fn run() -> io::Result<()> {
         enrollment: data.join("enrollment.once"),
         relay,
         worker,
+        #[cfg(windows)]
+        share,
     });
     tokio::spawn(async move {
         sleep(Duration::from_secs(5)).await;

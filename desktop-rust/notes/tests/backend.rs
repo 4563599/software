@@ -146,6 +146,13 @@ async fn original_page_and_local_request_guards() {
         .unwrap();
     assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
     assert!(wrong.text().await.unwrap().contains("LOCAL_SESSION_STALE"));
+    // A page that saves after a restart gets the same answer, however much it sends.
+    let save = f
+        .client
+        .put(format!("{}/api/cache", f.base))
+        .body("x".repeat(4 << 20));
+    let wrong = save.send().await.unwrap().text().await.unwrap();
+    assert!(wrong.contains("LOCAL_SESSION_STALE"));
     let config = f.json(Method::GET, "/api/config", Value::Null, 200).await;
     assert!(config["remote"].is_null());
     f.json(Method::GET, "/v1/profile?name=test", Value::Null, 503)

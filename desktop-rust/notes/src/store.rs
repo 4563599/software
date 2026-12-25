@@ -30,7 +30,7 @@ fn json_file(path: &Path) -> io::Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Use a sibling temp file for an atomic replacement on the same volume.
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     tmp.write_all(bytes)?;

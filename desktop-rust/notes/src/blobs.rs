@@ -47,6 +47,42 @@ mod cng {
         hash
     }
 
+    /// SHA-256 of something that comes in pieces.
+    pub struct Hasher(BCRYPT_HASH_HANDLE);
+
+    impl Hasher {
+        pub fn new() -> Self {
+            let mut handle = null_mut();
+            let algorithm = BCRYPT_SHA256_ALG_HANDLE;
+            let status =
+                unsafe { BCryptCreateHash(algorithm, &mut handle, null_mut(), 0, null(), 0, 0) };
+            assert_eq!(status, 0, "Windows has no SHA-256");
+            Self(handle)
+        }
+
+        pub fn update(&mut self, data: &[u8]) {
+            for data in data.chunks(1 << 30) {
+                let size = data.len() as u32;
+                let status = unsafe { BCryptHashData(self.0, data.as_ptr(), size, 0) };
+                assert_eq!(status, 0, "Windows has no SHA-256");
+            }
+        }
+
+        pub fn finish(self) -> String {
+            let mut hash = [0; 32];
+            let size = hash.len() as u32;
+            let status = unsafe { BCryptFinishHash(self.0, hash.as_mut_ptr(), size, 0) };
+            assert_eq!(status, 0, "Windows has no SHA-256");
+            super::hex(&hash)
+        }
+    }
+
+    impl Drop for Hasher {
+        fn drop(&mut self) {
+            unsafe { BCryptDestroyHash(self.0) };
+        }
+    }
+
     /// AES-256-GCM. Encrypting fills in the tag, decrypting checks it.
     pub fn gcm(
         encrypt: bool,
@@ -130,6 +166,9 @@ mod cng {
     }
 }
 
+#[cfg(windows)]
+pub use cng::Hasher;
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -147,10 +186,26 @@ fn uuid(bytes: &[u8]) -> String {
     parts.join("-")
 }
 
-/// Ids come from the vault key, so the server cannot tell which session a blob belongs to.
-pub fn session_id(key: &Key, session: &str, part: usize) -> String {
-    let label = format!("tnotes-ai-v1:blob:{session}:{part}");
+/// An id that comes from the vault key, so it tells the server nothing.
+pub fn keyed_id(key: &Key, label: &str) -> String {
     uuid(&cng::digest(Some(&key[..]), label.as_bytes()))
+}
+
+/// A key for one purpose only, made from the vault key.
+#[cfg(windows)]
+pub fn keyed_key(key: &Key, label: &str) -> Key {
+    Key::new(cng::digest(Some(&key[..]), label.as_bytes()))
+}
+
+#[cfg(windows)]
+pub fn random_id() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("No random numbers"))?;
+    Ok(uuid(&bytes))
+}
+
+pub fn session_id(key: &Key, session: &str, part: usize) -> String {
+    keyed_id(key, &format!("tnotes-ai-v1:blob:{session}:{part}"))
 }
 
 /// The first block of AES-GCM's key stream for a nonce made from the label. That nonce encrypts nothing
@@ -164,34 +219,44 @@ pub fn grammar_id(key: &Key, month: &str, part: usize) -> String {
 }
 
 // Binds a blob to its vault and id. The notes records use 'tnotes-v1:', so one never passes for the other.
-fn bound(vault: &str, id: &str) -> Vec<u8> {
-    format!("tnotes-ai-v1:{vault}:{id}").into_bytes()
+fn bound(vault: &str, id: &str) -> String {
+    format!("tnotes-ai-v1:{vault}:{id}")
 }
 
-/// AES-256-GCM laid out as Web Crypto does: the ciphertext, then the tag.
-pub fn seal(key: &Key, vault: &str, id: &str, plain: &[u8]) -> io::Result<Value> {
+/// AES-256-GCM laid out as Web Crypto does: the ciphertext, then the tag. Opens only with the same `bound`.
+pub fn encrypt(key: &Key, bound: &str, plain: &[u8]) -> io::Result<([u8; NONCE], Vec<u8>)> {
     let mut nonce = [0; NONCE];
     getrandom::fill(&mut nonce).map_err(|_| io::Error::other("No random numbers"))?;
     let mut tag = [0; TAG];
-    let mut data = cng::gcm(true, key, &nonce, &bound(vault, id), &mut tag, plain)?;
+    let mut data = cng::gcm(true, key, &nonce, bound.as_bytes(), &mut tag, plain)?;
     data.extend(tag);
+    Ok((nonce, data))
+}
+
+pub fn decrypt(key: &Key, bound: &str, nonce: &[u8; NONCE], data: &[u8]) -> Option<Vec<u8>> {
+    let (data, tag) = data.split_last_chunk::<TAG>()?;
+    let bound = bound.as_bytes();
+    cng::gcm(false, key, nonce, bound, &mut tag.clone(), data).ok()
+}
+
+/// The JSON in which the server keeps small encrypted things.
+pub fn envelope(key: &Key, bound: &str, plain: &[u8]) -> io::Result<Value> {
+    let (nonce, data) = encrypt(key, bound, plain)?;
     Ok(json!({"iv": STANDARD.encode(nonce), "data": STANDARD.encode(data)}))
 }
 
-pub fn unseal(key: &Key, vault: &str, id: &str, envelope: &Value) -> Option<Vec<u8>> {
+pub fn open_envelope(key: &Key, bound: &str, envelope: &Value) -> Option<Vec<u8>> {
     let bytes = |name: &str| STANDARD.decode(envelope[name].as_str()?).ok();
     let nonce = bytes("iv")?.try_into().ok()?;
-    let data = bytes("data")?;
-    let (data, tag) = data.split_last_chunk::<TAG>()?;
-    cng::gcm(
-        false,
-        key,
-        &nonce,
-        &bound(vault, id),
-        &mut tag.clone(),
-        data,
-    )
-    .ok()
+    decrypt(key, bound, &nonce, &bytes("data")?)
+}
+
+pub fn seal(key: &Key, vault: &str, id: &str, plain: &[u8]) -> io::Result<Value> {
+    envelope(key, &bound(vault, id), plain)
+}
+
+pub fn unseal(key: &Key, vault: &str, id: &str, envelope: &Value) -> Option<Vec<u8>> {
+    open_envelope(key, &bound(vault, id), envelope)
 }
 
 /// Plaintext: 4-byte header length, header JSON, then this part's slice of the gzip file.
@@ -254,5 +319,15 @@ mod tests {
         for damaged in [&b""[..], &[0, 0, 0, 9, b'{'], &[0xff; 8]] {
             assert!(unpack(damaged).is_none());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hashing_in_pieces_gives_the_same() {
+        let data: Vec<u8> = (0..100_000u32).map(|n| (n * 7) as u8).collect();
+        let mut hasher = Hasher::new();
+        data.chunks(777).for_each(|piece| hasher.update(piece));
+        assert_eq!(hasher.finish(), sha256(&data));
+        assert_eq!(Hasher::new().finish(), sha256(b""));
     }
 }

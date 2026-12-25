@@ -14,6 +14,9 @@ use crate::{reply, response, ApiResult, LIMIT};
 pub struct Relay {
     pub origin: String,
     client: Client,
+    /// Keeps connections open: opening one can take longer than sending a piece of a file.
+    #[cfg(windows)]
+    files: Client,
     data: PathBuf,
 }
 
@@ -141,18 +144,24 @@ impl Relay {
         if roots.is_empty() {
             return Err(io::Error::other("Missing trusted server certificate"));
         }
-        let mut client = Client::builder()
-            .no_proxy()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .tls_built_in_root_certs(false)
-            .pool_max_idle_per_host(0);
-        for root in roots {
-            client = client.add_root_certificate(root);
-        }
+        let client = |idle: usize| {
+            let mut client = Client::builder()
+                .no_proxy()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .tls_built_in_root_certs(false)
+                .pool_idle_timeout(Duration::from_secs(30))
+                .pool_max_idle_per_host(idle);
+            for root in &roots {
+                client = client.add_root_certificate(root.clone());
+            }
+            client.build().map_err(io::Error::other)
+        };
         Ok(Some(Self {
-            client: client.build().map_err(io::Error::other)?,
+            client: client(0)?,
+            #[cfg(windows)]
+            files: client(8)?,
             origin: url.origin().ascii_serialization(),
             data: data.to_owned(),
         }))
@@ -171,9 +180,8 @@ impl Relay {
         }
     }
 
-    async fn once(&self, request: reqwest::Request) -> Result<(u16, Vec<u8>), Failure> {
-        let mut result = self
-            .client
+    async fn once(client: &Client, request: reqwest::Request) -> Result<(u16, Vec<u8>), Failure> {
+        let mut result = client
             .execute(request)
             .await
             .map_err(Failure::from_request)?;
@@ -210,9 +218,33 @@ impl Relay {
             request = request.body(serde_json::to_vec(body)?);
         }
         let request = request.build().map_err(io::Error::other)?;
-        let answer = self.once(request).await;
+        let answer = Self::once(&self.client, request).await;
         let (status, body) = answer.map_err(|failure| io::Error::other(failure.code))?;
         Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
+
+    /// One request of the file sync. `patience` covers all of it: a piece of a file takes its time on a slow line,
+    /// and the server may wait for news before it answers.
+    #[cfg(windows)]
+    pub async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        token: Option<&str>,
+        patience: Duration,
+    ) -> io::Result<(u16, Vec<u8>)> {
+        let address = format!("{}{path}", self.origin);
+        let mut request = self.files.request(method, address).timeout(patience);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        let request = request.build().map_err(io::Error::other)?;
+        let answer = Self::once(&self.files, request).await;
+        answer.map_err(|failure| io::Error::other(failure.code))
     }
 
     pub async fn send(
@@ -254,7 +286,7 @@ impl Relay {
             let current = request
                 .try_clone()
                 .ok_or_else(|| io::Error::other("Non-repeatable body"))?;
-            match self.once(current).await {
+            match Self::once(&self.client, current).await {
                 Ok((status, body)) => {
                     if uri.path() == "/v1/register"
                         && status == 200

@@ -37,17 +37,17 @@ const el=(tag,cls,text)=>{
  const node=document.createElement(tag);if(cls)node.className=cls;
  if(text!=null)node.textContent=text;return node;
 };
-function dateParts(day){
+export function dateParts(day){
  const month=Number(day.slice(4,6)),date=Number(day.slice(6));
  return [month+'月'+date+'日','周'+'日一二三四五六'[new Date(Number(day.slice(0,4)),month-1,date).getDay()]];
 }
-function signed(value){return (value>0?'+':'')+value.toFixed(2)+'%';}
-function percent(value){
+export function signed(value){return (value>0?'+':'')+value.toFixed(2)+'%';}
+export function percent(value){
  if(!value)return '—';
  const n=Number(value.replace('%',''));
  return Number.isFinite(n)?signed(value.includes('%')?n:n*100):value;
 }
-function uniqueStocks(groups){
+export function uniqueStocks(groups){
  const stocks=new Map();
  for(const {rows} of groups)for(const s of rows){
   const old=stocks.get(s.code);
@@ -58,6 +58,18 @@ function uniqueStocks(groups){
   }
  }
  return [...stocks.values()];
+}
+export function focusValues(data){
+ return new Map(data.matches.map(s=>[s.code,Number.isFinite(s[metric])?s[metric]:null]));
+}
+export function selectStocks(day,values,search,sector){
+ const query=search.trim().toLowerCase();
+ const groups=day.sections.filter(g=>!sector||sector===g.title).map(g=>({
+  ...g,rows:g.rows.filter(r=>!query||[r.name,r.code,...r.reasons,g.title].join(' ').toLowerCase().includes(query))
+ })).filter(g=>g.rows.length);
+ const matches=uniqueStocks(groups).filter(r=>values?.has(r.code)).map(r=>({...r,value:values.get(r.code)}));
+ matches.sort((a,b)=>(b.value??-Infinity)-(a.value??-Infinity)||a.code.localeCompare(b.code));
+ return {groups,matches};
 }
 function table(rows,ranked,title){
  const t=el('table',ranked?'st-ranked':'st-all'),head=t.createTHead().insertRow();
@@ -133,20 +145,14 @@ export function createStockView(host,api,connection=()=>null){
  const key=report=>[report.date,report.edition,report.modified,report.focus?'snapshot':'live'].join('-');
  let remote=[],cloudLabel='',loadedVault='',lastRead=0,lastEnvelope=null,again=false;
  function remember(id,data){
-  const values=new Map(data.matches.map(s=>[s.code,Number.isFinite(s[metric])?s[metric]:null]));
-  cache.set(id,{at:Date.now(),values,updated:data.updated});
+  cache.set(id,{at:Date.now(),values:focusValues(data),updated:data.updated});
  }
  function draw(){
   const day=current();
   find('.st-toolbar').hidden=!day;scroll.hidden=!day;
   if(!day)return;
   const data=cache.get(key(day)),query=search.value.trim().toLowerCase();
-  const groups=day.sections.filter(g=>!sector.value||sector.value===g.title).map(g=>({
-   ...g,rows:g.rows.filter(r=>!query||[r.name,r.code,...r.reasons,g.title].join(' ').toLowerCase().includes(query))
-  })).filter(g=>g.rows.length);
-  const rows=uniqueStocks(groups);
-  const matches=rows.filter(r=>data?.values.has(r.code)).map(r=>({...r,value:data.values.get(r.code)}));
-  matches.sort((a,b)=>(b.value??-Infinity)-(a.value??-Infinity)||a.code.localeCompare(b.code));
+  const {groups,matches}=selectStocks(day,data?.values,query,sector.value);
   find('.st-hit-count').textContent=data?matches.length+' 只':'';
   const missing=matches.filter(s=>s.value==null).length;
   find('.st-updated').textContent=failed&&data?'更新失败，保留上次结果':loading?'正在匹配…':

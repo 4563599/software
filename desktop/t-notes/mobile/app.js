@@ -14,6 +14,7 @@ const recordChips=[['all','全部'],['note','备忘录'],['prompt','提示词'],
 
 // Icons: lucide shapes (ISC licence, see LUCIDE-LICENSE.txt on the desktop), drawn as inline SVG.
 const ICONS={
+ 'trending-up':'<path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/>',
  search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
  cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
@@ -209,10 +210,12 @@ async function syncInner(manual=false,retried=false){
   lastSyncError='';settleErrors('sync');if(draw){render();refreshSheet();}
   setSync(pending()?pending()+' 条等待同步':'已同步 · '+shortTime(cache.lastSync));
   if(conflicts)toast('已保留 '+conflicts+' 个冲突副本，请核对');
+  if(currentTab==='stocks')void loadStocks();
  }catch(e){
   if(e.status===401&&!retried){token=null;syncing=false;return syncInner(manual,true);}
   setSync(e.offline?(pending()?'离线 · '+pending()+' 条待同步':'离线'):'同步失败','error');
   if(manual||e.message!==lastSyncError)logError(e.message,'sync');
+  if(currentTab==='stocks')stockStatus('离线');
   lastSyncError=e.message;
  }finally{syncing=false;}
 }
@@ -364,8 +367,9 @@ let currentTab='records',recordFilter='all',todoTag='',meView='home';
 let showDone=false;try{showDone=localStorage.getItem('tnotes-mobile-done-open')==='1';}catch{}
 function showTab(name){
  currentTab=name;
- for(const tab of ['records','todo','vault','bank','grammar','me'])$('tab-'+tab).hidden=tab!==name;
+ for(const tab of ['records','todo','vault','bank','grammar','stocks','me'])$('tab-'+tab).hidden=tab!==name;
  if(name==='grammar'){renderGrammar();void loadGrammar();}
+ if(name==='stocks')void loadStocks();
  document.querySelectorAll('.tab-btn').forEach(b=>{const active=b.dataset.tab===name;b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false');});
  if(name==='me'){meView='home';$('me-home').hidden=false;$('me-sub').hidden=true;}
  if(openRow)setRowOpen(openRow,false);
@@ -528,10 +532,130 @@ $('sync-now').addEventListener('click',()=>sync(true));
 $('me-logout').addEventListener('click',async()=>{
  if(!confirm('退出登录？这台手机记住的登录会被清除，下次要输入主密码。'))return;
  keys=null;token=null;plain.clear();grammarLessons=[];grammarDrawn='';$('grammar-day').replaceChildren();$('todo-list').replaceChildren();for(const list of Object.values(lists))list.clear();
- await kvDel('remember');closeSheet();showLogin();
+ resetStocks();await kvDel('remember');closeSheet();showLogin();
 });
 $('record-search').addEventListener('input',renderRecords);
 $('vault-search').addEventListener('input',renderVault);
+
+// Only the desktop publishes this snapshot. Keep the phone's cache encrypted and vault-specific.
+const stockId='22d5f872-9c0a-48d8-99cf-a6ecf0a4ba56';
+let stockTools,stockDays=[],stockDate='',stockSnapshot=null,stockRequest=null,stockState='';
+function resetStocks(){
+ stockDays=[];stockDate='';stockSnapshot=stockRequest=null;stockState='';
+ $('stock-tools').hidden=true;$('stock-search').value='';$('stock-refresh').disabled=false;
+ for(const id of ['stock-days','stock-tables','stock-sector','stock-line'])$(id).replaceChildren();
+}
+function stockStatus(state){
+ stockState=state;
+ const day=stockDays.find(d=>d.date===stockDate);
+ $('stock-line').textContent=[day&&day.edition+'版',day?.time,day&&stockTools.uniqueStocks(day.sections).length+' 只',state].filter(Boolean).join(' · ');
+}
+function stockSection(title,rows,ranked=false,reason='',message=''){
+ const section=el('section',{class:'stock-group'},el('h2',{},title,el('small',{text:message?'':rows.length+' 只'})));
+ if(reason)section.append(el('p',{class:'stock-reason',text:reason}));
+ if(!rows.length){section.append(el('p',{class:'stock-empty',text:message||'没有符合条件的记录'}));return section;}
+ const table=el('table',{'aria-label':title}),head=table.createTHead().insertRow();
+ for(const label of ['名称 / 代码',ranked?'5拉升重心':'涨跌幅','板数 / 时间','上涨逻辑'])head.append(el('th',{scope:'col',text:label}));
+ if(ranked)head.cells[1].setAttribute('aria-sort','descending');
+ const body=table.createTBody();
+ for(const s of rows){
+  const row=body.insertRow();
+  row.insertCell().append(el('strong',{text:s.name}),el('small',{text:s.code}));
+  const value=row.insertCell(),gain=stockTools.percent(s.gain);
+  if(ranked)value.append(Number.isFinite(s.value)?stockTools.signed(s.value):'暂无',el('small',{text:gain}));
+  else value.textContent=gain;
+  row.insertCell().append(s.boards||'—',el('small',{text:s.time||'—'}));
+  row.insertCell().textContent=s.reasons.join(' / ')||'—';
+ }
+ section.append(table);return section;
+}
+function drawStocks(){
+ const day=stockDays.find(d=>d.date===stockDate);
+ if(!day){$('stock-tables').replaceChildren();return;}
+ const values=day.focus?.date===day.date?stockTools.focusValues(day.focus):null;
+ const {groups,matches}=stockTools.selectStocks(day,values,$('stock-search').value,$('stock-sector').value);
+ $('stock-tables').replaceChildren(
+  stockSection('10日1阴1阳',matches,true,'',values?'':'当日精选数据待同步'),
+  ...groups.map(g=>stockSection(g.title,g.rows,false,g.attribution))
+ );
+}
+function selectStockDate(date){
+ const changed=stockDate!==date;
+ stockDate=date;
+ if(changed)$('tab-stocks').scrollTop=0;
+ const day=stockDays.find(d=>d.date===date),sector=$('stock-sector'),previous=sector.value;
+ $('stock-tools').hidden=!day;
+ const names=new Set(day?.sections.map(s=>s.title));
+ sector.replaceChildren(new Option('全部题材',''),...Array.from(names,n=>new Option(n,n)));
+ if(!changed&&names.has(previous))sector.value=previous;
+ $('stock-days').replaceChildren(...stockDays.map(d=>{
+  const active=d.date===date,[label,weekday]=stockTools.dateParts(d.date);
+  return button({class:'chip'+(active?' active':''),'aria-pressed':String(active),onClick:()=>selectStockDate(d.date)},label,el('small',{text:weekday}));
+ }));
+ stockStatus(stockState);drawStocks();
+}
+async function showStockSnapshot(record,login,vault){
+ const today=Date.now()+8*3600000;
+ const dates=Array.from({length:7},(_,n)=>new Date(today-n*86400000).toISOString().slice(0,10).replaceAll('-',''));
+ if(record===stockSnapshot&&record.today===dates[0])return;
+ const week=await stockTools.openWeek({vault,key:login.key},record.envelope);
+ if(keys!==login)return;
+ const latest=!stockDate||stockDate===stockDays[0]?.date;
+ stockSnapshot={rev:record.rev,updated:record.updated,envelope:record.envelope,today:dates[0]};
+ stockDays=stockTools.combineWeek({days:[],dates},week,'');
+ selectStockDate(!latest&&stockDays.some(d=>d.date===stockDate)?stockDate:stockDays[0]?.date||'');
+}
+async function loadStocks(){
+ if(!keys||stockRequest)return;
+ const login=keys,vault=cache.profile.id,storage='stocker-v1:'+vault;
+ stockRequest=login;$('stock-refresh').disabled=true;
+ if(!stockDays.length)stockStatus('正在同步…');
+ try{
+  if(typeof DecompressionStream!=='function'){stockStatus('请升级浏览器后查看涨停数据');return;}
+  stockTools??=await import('./stocks.js');
+  if(!stockSnapshot){
+   const saved=await kvGet(storage);
+   if(saved&&login===keys){
+    try{await showStockSnapshot(saved,login,vault);if(login===keys)stockStatus('上次同步');}catch{}
+   }
+  }
+  for(let attempt=0;login===keys;attempt++){
+   try{
+    if(!token){
+     const result=await api('/v1/login',{method:'POST',body:{name:cache.profile.name,auth:login.auth}});
+     if(keys!==login)return;
+     token=result.token;
+    }
+    const prior=stockSnapshot;
+    let record;
+    if(prior){
+     const listing=await api('/v1/blobs');
+     if(keys!==login)return;
+     const info=listing.items.find(item=>item.id===stockId);
+     if(info&&info.rev===prior.rev&&info.updated===prior.updated)record=prior;
+    }
+    if(!record)record=await api('/v1/blobs?id='+stockId);
+    if(keys!==login)return;
+    await showStockSnapshot(record,login,vault);
+    if(keys!==login)return;
+    if(prior!==record)await kvSet(storage,{rev:record.rev,updated:record.updated,envelope:record.envelope}).catch(()=>{});
+    if(keys===login)stockStatus(stockDays.length?'已同步':'最近一周暂无涨停数据');
+    break;
+   }catch(e){if(e.status===401&&!attempt&&keys===login){token=null;continue;}throw e;}
+  }
+ }catch(e){
+  if(keys===login){
+   const state=e.status===404?'云端暂无报表':e.offline?'离线':'同步失败';
+   stockStatus(state+(stockDays.length?' · 上次同步':''));
+  }
+ }finally{
+  if(stockRequest===login){stockRequest=null;$('stock-refresh').disabled=false;}
+ }
+}
+$('stock-refresh').append(icon('refresh'));
+$('stock-refresh').addEventListener('click',loadStocks);
+$('stock-search').addEventListener('input',drawStocks);
+$('stock-sector').addEventListener('change',drawStocks);
 
 // ---- 语法学习: the lessons kte's answers end with, which the computer's notes backend publishes as one encrypted book
 // per month (grammar.js). The books are kept on the phone as they came (encrypted) and opened here; a book is

@@ -99,6 +99,19 @@
   <div id="grammar-day" class="g-page"></div>
  </main>
 
+ <main id="tab-stocks" class="tab" aria-label="stocker 涨停" hidden>
+  <header class="tab-head">
+   <div class="tab-title"><h1>涨停</h1><span id="stock-line" class="sync-line" role="status"></span></div>
+   <button id="stock-refresh" class="round soft" type="button" aria-label="刷新涨停数据"></button>
+  </header>
+  <nav id="stock-days" class="chips" aria-label="涨停日期"></nav>
+  <div id="stock-tools" hidden>
+   <label class="search"><span class="search-icon"></span><input id="stock-search" type="search" placeholder="名称、代码、上涨逻辑" aria-label="搜索涨停数据" autocomplete="off"></label>
+   <select id="stock-sector" aria-label="题材筛选"></select>
+  </div>
+  <div id="stock-tables"></div>
+ </main>
+
  <main id="tab-me" class="tab" aria-label="我的" hidden>
   <header class="tab-head"><div class="tab-title"><h1>我的</h1></div></header>
   <div id="me-home">
@@ -128,6 +141,7 @@
   <button class="tab-btn" data-tab="vault" type="button"><span class="tab-icon" data-icon="lock"></span>保险箱</button>
   <button class="tab-btn" data-tab="bank" type="button"><span class="tab-icon" data-icon="library"></span>题库</button>
   <button class="tab-btn" data-tab="grammar" type="button"><span class="tab-icon" data-icon="graduation-cap"></span>语法</button>
+  <button class="tab-btn" data-tab="stocks" type="button"><span class="tab-icon" data-icon="trending-up"></span>stocker</button>
   <button class="tab-btn" data-tab="me" type="button"><span class="tab-icon" data-icon="user"></span>我的<span id="me-badge" class="dot" hidden></span></button>
  </nav>
 </div>

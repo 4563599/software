@@ -3,12 +3,13 @@
 // made with the real crypto.js, so logging in, decrypting, editing and syncing are the real thing.
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),os=require('node:os'),zlib=require('node:zlib');
-const {chromium,devices}=require(path.join(__dirname,'..','..','node_modules','playwright'));
+const {chromium,devices}=require('playwright');
 const answer=require('./fake_records.cjs');
 const root=path.join(__dirname,'..'),shots=process.env.TNOTES_MOBILE_SHOTS||'';
 // The same headers server.py sends with the page, so the page is tested under the same rules.
 const policy="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
 const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js':'mobile/app.js','/style.css':'mobile/style.css','/manifest.webmanifest':'mobile/manifest.webmanifest','/crypto.js':'client/web/crypto.js','/rich.js':'client/web/rich.js','/grammar.js':'client/web/grammar.js','/bank.js':'client/web/bank.js','/icon.svg':'client/web/icon.svg'};
+files['/stocks.js']='client/web/stocks.js';
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
 
 function fakeServer(){
@@ -317,6 +318,59 @@ function fakeServer(){
   await showing('EarthingSystemActivity.kt');
   await page.waitForFunction(()=>!/正在读取/.test(document.getElementById('grammar-line').textContent),null,{timeout:15000});
   assert(state.blobGets===bookReads,'Unchanged grammar books were downloaded again');
+  // The phone has only a vault key and the authenticated blob endpoint, never Excel or the QMT API.
+  const stockId='22d5f872-9c0a-48d8-99cf-a6ecf0a4ba56';
+  const day=n=>new Date(now+8*3600000-n*86400000).toISOString().slice(0,10).replaceAll('-','');
+  const stock=(code,name,reason)=>({code,name,boards:'2连板',gain:'10.01%',time:'09:30',reasons:[reason]});
+  const rows=[stock('000001','星海电子','新一代半导体材料'),stock('000002','明远科技','智能制造'),stock('000003','银山股份','电力设备')];
+  const pick=(s,i)=>({code:s.code,body_center_ma5_avg_pct_10d:[1.73,4.21,null][i]});
+  async function publishStocks(edition,rev){
+   const week=[0,3,7].map(n=>({date:day(n),edition,time:'15:32',sections:[
+    {title:'市场焦点股',rows},{title:'机器人',attribution:'归因：产业升级',rows:[stock('000002','明远科技','机器人组件')]}
+   ],focus:n?null:{date:day(0),matches:rows.map(pick)}}));
+   const iv=crypto.randomBytes(12),additionalData=Buffer.from('tnotes-stocker-v1:'+profile.id);
+   const data=await crypto.webcrypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},keys.key,zlib.gzipSync(JSON.stringify(week)));
+   state.blobs.set(stockId,{rev,envelope:{iv:iv.toString('base64'),data:Buffer.from(data).toString('base64')}});
+  }
+  const oldPuts=state.puts;
+  await publishStocks('午间',1);
+  await page.locator('.tab-btn[data-tab="stocks"]').click();
+  const stockLine=page.locator('#stock-line'),summary=page.locator('.stock-group').first();
+  await stockLine.filter({hasText:'午间版'}).waitFor();
+  assert(await page.locator('#stock-days button').count()===2,'Expired reports must be hidden');
+  assert((await summary.locator('tbody strong').allTextContents()).join(',')==='明远科技,星海电子,银山股份','Wrong focus order or duplicate stock');
+  assert((await summary.innerText()).includes('智能制造 / 机器人组件'),'Missing merged reasons');
+  const reads=state.blobGets;
+  await page.locator('#stock-refresh').click();
+  await page.locator('#stock-refresh:enabled').waitFor();
+  assert(state.blobGets===reads,'An unchanged report was downloaded again');
+  const cached=await page.evaluate(id=>new Promise((resolve,reject)=>{
+   const open=indexedDB.open('tnotes-mobile');
+   open.onerror=()=>reject(open.error);
+   open.onsuccess=()=>{
+    const db=open.result,request=db.transaction('kv').objectStore('kv').get('stocker-v1:'+id);
+    request.onsuccess=()=>{resolve(request.result);db.close();};
+    request.onerror=()=>reject(request.error);
+   };
+  }),profile.id);
+  assert(cached?.envelope?.data===state.blobs.get(stockId).envelope.data&&!JSON.stringify(cached).includes('明远科技'),'Invalid encrypted report cache');
+  await shot('22-stocker');
+  for(const width of [320,390,430]){
+   await page.setViewportSize({width,height:820});
+   assert(await page.evaluate(()=>['.tabbar','#tab-stocks','.stock-group table'].every(s=>{const n=document.querySelector(s);return n.scrollWidth<=n.clientWidth+1;})),'Stock layout overflow at '+width);
+  }
+  await page.setViewportSize(devices['Pixel 7'].viewport);
+  await page.locator('#stock-search').fill('半导体');
+  assert(await summary.locator('tbody tr').count()===1,'Reason search failed');
+  await page.locator('#stock-search').fill('');
+  await page.locator('#stock-sector').selectOption('机器人');
+  assert(await page.locator('.stock-group').count()===2,'Sector filter failed');
+  await page.locator('#stock-days button').nth(1).click();
+  assert((await summary.innerText()).includes('待同步')&&await page.locator('.stock-group table').count()===2,'Pending focus hid the report');
+  await publishStocks('收盘',2);
+  await page.locator('#stock-refresh').click();
+  await stockLine.filter({hasText:'收盘版'}).waitFor();
+  assert(await page.locator('#stock-days button').count()===2&&state.puts===oldPuts,'Phone duplicated or wrote the report');
   await page.locator('.tab-btn[data-tab="records"]').click();
   // Logging out forgets the phone: the next visit asks for the master password.
   // 题库: categories with their sub-categories, an answer with its code coloured, 待整理, and a pasted answer.
@@ -388,9 +442,10 @@ function fakeServer(){
   assert(await rowsDrawn()>200,'Scrolling does not draw the rest: '+await rowsDrawn());
   await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-logout').click();
   await page.locator('#login').waitFor({state:'visible'});assert(await rowsDrawn()===0,'Records stay in the page after logging out');
+  assert(await page.locator('#stock-tables').textContent()==='','Reports stay in the page after logout');
   await page.reload();await page.locator('#login').waitFor({state:'visible'});
   assert(await page.locator('#login-name').inputValue()==='qa-phone','The vault name is not offered again');
   assert(!errors.length,'The page reported errors: '+errors.join(' | '));
-  console.log(JSON.stringify({mobile_login:'passed',mobile_lists:'passed',mobile_sheet:'passed',mobile_swipe:'passed',mobile_accounts:'passed',mobile_prompt:'passed',mobile_config:'passed',mobile_todos:'passed',mobile_editor:'passed',mobile_sync:'passed',mobile_grammar:'passed',mobile_bank:'passed',mobile_remember:'passed'}));
+  console.log(JSON.stringify({mobile_login:'passed',mobile_lists:'passed',mobile_sheet:'passed',mobile_swipe:'passed',mobile_accounts:'passed',mobile_prompt:'passed',mobile_config:'passed',mobile_todos:'passed',mobile_editor:'passed',mobile_sync:'passed',mobile_grammar:'passed',mobile_bank:'passed',mobile_remember:'passed',mobile_stocker:'passed'}));
  }finally{await browser.close();server.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -32,7 +32,7 @@ try {
     foreach ($name in 'server.py', 'check_server.py') { Copy-Item -LiteralPath (Join-Path $here $name) -Destination (Join-Path $stage 'server') }
     Copy-Item -LiteralPath (Join-Path $notes 'tests\test_store.py') -Destination (Join-Path $stage 'tests')
     foreach ($name in 'index.html', 'app.js', 'style.css', 'manifest.webmanifest') { Copy-Item -LiteralPath (Join-Path $notes "mobile\$name") -Destination (Join-Path $stage 'mobile') }
-    foreach ($name in 'crypto.js', 'rich.js', 'grammar.js', 'bank.js', 'icon.svg') { Copy-Item -LiteralPath (Join-Path $notes "client\web\$name") -Destination (Join-Path $stage 'mobile') }
+    foreach ($name in 'crypto.js', 'rich.js', 'grammar.js', 'bank.js', 'stocks.js', 'icon.svg') { Copy-Item -LiteralPath (Join-Path $notes "client\web\$name") -Destination (Join-Path $stage 'mobile') }
     foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File) {
         if ([IO.File]::ReadAllText($file.FullName).StartsWith('%TSD-Header')) { throw "$($file.Name) is stored encrypted by the file protection on this computer; it would reach the server unreadable." }
     }

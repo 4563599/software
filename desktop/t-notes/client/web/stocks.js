@@ -104,9 +104,9 @@ function sheetSection(group){
 export function createStockView(host,api,connection=()=>null){
  host.innerHTML=`
  <aside class="st-index">
-  <div class="st-index-title"><strong>涨停分析</strong><button type="button" class="st-reload" title="刷新云端和本机报表" aria-label="重新读取"><i data-lucide="refresh-cw"></i></button></div>
+  <div class="st-index-title"><strong>涨停</strong><button type="button" class="st-reload" title="刷新云端和本机报表" aria-label="重新读取"><i data-lucide="refresh-cw"></i></button></div>
   <div class="st-period">最近一周</div>
-  <div class="st-days" role="group" aria-label="涨停分析日期"></div>
+  <div class="st-days" role="group" aria-label="涨停日期"></div>
  </aside>
  <section class="st-content">
   <div class="st-toolbar">
@@ -162,7 +162,7 @@ export function createStockView(host,api,connection=()=>null){
   const [title,weekday]=dateParts(date);
   find('h1').textContent=title;find('.st-weekday').textContent=weekday;
   find('.st-edition').textContent=day.edition+'版';
-  find('.st-source').textContent=['财联社涨停分析',day.time?day.time+' 更新':'',day.source].filter(Boolean).join(' · ');
+  find('.st-source').textContent=['财联社',day.time?day.time+' 更新':'',day.source].filter(Boolean).join(' · ');
   const previous=sector.value,choices=new Set(day.sections.map(g=>g.title));
   sector.replaceChildren(new Option('全部题材',''),...Array.from(choices,label=>new Option(label,label)));
   if(choices.has(previous))sector.value=previous;
@@ -240,7 +240,7 @@ export function createStockView(host,api,connection=()=>null){
  async function refresh(force=false,manual=false){
   if(refreshing){again||=manual||force;return;}
   const session=generation;refreshing=true;reload.disabled=true;
-  if(active&&!reports.length){error.hidden=false;error.textContent='正在读取涨停分析…';draw();}
+  if(active&&!reports.length){error.hidden=false;error.textContent='正在读取涨停数据…';draw();}
   try{
    const cloud=connection();
    const data=active||manual||!cloud?.remembered?await api('/api/stocks'):null;
@@ -257,8 +257,8 @@ export function createStockView(host,api,connection=()=>null){
     if(session!==generation)return;
     loadedVault=cloud.vault;remote=saved;cloudLabel='上次同步';
    }
-   display(data,'正在同步涨停分析…',force);
-   let empty='最近一周暂无涨停分析';
+   display(data,'正在同步涨停数据…',force);
+   let empty='最近一周暂无涨停数据';
    try{
     let record;
     try{record=await cloud.read();}catch(e){if(e.status!==404)throw e;}

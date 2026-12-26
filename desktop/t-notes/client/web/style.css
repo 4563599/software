@@ -215,7 +215,7 @@ body.library.stock-library .index,body.library.stock-library .editor,body.stock-
 #stock-page[hidden],#stock-page [hidden]{display:none}
 .st-index{border-right:1px solid var(--line);padding:15px 10px;overflow:auto}
 .st-index-title,.st-section,.st-toolbar,.st-heading,.st-search{display:flex;align-items:center;gap:9px}
-.st-index-title{padding:0 6px;font-size:14px}
+.st-index-title{padding:0 6px;font-size:13px}
 .st-reload{margin-left:auto;width:30px;min-height:30px;padding:4px;border:none;color:var(--muted)}
 .st-period{color:var(--muted);font-size:12px;margin:17px 8px 6px}
 .st-date{width:100%;display:grid;grid-template-columns:1fr auto;text-align:left;align-items:center;gap:5px;padding:12px;margin-bottom:3px;background:none;border:1px solid transparent}
@@ -263,7 +263,7 @@ body.library.stock-library .index,body.library.stock-library .editor,body.stock-
 @media(max-width:1040px){
  #stock-page{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
  .st-index{display:flex;gap:9px;padding:8px 12px;border:0;border-bottom:1px solid var(--line);align-items:center;overflow-x:auto}
- .st-index-title{flex:none;font-size:13px;gap:4px;padding:0}.st-period{display:none}
+ .st-index-title{flex:none;font-size:12px;gap:4px;padding:0}.st-period{display:none}
  .st-days{display:flex;gap:3px}.st-date{width:auto;min-width:98px;margin:0;padding:5px 9px;gap:1px;font-size:13px}
  .st-date small{font-size:11px}.st-date span{display:none}
 }

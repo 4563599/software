@@ -191,11 +191,15 @@ impl Backend {
                 .unwrap_or_default();
             return stocks::page(parts.uri.query(), upload).await;
         }
-        if path == "/api/stocks/cloud" && method == Method::GET {
+        if matches!(path, "/api/stocks/cloud" | "/v1/stocks/intraday") && method == Method::GET {
             let Some(relay) = &self.relay else {
                 return Ok(error(503, "服务器尚未配置"));
             };
-            let uri = stocks::cloud_path().parse().expect("static stocker path");
+            let uri = if path == "/api/stocks/cloud" {
+                stocks::cloud_path().parse().expect("static stocker path")
+            } else {
+                parts.uri.clone()
+            };
             return relay
                 .send(method, &uri, headers.get(header::AUTHORIZATION), None)
                 .await;

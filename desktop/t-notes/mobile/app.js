@@ -210,7 +210,7 @@ async function syncInner(manual=false,retried=false){
   lastSyncError='';settleErrors('sync');if(draw){render();refreshSheet();}
   setSync(pending()?pending()+' 条等待同步':'已同步 · '+shortTime(cache.lastSync));
   if(conflicts)toast('已保留 '+conflicts+' 个冲突副本，请核对');
-  if(currentTab==='stocks')void loadStocks();
+  if(currentTab==='stocks'){stockLive?.retry();void loadStocks();}
  }catch(e){
   if(e.status===401&&!retried){token=null;syncing=false;return syncInner(manual,true);}
   setSync(e.offline?(pending()?'离线 · '+pending()+' 条待同步':'离线'):'同步失败','error');
@@ -366,9 +366,11 @@ function fillList(id,shows,rows,row,empty){lists[id].fill(shows,rows.length?rows
 let currentTab='records',recordFilter='all',todoTag='',meView='home';
 let showDone=false;try{showDone=localStorage.getItem('tnotes-mobile-done-open')==='1';}catch{}
 function showTab(name){
+ if(name!=='stocks')closeStockChart();
  currentTab=name;
  for(const tab of ['records','todo','vault','bank','grammar','stocks','me'])$('tab-'+tab).hidden=tab!==name;
  if(name==='grammar'){renderGrammar();void loadGrammar();}
+ stockLive?.setActive(name==='stocks'&&!!token);
  if(name==='stocks')void loadStocks();
  document.querySelectorAll('.tab-btn').forEach(b=>{const active=b.dataset.tab===name;b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false');});
  if(name==='me'){meView='home';$('me-home').hidden=false;$('me-sub').hidden=true;}
@@ -539,8 +541,10 @@ $('vault-search').addEventListener('input',renderVault);
 
 // Only the desktop publishes this snapshot. Keep the phone's cache encrypted and vault-specific.
 const stockId='22d5f872-9c0a-48d8-99cf-a6ecf0a4ba56';
-let stockTools,stockDays=[],stockDate='',stockSnapshot=null,stockRequest=null,stockState='';
+let stockTools,stockLive,stockDays=[],stockDate='',stockSnapshot=null,stockRequest=null,stockState='';
 function resetStocks(){
+ closeStockChart();
+ stockLive?.reset();
  stockDays=[];stockDate='';stockSnapshot=stockRequest=null;stockState='';
  $('stock-tools').hidden=true;$('stock-search').value='';$('stock-refresh').disabled=false;
  for(const id of ['stock-days','stock-tables','stock-sector','stock-line'])$(id).replaceChildren();
@@ -548,7 +552,7 @@ function resetStocks(){
 function stockStatus(state){
  stockState=state;
  const day=stockDays.find(d=>d.date===stockDate);
- $('stock-line').textContent=[day&&day.edition+'版',day?.time,day&&stockTools.uniqueStocks(day.sections).length+' 只',state].filter(Boolean).join(' · ');
+ $('stock-line').textContent=day?.intradayOnly?'QMT · 盘中':[day&&day.edition+'版',day?.time,day&&stockTools.uniqueStocks(day.sections).length+' 只',state].filter(Boolean).join(' · ');
 }
 function stockSection(title,rows,ranked=false,reason='',message=''){
  const section=el('section',{class:'stock-group'},el('h2',{},title,el('small',{text:message?'':rows.length+' 只'})));
@@ -560,6 +564,7 @@ function stockSection(title,rows,ranked=false,reason='',message=''){
  const body=table.createTBody();
  for(const s of rows){
   const row=body.insertRow();
+  row.dataset.stockCode=s.code;row.tabIndex=0;
   row.insertCell().append(el('strong',{text:s.name}),el('small',{text:s.code}));
   const value=row.insertCell(),gain=stockTools.percent(s.gain);
   if(ranked)value.append(Number.isFinite(s.value)?stockTools.signed(s.value):'暂无',el('small',{text:gain}));
@@ -571,7 +576,7 @@ function stockSection(title,rows,ranked=false,reason='',message=''){
 }
 function drawStocks(){
  const day=stockDays.find(d=>d.date===stockDate);
- if(!day){$('stock-tables').replaceChildren();return;}
+ if(!day||day.intradayOnly){$('stock-tables').replaceChildren();return;}
  const values=day.focus?.date===day.date?stockTools.focusValues(day.focus):null;
  const {groups,matches}=stockTools.selectStocks(day,values,$('stock-search').value,$('stock-sector').value);
  $('stock-tables').replaceChildren(
@@ -579,18 +584,20 @@ function drawStocks(){
   ...groups.map(g=>stockSection(g.title,g.rows,false,g.attribution))
  );
 }
-function selectStockDate(date){
+function selectStockDate(date,manual=false){
  const changed=stockDate!==date;
+ if(changed)closeStockChart();
  stockDate=date;
  if(changed)$('tab-stocks').scrollTop=0;
  const day=stockDays.find(d=>d.date===date),sector=$('stock-sector'),previous=sector.value;
- $('stock-tools').hidden=!day;
+ stockLive.select(day,manual);
+ $('stock-tools').hidden=!day||!!day.intradayOnly;
  const names=new Set(day?.sections.map(s=>s.title));
  sector.replaceChildren(new Option('全部题材',''),...Array.from(names,n=>new Option(n,n)));
  if(!changed&&names.has(previous))sector.value=previous;
  $('stock-days').replaceChildren(...stockDays.map(d=>{
   const active=d.date===date,[label,weekday]=stockTools.dateParts(d.date);
-  return button({class:'chip'+(active?' active':''),'aria-pressed':String(active),onClick:()=>selectStockDate(d.date)},label,el('small',{text:weekday}));
+  return button({class:'chip'+(active?' active':''),'aria-pressed':String(active),onClick:()=>selectStockDate(d.date,true)},label,el('small',{text:weekday}));
  }));
  stockStatus(stockState);drawStocks();
 }
@@ -600,10 +607,9 @@ async function showStockSnapshot(record,login,vault){
  if(record===stockSnapshot&&record.today===dates[0])return;
  const week=await stockTools.openWeek({vault,key:login.key},record.envelope);
  if(keys!==login)return;
- const latest=!stockDate||stockDate===stockDays[0]?.date;
  stockSnapshot={rev:record.rev,updated:record.updated,envelope:record.envelope,today:dates[0]};
- stockDays=stockTools.combineWeek({days:[],dates},week,'');
- selectStockDate(!latest&&stockDays.some(d=>d.date===stockDate)?stockDate:stockDays[0]?.date||'');
+ stockDays=stockLive.withMarketDay(stockTools.combineWeek({days:[],dates},week,''));
+ selectStockDate(stockLive.pinned&&stockDays.some(d=>d.date===stockDate)?stockDate:stockDays[0]?.date||'');
 }
 async function loadStocks(){
  if(!keys||stockRequest)return;
@@ -611,8 +617,14 @@ async function loadStocks(){
  stockRequest=login;$('stock-refresh').disabled=true;
  if(!stockDays.length)stockStatus('正在同步…');
  try{
-  if(typeof DecompressionStream!=='function'){stockStatus('请升级浏览器后查看涨停数据');return;}
   stockTools??=await import('./stocks.js');
+  if(keys!==login)return;
+  stockLive??=stockTools.createIntraday($('stock-live'),api,true,()=>{
+   stockDays=stockLive.withMarketDay(stockDays);
+   selectStockDate(stockDays[0].date);
+  });
+  stockLive.setActive(currentTab==='stocks'&&!!token);
+  if(typeof DecompressionStream!=='function'){stockStatus('请升级浏览器后查看涨停数据');return;}
   if(!stockSnapshot){
    const saved=await kvGet(storage);
    if(saved&&login===keys){
@@ -625,6 +637,7 @@ async function loadStocks(){
      const result=await api('/v1/login',{method:'POST',body:{name:cache.profile.name,auth:login.auth}});
      if(keys!==login)return;
      token=result.token;
+     stockLive.setActive(currentTab==='stocks');
     }
     const prior=stockSnapshot;
     let record;
@@ -653,9 +666,82 @@ async function loadStocks(){
  }
 }
 $('stock-refresh').append(icon('refresh'));
-$('stock-refresh').addEventListener('click',loadStocks);
+$('stock-refresh').addEventListener('click',()=>{void stockLive?.refresh();void loadStocks();});
 $('stock-search').addEventListener('input',drawStocks);
 $('stock-sector').addEventListener('change',drawStocks);
+
+// The same Eastmoney daily chart as Focus. Only the tapped symbol is requested.
+const chart=$('stock-kline'),chartImage=chart.querySelector('img'),chartNote=chart.querySelector('span');
+let chartRow=null,chartFrame=0;
+function closeStockChart(){
+ if(!chartRow)return;
+ chartRow.classList.remove('is-kline-open');chartRow=null;chart.hidden=true;
+ chartImage.removeAttribute('src');chartImage.alt='';chartNote.textContent='';
+}
+function placeStockChart(){
+ if(!chartRow)return;
+ const bounds=chartRow.getBoundingClientRect(),bottom=$('tabbar').getBoundingClientRect().top;
+ if(bounds.bottom<=0||bounds.top>=bottom){closeStockChart();return;}
+ const gap=4,frame=6,ratio=chartImage.naturalWidth&&chartImage.naturalHeight?chartImage.naturalWidth/chartImage.naturalHeight:520/365;
+ const width=Math.min(document.documentElement.clientWidth-4,700);
+ const height=(width-frame)/ratio+frame;
+ const after=chartRow.nextElementSibling?.getBoundingClientRect().bottom??bounds.bottom;
+ const before=chartRow.previousElementSibling?.getBoundingClientRect().top??bounds.top;
+ // Keep a neighbour available for switching where there is enough room.
+ const below=bottom-after-2*gap>=height,above=before-2*gap>=height;
+ const down=below||(!above&&(bottom-bounds.bottom-2*gap>=height||bottom-bounds.bottom>=bounds.top));
+ const anchor=down?(below?after:bounds.bottom):(above?before:bounds.top);
+ const space=(down?bottom-anchor:anchor)-2*gap;
+ chart.style.width=Math.max(frame,Math.min(width,Math.floor((space-frame)*ratio+frame)))+'px';
+ chart.style.top=(down?anchor+gap:anchor-gap-chart.getBoundingClientRect().height)+'px';
+}
+function queueChartPosition(){
+ if(chartRow&&!chartFrame)chartFrame=requestAnimationFrame(()=>{chartFrame=0;placeStockChart();});
+}
+function toggleStockChart(row){
+ if(!row||row===chartRow){closeStockChart();return;}
+ const code=row.dataset.stockCode;
+ if(!/^[0-9]{6}$/.test(code)){closeStockChart();return;}
+ chartRow?.classList.remove('is-kline-open');
+ chartRow=row;row.classList.add('is-kline-open');
+ chartImage.hidden=true;chartNote.textContent='正在加载日K线…';chart.hidden=false;
+ chartImage.alt=row.cells[0].querySelector('strong').textContent+' '+code+' 日K线';
+ const market=code.startsWith('6')?'1':'0';
+ chartImage.src='https://webquoteklinepic.eastmoney.com/GetPic.aspx?nid='+market+'.'+code+'&imageType=KXL&token=44c9d251add88e27b65ed86506f6e5da&at=1';
+ placeStockChart();
+}
+chartImage.onload=()=>{
+ if(!chartRow)return;
+ chartNote.textContent='';chartImage.hidden=false;placeStockChart();
+};
+chartImage.onerror=()=>{
+ if(!chartRow)return;
+ chartImage.hidden=true;chartNote.textContent='日K线加载失败，点击重试';placeStockChart();
+};
+document.addEventListener('click',event=>{
+ if(currentTab!=='stocks')return;
+ if(chart.contains(event.target)&&chartImage.hidden&&chartImage.complete&&chartRow){
+  const row=chartRow;closeStockChart();toggleStockChart(row);return;
+ }
+ toggleStockChart(event.target.closest('#tab-stocks tr[data-stock-code]'));
+});
+$('tab-stocks').addEventListener('keydown',event=>{
+ if(event.key==='Escape')closeStockChart();
+ const row=event.target.closest('tr[data-stock-code]');
+ if(row&&(event.key==='Enter'||event.key===' ')){event.preventDefault();toggleStockChart(row);}
+});
+$('tab-stocks').addEventListener('scroll',queueChartPosition,{passive:true});
+window.addEventListener('resize',queueChartPosition);
+// A 3-second refresh can replace or reorder rows. Keep the chart on the same stock.
+new MutationObserver(()=>{
+ if(!chartRow)return;
+ if(!chartRow.isConnected){
+  const row=$('tab-stocks').querySelector('table[aria-label="'+CSS.escape(chartRow.closest('table').getAttribute('aria-label'))+'"] tr[data-stock-code="'+chartRow.dataset.stockCode+'"]');
+  if(!row){closeStockChart();return;}
+  chartRow=row;row.classList.add('is-kline-open');
+ }
+ queueChartPosition();
+}).observe($('tab-stocks'),{childList:true,subtree:true});
 
 // ---- 语法学习: the lessons kte's answers end with, which the computer's notes backend publishes as one encrypted book
 // per month (grammar.js). The books are kept on the phone as they came (encrypted) and opened here; a book is

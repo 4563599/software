@@ -3,7 +3,9 @@ import argparse
 import base64
 import hashlib
 import hmac
+import http.client
 import json
+import math
 import os
 import re
 import secrets
@@ -52,7 +54,8 @@ ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PAGE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
               ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json"}
 PAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*\.[a-z]+$")
-PAGE_POLICY = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+PAGE_POLICY = ("default-src 'self'; img-src 'self' data: https://webquoteklinepic.eastmoney.com/GetPic.aspx; "
+               "style-src 'self'; script-src 'self'; connect-src 'self'; "
                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'")
 
 
@@ -81,6 +84,72 @@ def identifier(value):
         raise ApiError(400, "Invalid record id")
 
 
+def _market_json(path, limit):
+    conn = http.client.HTTPConnection("127.0.0.1", 9000, timeout=2)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        if response.status == 400:
+            raise ApiError(400, "Invalid market date")
+        if response.status == 404:
+            raise ApiError(404, "No market snapshot")
+        raw = response.read(limit + 1)
+        if response.status != 200 or len(raw) > limit:
+            raise ValueError()
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("success") is not True:
+            raise ValueError()
+        return data
+    except (ValueError, OSError, http.client.HTTPException):
+        raise ApiError(503, "Market snapshot unavailable") from None
+    finally:
+        conn.close()
+
+
+def _five_pull_yin_yang(day):
+    # Page 13 already applies the five-pull rule. Match its third column, not the Excel picks.
+    data = _market_json("/api/pz1/focus?page=13&date=" + day, 2 * 1024 * 1024)
+    groups = data.get("groups")
+    rows = groups.get("five_pull_center_10d") if isinstance(groups, dict) else None
+    if (data.get("page") != 13 or str(data.get("date")).replace("-", "") != day
+            or not isinstance(rows, list)):
+        raise ApiError(503, "Invalid five-pull snapshot")
+    metric = "body_center_ma5_avg_pct_10d"
+    stocks = []
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("yi_yin_yi_yang_10d")).strip().lower() not in ("1", "true", "yes", "y"):
+            continue
+        code, gain, distance = row.get("code"), row.get("today_change"), row.get(metric)
+        if (not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code)
+                or type(gain) not in (int, float) or not math.isfinite(gain)):
+            continue
+        if type(distance) not in (int, float) or not math.isfinite(distance):
+            distance = None
+        stocks.append({"code": code, "name": str(row.get("name") or code)[:80],
+                       "nearly_bare_yin_yang_10d": row.get("nearly_bare_yin_yang_10d") is True,
+                       "today_change": gain, metric: distance})
+    # Stable sort retains page 13's gain/code order on ties. Missing is not zero.
+    stocks.sort(key=lambda s: s[metric] if s[metric] is not None else -math.inf, reverse=True)
+    return {"stocks": stocks, "updated_at": str(data.get("updated_at") or "")}
+
+
+def read_intraday(day=""):
+    # Forward only a validated date, never the original query, token or cookies.
+    if day and not re.fullmatch(r"[0-9]{8}", day):
+        raise ApiError(400, "Invalid market date")
+    data = _market_json("/api/pz/intraday" + ("?date=" + day if day else ""), 512 * 1024)
+    date = data.get("date")
+    if (not isinstance(date, str) or not re.fullmatch(r"[0-9]{8}", date)
+            or (day and date != day) or not isinstance(data.get("stocks"), list)):
+        raise ApiError(503, "Market snapshot unavailable")
+    # Use the actual session returned on weekends and before the first scan.
+    try:
+        data["five_pull_yin_yang"] = _five_pull_yin_yang(date)
+    except ApiError as error:
+        data["five_pull_yin_yang"] = {"unavailable": error.status}
+    return data
+
+
 def page_file(folder, path):
     """The phone page's file for a request path, as (bytes, content type); "/" is index.html."""
     name = "index.html" if path in ("", "/") else path[1:]
@@ -98,6 +167,8 @@ class Store:
     def __init__(self, db_path, enrollment_digest=""):
         self.path = str(db_path)
         self.enrollment_digest = enrollment_digest
+        self.market_guard = threading.Lock()
+        self.market = {}
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -201,8 +272,16 @@ class Store:
                 items.append({"id": row["id"], "rev": row["rev"], "envelope": json.loads(row["envelope"]), "updated": row["updated"]})
         return items
 
-    # Blobs are too large for the records, which a new device loads one and all: their listing carries sizes only, and
-    # each blob is fetched by id when it has changed.
+    def intraday(self, day):
+        with self.market_guard:
+            now = time.monotonic()
+            self.market = {d: entry for d, entry in self.market.items() if entry[0] > now}
+            if day not in self.market:
+                result = read_intraday(day)
+                self.market[day] = (time.monotonic() + 1, result)
+            return self.market[day][1]
+
+    # The blob listing carries sizes only; each blob is fetched by id when it has changed.
     def list_blobs(self, owner):
         with self.connect() as db:
             rows = db.execute("SELECT id,rev,LENGTH(envelope) AS size,updated FROM blobs WHERE owner=? ORDER BY updated,id", (owner,)).fetchall()
@@ -654,6 +733,11 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "schema": 1}
             if route.path == "/v1/profile":
                 return self.server.store.profile(parse_qs(route.query).get("name", [""])[0])
+            if route.path == "/v1/stocks/intraday":
+                self.owner()
+                if route.query and not re.fullmatch(r"date=[0-9]{8}", route.query):
+                    raise ApiError(400, "Invalid market date")
+                return self.server.store.intraday(route.query[5:])
             if route.path == "/v1/records":
                 owner, asked = self.owner(), parse_qs(route.query)
                 if "known" in asked:

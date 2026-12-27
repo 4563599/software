@@ -109,7 +109,12 @@
    <label class="search"><span class="search-icon"></span><input id="stock-search" type="search" placeholder="名称、代码、上涨逻辑" aria-label="搜索涨停数据" autocomplete="off"></label>
    <select id="stock-sector" aria-label="题材筛选"></select>
   </div>
+  <section id="stock-live" class="stock-group" aria-label="盘中行情"></section>
   <div id="stock-tables"></div>
+  <div id="stock-kline" hidden>
+   <img alt="东方财富日K线" referrerpolicy="no-referrer">
+   <span role="status"></span>
+  </div>
  </main>
 
  <main id="tab-me" class="tab" aria-label="我的" hidden>

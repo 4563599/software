@@ -7,7 +7,7 @@ const {chromium,devices}=require('playwright');
 const answer=require('./fake_records.cjs');
 const root=path.join(__dirname,'..'),shots=process.env.TNOTES_MOBILE_SHOTS||'';
 // The same headers server.py sends with the page, so the page is tested under the same rules.
-const policy="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
+const policy="default-src 'self'; img-src 'self' data: https://webquoteklinepic.eastmoney.com/GetPic.aspx; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
 const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js':'mobile/app.js','/style.css':'mobile/style.css','/manifest.webmanifest':'mobile/manifest.webmanifest','/crypto.js':'client/web/crypto.js','/rich.js':'client/web/rich.js','/grammar.js':'client/web/grammar.js','/bank.js':'client/web/bank.js','/icon.svg':'client/web/icon.svg'};
 files['/stocks.js']='client/web/stocks.js';
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
@@ -36,6 +36,13 @@ function fakeServer(){
      if(row&&JSON.stringify(row.envelope)===JSON.stringify(data.envelope))return send(res,200,{id:data.id,rev:row.rev});
      if((!row&&data.base!==0)||(row&&row.rev!==data.base))throw [409,'Revision conflict'];
      const rev=(row?row.rev:0)+1;state.records.set(data.id,{id:data.id,rev,envelope:data.envelope,updated:Date.now()});return send(res,200,{id:data.id,rev});
+    }
+    if(req.method==='GET'&&url.pathname==='/v1/stocks/intraday'){
+     owner();
+     const day=url.searchParams.get('date');
+     if(!day||day===state.market.date)return send(res,200,state.market);
+     if(day===state.history?.date)return send(res,200,state.history);
+     throw [404,'No market snapshot'];
     }
     // The blob store (AI records and the grammar books); the page only reads it.
     if(req.method==='GET'&&url.pathname==='/v1/blobs'){
@@ -112,7 +119,13 @@ function fakeServer(){
   const context=await browser.newContext({...devices['Pixel 7'],locale:'zh-CN'});
   await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
   const page=await context.newPage();
-  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});let typed='';page.on('dialog',d=>d.type()==='prompt'?d.accept(typed):d.accept());
+  let expectedMissingURL='';
+  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{
+   if(m.type()!=='error')return;
+   if(expectedMissingURL&&m.location().url===expectedMissingURL&&m.text().includes('404'))return;
+   errors.push(m.text());
+  });
+  let typed='';page.on('dialog',d=>d.type()==='prompt'?d.accept(typed):d.accept());
   const shot=async name=>{if(shots)await page.screenshot({path:path.join(shots,name+'.png')});};
   // Windows hands clipboard text back with CRLF line ends.
   const clipboard=async()=>(await page.evaluate(()=>navigator.clipboard.readText())).replace(/\r\n/g,'\n');
@@ -326,17 +339,42 @@ function fakeServer(){
   const pick=(s,i)=>({code:s.code,body_center_ma5_avg_pct_10d:[1.73,4.21,null][i]});
   async function publishStocks(edition,rev){
    const week=[0,3,7].map(n=>({date:day(n),edition,time:'15:32',sections:[
-    {title:'市场焦点股',rows},{title:'机器人',attribution:'归因：产业升级',rows:[stock('000002','明远科技','机器人组件')]}
+    {title:'市场焦点股',rows},{title:'机器人',attribution:'归因：产业升级',rows:[stock('000002','明远科技',n?'历史题材':'机器人组件')]}
    ],focus:n?null:{date:day(0),matches:rows.map(pick)}}));
    const iv=crypto.randomBytes(12),additionalData=Buffer.from('tnotes-stocker-v1:'+profile.id);
    const data=await crypto.webcrypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},keys.key,zlib.gzipSync(JSON.stringify(week)));
    state.blobs.set(stockId,{rev,envelope:{iv:iv.toString('base64'),data:Buffer.from(data).toString('base64')}});
   }
   const oldPuts=state.puts;
+  const live=(s,yin,gain)=>({code:s.code,name:s.name,yin_count_20:yin,today_change:gain});
+  state.market={success:true,date:day(0),snapshot_at:'2026-12-25 14:29:15',
+    five_pull_yin_yang:{updated_at:'2026-12-25 14:29:16',stocks:[
+     {code:'600888',name:'重心独立',today_change:1.35,body_center_ma5_avg_pct_10d:5.129},
+     {code:'000002',name:'明远科技',today_change:7.15,body_center_ma5_avg_pct_10d:0,nearly_bare_yin_yang_10d:true}
+    ]},
+    stocks:[live({name:'盘中独立',code:'600519'},0,5),live(rows[1],4,7.15)]};
+  const charts=[];
+  await page.route('https://webquoteklinepic.eastmoney.com/GetPic.aspx?*',async route=>{
+   const req=route.request(),url=new URL(req.url());
+   charts.push({id:url.searchParams.get('nid'),kind:url.searchParams.get('imageType'),headers:req.headers()});
+   if(process.env.TNOTES_TEST_MARKET_LIVE==='1')return route.continue();
+   return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="520" height="365"/>'});
+  });
   await publishStocks('午间',1);
   await page.locator('.tab-btn[data-tab="stocks"]').click();
-  const stockLine=page.locator('#stock-line'),summary=page.locator('.stock-group').first();
+  const stockLine=page.locator('#stock-line'),summary=page.locator('#stock-tables .stock-group').first();
   await stockLine.filter({hasText:'午间版'}).waitFor();
+  const intraday=page.locator('#stock-live .st-primary'),center=page.locator('#stock-live .st-center');
+  const barefoot=page.locator('#stock-live .st-barefoot');
+  await intraday.getByText('盘中独立').waitFor();
+  assert((await intraday.locator('tbody strong').allTextContents()).join(',')==='盘中独立,明远科技','Intraday depends on Excel');
+  assert((await intraday.innerText()).includes('智能制造 / 机器人组件'),'Intraday join failed');
+  assert((await center.locator('tbody strong').allTextContents()).join(',')==='重心独立,明远科技','Center must not intersect with the workbook or the primary list');
+  assert((await center.locator('.st-center-rule').innerText()).includes('收盘价 ≥ 开盘价，且不能跌停'),'Missing candle criteria');
+  assert((await barefoot.locator('tbody strong').allTextContents()).join(',')==='明远科技','Wrong reference-day subset');
+  assert((await barefoot.innerText()).includes('智能制造 / 机器人组件'),'Missing reasons in barefoot subset');
+  assert((await center.innerText()).includes('智能制造 / 机器人组件')&&(await center.innerText()).includes('+5.13%'),'Missing center metrics or reasons');
+  assert(await center.locator('th[aria-sort="descending"]').count()===1,'Missing average distance sort');
   assert(await page.locator('#stock-days button').count()===2,'Expired reports must be hidden');
   assert((await summary.locator('tbody strong').allTextContents()).join(',')==='明远科技,星海电子,银山股份','Wrong focus order or duplicate stock');
   assert((await summary.innerText()).includes('智能制造 / 机器人组件'),'Missing merged reasons');
@@ -355,21 +393,92 @@ function fakeServer(){
   }),profile.id);
   assert(cached?.envelope?.data===state.blobs.get(stockId).envelope.data&&!JSON.stringify(cached).includes('明远科技'),'Invalid encrypted report cache');
   await shot('22-stocker');
+  assert(!charts.length,'Charts should load only on tap');
+  const chart=page.locator('#stock-kline');
+  const checkChart=async(cell,nid)=>{
+   await cell.tap();
+   await page.waitForFunction(nid=>{
+    const img=document.querySelector('#stock-kline img');
+    return img.complete&&img.naturalWidth>0&&!img.hidden&&img.src.includes('nid='+nid+'&');
+   },nid,{timeout:9000});
+   assert(charts.some(r=>r.id===nid)&&charts.every(r=>r.kind==='KXL'&&!r.headers.authorization&&!r.headers.referer),'Unexpected chart request');
+   const box=await chart.boundingBox(),row=await cell.boundingBox(),bar=await page.locator('#tabbar').boundingBox();
+   assert(box.width>=page.viewportSize().width-8&&box.x>=0&&box.y>=0&&box.y+box.height<=bar.y,'Chart clipped');
+   assert(box.y>=row.y+row.height||box.y+box.height<=row.y,'Chart covered selected row');
+  };
+  const liveCell=intraday.locator('tbody tr').first().locator('td').last();
+  await checkChart(liveCell,'1.600519');
+  await shot('23-phone-live-chart');
+  state.market.stocks[0].today_change=5.42;
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await intraday.getByText('+5.42%').waitFor();
+  assert(await intraday.locator('tr.is-kline-open').getAttribute('data-stock-code')==='600519'&&await chart.isVisible(),'Chart lost its row during intraday refresh');
+  await checkChart(intraday.locator('tbody tr').nth(1).locator('td').nth(2),'0.000002');
+  await intraday.locator('tbody tr').nth(1).locator('td').first().tap();
+  assert(await chart.isHidden(),'Second tap should close chart');
+  await checkChart(barefoot.locator('tbody td').first(),'0.000002');
+  await shot('26-phone-barefoot-chart');
+  state.market.five_pull_yin_yang.stocks[1].nearly_bare_yin_yang_10d=false;
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await barefoot.getByText('暂无符合条件的股票').waitFor();
+  assert(await chart.isHidden()&&await center.locator('tbody tr').count()===2,'Chart should close when the stock leaves the subset');
+  await checkChart(center.locator('tbody tr').first().locator('td').nth(1),'1.600888');
+  await shot('25-phone-center-chart');
+  await checkChart(center.locator('tbody tr').nth(1).locator('td').last(),'0.000002');
+  state.market.five_pull_yin_yang.stocks[1].today_change=7.88;
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await center.getByText('+7.88%').waitFor();
+  assert(await center.locator('tr.is-kline-open').count()===1&&await intraday.locator('tr.is-kline-open').count()===0,'Chart moved to the other list on refresh');
+  await chart.tap();
+  await checkChart(summary.locator('tbody tr').nth(1).locator('td').first(),'0.000001');
+  await shot('24-phone-picks-chart');
+  await chart.tap();
+  const theme=page.locator('#stock-tables .stock-group').last().locator('tbody td').last();
+  await theme.evaluate(cell=>cell.scrollIntoView({block:'center'}));
+  await checkChart(theme,'0.000002');
+  assert((await chart.boundingBox()).y<(await theme.boundingBox()).y,'Last-row chart should open above the selection');
+  await chart.tap();
+  await page.locator('#tab-stocks').evaluate(tab=>tab.scrollTop=0);
+  await checkChart(liveCell,'1.600519');
+  await page.locator('#tab-stocks .tab-title h1').tap();
+  assert(await chart.isHidden(),'Outside tap should close chart');
   for(const width of [320,390,430]){
    await page.setViewportSize({width,height:820});
-   assert(await page.evaluate(()=>['.tabbar','#tab-stocks','.stock-group table'].every(s=>{const n=document.querySelector(s);return n.scrollWidth<=n.clientWidth+1;})),'Stock layout overflow at '+width);
+   assert(await page.evaluate(()=>{
+    const [dates,tools,market]=['stock-days','stock-tools','stock-live'].map(id=>document.getElementById(id).getBoundingClientRect());
+    const [primary,barefoot,center,excel]=['.st-primary','.st-barefoot','.st-center','#stock-tables'].map(s=>document.querySelector(s).getBoundingClientRect());
+    return tools.height>0&&dates.bottom<=tools.top&&tools.bottom<=market.top&&primary.bottom<=barefoot.top&&barefoot.bottom<=center.top&&center.bottom<=excel.top;
+   }),'Search must be between dates and intraday at '+width);
+   assert(await page.evaluate(()=>['.tabbar','#tab-stocks','#stock-live table','#stock-tables table'].every(s=>{const n=document.querySelector(s);return n.scrollWidth<=n.clientWidth+1;})),'Stock layout overflow at '+width);
   }
   await page.setViewportSize(devices['Pixel 7'].viewport);
   await page.locator('#stock-search').fill('半导体');
   assert(await summary.locator('tbody tr').count()===1,'Reason search failed');
   await page.locator('#stock-search').fill('');
   await page.locator('#stock-sector').selectOption('机器人');
-  assert(await page.locator('.stock-group').count()===2,'Sector filter failed');
+  assert(await page.locator('#stock-tables .stock-group').count()===2,'Sector filter failed');
+  state.history={...state.market,date:day(3),stocks:[live(rows[1],2,8.33)],five_pull_yin_yang:{unavailable:404}};
   await page.locator('#stock-days button').nth(1).click();
-  assert((await summary.innerText()).includes('待同步')&&await page.locator('.stock-group table').count()===2,'Pending focus hid the report');
+  await intraday.getByText('+8.33%').waitFor();
+  assert((await center.innerText()).includes('当日暂无5拉升重心快照')&&await center.locator('tbody tr').count()===0,'Center reused previous date');
+  assert((await barefoot.innerText()).includes('当日暂无5拉升重心快照'),'Missing snapshot misrepresented as empty subset');
+  assert((await intraday.innerText()).includes('历史题材')&&!(await intraday.innerText()).includes('盘中独立'),'Previous date was not loaded');
+  assert((await summary.innerText()).includes('待同步')&&await page.locator('#stock-tables .stock-group table').count()===2,'Pending focus hid the report');
   await publishStocks('收盘',2);
   await page.locator('#stock-refresh').click();
   await stockLine.filter({hasText:'收盘版'}).waitFor();
+  await intraday.getByText('+8.33%').waitFor();
+  assert(!(await intraday.innerText()).includes('机器人组件'),'Intraday reused a reason from a different day');
+  state.history=null;
+  expectedMissingURL=origin+'/v1/stocks/intraday?date='+day(3);
+  const missingResponse=page.waitForResponse(expectedMissingURL);
+  await page.locator('#stock-refresh').click();
+  assert((await missingResponse).status()===404,'Missing date did not return 404');
+  await intraday.getByText('当日暂无盘中快照').waitFor();
+  expectedMissingURL='';
+  assert(await intraday.locator('tbody tr').count()===0,'Missing date kept previous rows');
+  await page.locator('#stock-days button').first().click();
+  await intraday.getByText('盘中独立').waitFor();
   assert(await page.locator('#stock-days button').count()===2&&state.puts===oldPuts,'Phone duplicated or wrote the report');
   await page.locator('.tab-btn[data-tab="records"]').click();
   // Logging out forgets the phone: the next visit asks for the master password.
@@ -443,9 +552,12 @@ function fakeServer(){
   await page.locator('.tab-btn[data-tab="me"]').click();await page.locator('#me-logout').click();
   await page.locator('#login').waitFor({state:'visible'});assert(await rowsDrawn()===0,'Records stay in the page after logging out');
   assert(await page.locator('#stock-tables').textContent()==='','Reports stay in the page after logout');
+  assert(await intraday.locator('tr').count()===0,'Live prices stay after logout');
+  assert(await center.locator('tr').count()===0,'Center rows stay after logout');
+  assert(await barefoot.locator('tr').count()===0,'Barefoot rows stay after logout');
   await page.reload();await page.locator('#login').waitFor({state:'visible'});
   assert(await page.locator('#login-name').inputValue()==='qa-phone','The vault name is not offered again');
   assert(!errors.length,'The page reported errors: '+errors.join(' | '));
-  console.log(JSON.stringify({mobile_login:'passed',mobile_lists:'passed',mobile_sheet:'passed',mobile_swipe:'passed',mobile_accounts:'passed',mobile_prompt:'passed',mobile_config:'passed',mobile_todos:'passed',mobile_editor:'passed',mobile_sync:'passed',mobile_grammar:'passed',mobile_bank:'passed',mobile_remember:'passed',mobile_stocker:'passed'}));
+  console.log(JSON.stringify({mobile_login:'passed',mobile_lists:'passed',mobile_sheet:'passed',mobile_swipe:'passed',mobile_accounts:'passed',mobile_prompt:'passed',mobile_config:'passed',mobile_todos:'passed',mobile_editor:'passed',mobile_sync:'passed',mobile_grammar:'passed',mobile_bank:'passed',mobile_remember:'passed',mobile_stocker:'passed',mobile_chart:'passed'}));
  }finally{await browser.close();server.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

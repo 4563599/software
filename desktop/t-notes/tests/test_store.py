@@ -9,6 +9,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('sync_server', Path(__file__).parents[1] / 'server' / 'server.py')
 server = importlib.util.module_from_spec(spec)
@@ -131,6 +132,8 @@ class PageTests(unittest.TestCase):
         self.assertEqual(body, b'<!doctype html><title>t</title>')
         self.assertEqual(headers['Content-Type'], 'text/html; charset=utf-8')
         self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
+        self.assertIn("img-src 'self' data: https://webquoteklinepic.eastmoney.com/GetPic.aspx;", headers['Content-Security-Policy'])
+        self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
         self.assertIn("frame-ancestors 'none'", headers['Content-Security-Policy'])
         self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
         status, headers, _ = self.get(self.phone, '/app.js')
@@ -193,6 +196,74 @@ class ServedTests(unittest.TestCase):
         response = line.getresponse()
         raw = response.read()
         return response.status, json.loads(raw) if response.headers['Content-Type'].startswith('application/json') else raw
+
+
+class IntradayTests(ServedTests):
+    def test_only_signed_in_readers_share_the_short_quote_cache(self):
+        path = '/v1/stocks/intraday'
+        feed = {'success': True, 'date': '20261225', 'stocks': []}
+        with patch.object(server, 'read_intraday', return_value=feed) as read:
+            self.assertEqual(self.ask('GET', path, token='bad')[0], 401)
+            read.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(self.ask('GET', path), (200, feed))
+            read.assert_called_once_with('')
+            self.assertEqual(self.ask('GET', path+'?date=bad')[0], 400)
+            self.assertEqual(self.ask('GET', path+'?date=20261224&date=20261225')[0], 400)
+            read.return_value = dict(feed, date='20261224')
+            self.assertEqual(self.ask('GET', path+'?date=20261224')[1]['date'], '20261224')
+            read.assert_called_with('20261224')
+            self.assertEqual(self.ask('GET', path), (200, feed))
+            self.store.market.clear()
+            read.side_effect = server.ApiError(503, 'Unavailable')
+            self.assertEqual(self.ask('GET', path)[0], 503)
+
+    def test_fixed_market_endpoint_and_bad_responses(self):
+        with patch.object(server.http.client, 'HTTPConnection') as create:
+            conn = create.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"success":true,"date":"20261225","stocks":[]}'
+            self.assertEqual(server.read_intraday()['stocks'], [])
+            create.assert_called_with('127.0.0.1', 9000, timeout=2)
+            conn.request.assert_any_call('GET', '/api/pz/intraday')
+            conn.request.assert_called_with('GET', '/api/pz1/focus?page=13&date=20261225')
+            self.assertEqual(server.read_intraday('20261225')['date'], '20261225')
+            conn.request.assert_any_call('GET', '/api/pz/intraday?date=20261225')
+            with self.assertRaises(server.ApiError) as mismatch:
+                server.read_intraday('20261224')
+            self.assertEqual(mismatch.exception.status, 503)
+            for status, code in [(404, 404), (200, 503), (500, 503)]:
+                response.status, response.read.return_value = status, b'{}'
+                with self.assertRaises(server.ApiError) as error:
+                    server.read_intraday()
+                self.assertEqual(error.exception.status, code)
+
+    def test_page13_independent_ranking_and_same_date(self):
+        metric = 'body_center_ma5_avg_pct_10d'
+        def stock(code, flag, gain, distance):
+            return {'name': 'example', 'code': code, 'yi_yin_yi_yang_10d': flag,
+                    'today_change': gain, metric: distance}
+        main = {'success': True, 'date': '20261225', 'stocks': []}
+        focus = {'success': True, 'page': 13, 'date': '2026-12-25', 'updated_at': '2026-12-25 15:05:57',
+                 'groups': {'five_pull_center_10d': [
+                     stock('000001', 0, 10, 100), stock('000002', True, 9, None),
+                     stock('000003', 1, 6, 0), stock('000004', '1', 3, 1.001),
+                     stock('000005', 'YES', 2, 1.001), stock('000006', 'y', 0, -1),
+                     dict(stock('000007', 'true', -4, 1.002), nearly_bare_yin_yang_10d=True)]}}
+        with patch.object(server, '_market_json', side_effect=[dict(main), focus]) as get:
+            data = server.read_intraday()
+            self.assertEqual(get.call_args[0][0], '/api/pz1/focus?page=13&date=20261225')
+            self.assertEqual(data['stocks'], [])
+            self.assertEqual([s['code'] for s in data['five_pull_yin_yang']['stocks']],
+                             ['000007', '000004', '000005', '000003', '000006', '000002'])
+            self.assertEqual([s['code'] for s in data['five_pull_yin_yang']['stocks']
+                              if s['nearly_bare_yin_yang_10d']], ['000007'])
+        for failure, status in [(dict(focus, date='2026-12-24'), 503), (server.ApiError(404, 'No data'), 404)]:
+            with patch.object(server, '_market_json', side_effect=[dict(main), failure]):
+                data = server.read_intraday('20261225')
+                self.assertEqual(data['stocks'], [])
+                self.assertEqual(data['five_pull_yin_yang'], {'unavailable': status})
 
 
 class RecordsTests(ServedTests):

@@ -1209,6 +1209,69 @@ try{
  if($loaded.Serial -ne 'abc' -or @($loaded.RemoteComputers).Count -ne 1 -or $loaded.RemoteComputers[0].Name -ne 'good' -or $loaded.RemoteComputers[0].Mode -ne 'rustdesk'){throw 'An unusable ID in the settings must be dropped.'}
 }finally{Remove-Item -LiteralPath $remoteRoot -Recurse -Force -ErrorAction SilentlyContinue}
 
+# File sync: what the notes backend answers becomes words for the table; the number on the button comes from its file.
+. (Join-Path $root 'dev-tools\file-sync.ps1')
+Initialize-FileSync
+$syncJson=@'
+{"version":7,"opened":true,"status":"ok","text":"","root":"E:\\share","folder":"f1","place":"E:\\share\\logs",
+"folders":[{"id":"f1","name":"logs","auto":false,"files":4,"fresh":2},{"id":"f2","name":"docs","auto":true,"files":0,"fresh":0}],
+"rows":[{"key":"a1","name":"net.log","files":1,"size":3984588,"added":1766900000000,"here":"get","percent":null,"text":"","there":"have","locked":false},
+{"key":"photos/","name":"photos","files":12,"size":2147483648,"added":1766900000000,"here":"down","percent":45,"text":"","there":"some","locked":false},
+{"key":"copy-3","name":"a.txt","files":1,"size":12,"added":1766900000000,"here":"copy","percent":null,"text":"","there":"nobody","locked":true},
+{"key":"a2","name":"b.txt","files":1,"size":655360,"added":1766900000000,"here":"fail","percent":null,"text":"disk full","there":"wait","locked":false}],
+"more":0,"fresh":2,"others":[{"name":"HOME","seen":1}],"loose":0,"used":100,"limit":1000,"note":"","notes":0,
+"up":{"files":0,"left":0,"percent":null,"speed":0},"down":{"files":1,"left":1048576,"percent":45,"speed":2048}}
+'@
+$serializer=New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$syncView=[Codex.FileSync.SyncView]::Read($serializer.DeserializeObject($syncJson))
+if($syncView.Open.Hint -ne ('4 '+[char]0x4E2A+' '+[char]0xB7+' '+[string]([char[]](0x9700,0x8981,0x65F6,0x4E0B,0x8F7D) -join '')) -or $syncView.Open.Fresh -ne 2 -or $syncView.Others -ne 1){throw 'File sync: the folder was not read.'}
+$syncRows=$syncView.Rows
+if(-not $syncRows[0].Waits -or $syncRows[0].Moves -or $syncRows[0].IsHere -or -not $syncRows[1].IsFolder -or -not $syncRows[1].Moves -or $syncRows[1].HereText -notmatch ' 45%$' -or -not $syncRows[2].IsCopy -or $syncRows[2].Percent -ne -1 -or -not $syncRows[2].Locked -or $syncRows[3].HereText -ne 'disk full'){throw 'File sync: the state of a file was not read.'}
+$syncSizes=($syncRows|ForEach-Object{[Codex.FileSync.SyncText]::Size($_.Size)}) -join '|'
+if($syncSizes -ne '3.8 MB|2.00 GB|12 B|640 KB'){throw "File sync: sizes are written wrong: $syncSizes"}
+$noon=[datetime]'2026-12-25 12:00:00'
+$syncTimes=(@(0,-3,-200,-1200,-20000,-600000)|ForEach-Object{[Codex.FileSync.SyncText]::When($noon.AddMinutes($_),$noon) -replace '[^\d:\- ]',''}) -join '|'
+if($syncTimes -ne '|3 | 08:40| 16:00|12-11 14:40|2025-11-03'){throw "File sync: times are written wrong: $syncTimes"}
+if([Codex.FileSync.SyncText]::Moving($syncView.Up,$syncView.Down) -notmatch '1 .*1\.0 MB.*2 KB$'){throw 'File sync: what is on its way is not told.'}
+$syncFile=Join-Path ([IO.Path]::GetTempPath()) ('files-status-'+[guid]::NewGuid().ToString('N')+'.json')
+try{
+ if((Read-FileSyncStatus -Path $syncFile).Fresh -ne 0){throw 'File sync: no status file should mean nothing new.'}
+ [IO.File]::WriteAllText($syncFile,'{"down":45,"fresh":3,"opened":true,"up":null}')
+ $syncStatus=Read-FileSyncStatus -Path $syncFile
+ if($syncStatus.Fresh -ne 3 -or $syncStatus.Down -ne 45 -or $null -ne $syncStatus.Up){throw 'File sync: the status for the button was not read.'}
+}finally{Remove-Item -LiteralPath $syncFile -ErrorAction SilentlyContinue}
+# The backend answers in its own words when it refuses, and is not there at all when it does not run.
+$syncListener=New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0);$syncListener.Start();$syncPort=$syncListener.LocalEndpoint.Port;$syncListener.Stop()
+$syncProblem=$null
+try{[void](New-Object Codex.FileSync.SyncClient($syncPort)).View('',0,0)}catch{$syncProblem=$_.Exception.InnerException}
+if($null -eq $syncProblem -or $syncProblem -is [Codex.FileSync.SyncRefusal] -or [Codex.FileSync.SyncClient]::Words($syncProblem) -eq $syncProblem.Message){throw 'File sync: a backend that is not running must be told in plain words.'}
+
+# One that was started again wants its new token, and what it refuses it says itself.
+$syncServer=[powershell]::Create().AddScript({
+ param($listener)
+ $token=1
+ foreach($n in 1..5){
+  $client=$listener.AcceptTcpClient();$stream=$client.GetStream();$buffer=New-Object byte[] 65536;$text=''
+  # The body may come after the head.
+  do{$count=$stream.Read($buffer,0,$buffer.Length);$text+=[Text.Encoding]::UTF8.GetString($buffer,0,$count)}while($count -and ($text -notmatch "`r`n`r`n" -or ($text -match '^POST' -and $text -notmatch '\}$')))
+  $status='200 OK'
+  if($text -match '^GET /api/bootstrap'){$body='{"csrf":"token-'+$token+'"}';$token=2}
+  elseif($text -notmatch 'X-TNotes-CSRF: token-2'){$status='403 Forbidden';$body='{"error":"stale"}'}
+  else{$status='409 Conflict';$body='{"error":"refused '+$(if($text -match '"folder":"f1"'){'f1'})+'"}'}
+  $answer=[Text.Encoding]::UTF8.GetBytes("HTTP/1.1 $status`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body")
+  $stream.Write($answer,0,$answer.Length);$client.Close()
+ }
+})
+$syncListener.Start()
+$syncWork=$syncServer.AddArgument($syncListener).BeginInvoke()
+try{
+ $syncClient=New-Object Codex.FileSync.SyncClient($syncListener.LocalEndpoint.Port)
+ $syncValues=New-Object 'System.Collections.Generic.Dictionary[string,object]';$syncValues['folder']='f1'
+ $syncProblem=$null
+ try{[void]$syncClient.Act('folder/delete',$syncValues)}catch{$syncProblem=$_.Exception.InnerException}
+ if($syncProblem -isnot [Codex.FileSync.SyncRefusal] -or $syncProblem.Message -ne 'refused f1'){throw "File sync: a refusal must be told as the backend says it: $syncProblem"}
+}finally{$syncListener.Stop();$syncServer.Stop();$syncServer.Dispose()}
+
 # The buttons for this computer's own screen; that desktop-screen.exe knows each job is checked with the program.
 $screenTools=@(([IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json).ScreenTools)
 if($screenTools.Count -ne 5){throw "Five buttons fill the rows for the screen, not $($screenTools.Count)."}
@@ -1225,4 +1288,4 @@ $source=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\DevTools.ps1'))+[IO.F
 $missing=@([regex]::Matches($source,'\$(?:T|devToolsText)\.([A-Za-z]+)')|ForEach-Object{$_.Groups[1].Value}|Sort-Object -Unique|Where-Object{$null -eq $text.PSObject.Properties[$_]})
 if($missing.Count){throw ('Missing dev tool texts: '+($missing -join ', '))}
 
-Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, offer the screen tools, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records.'
+Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, offer the screen tools, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records, and show the shared files.'

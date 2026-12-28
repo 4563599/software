@@ -1,0 +1,1235 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace Codex.FileSync
+{
+    // The look of the dev tools: blue on light grey, red only for problems.
+    internal static class Look
+    {
+        public static readonly Color Page = Color.FromArgb(244, 246, 250), Card = Color.White, Border = Color.FromArgb(222, 227, 235), Line = Color.FromArgb(237, 240, 245),
+            Head = Color.FromArgb(249, 250, 252), Accent = Color.FromArgb(37, 99, 235), Dark = Color.FromArgb(29, 78, 216), Soft = Color.FromArgb(234, 241, 254),
+            Press = Color.FromArgb(219, 234, 254), Edge = Color.FromArgb(147, 180, 247), Dash = Color.FromArgb(169, 182, 203), Off = Color.FromArgb(138, 148, 163),
+            Ink = Color.FromArgb(31, 41, 55), Muted = Color.FromArgb(101, 109, 123), Bad = Color.FromArgb(220, 38, 38), BadSoft = Color.FromArgb(254, 242, 242);
+        public static readonly Font Body, Caption, Small, Title, Heading, News, Place;
+
+        static Look()
+        {
+            string family = Family("Noto Sans SC") ?? "Microsoft YaHei UI";
+            string strong = family == "Noto Sans SC" ? Family("Noto Sans SC Medium") ?? family : family;
+            FontStyle style = strong == family ? FontStyle.Bold : FontStyle.Regular;
+            Body = new Font(family, 9F);
+            Small = new Font(family, 8.5F);
+            Caption = new Font(strong, 9F, style);
+            Title = new Font(strong, 10.5F, style);
+            Heading = new Font(strong, 12F, style);
+            News = new Font(strong, 9.75F, style);
+            Place = new Font("Consolas", 9F);
+        }
+
+        private static string Family(string name)
+        {
+            using (var fonts = new System.Drawing.Text.InstalledFontCollection()) return fonts.Families.Any(item => item.Name == name) ? name : null;
+        }
+
+        public static GraphicsPath Round(float x, float y, float width, float height, float radius)
+        {
+            float size = 2 * radius;
+            var path = new GraphicsPath();
+            path.AddArc(x, y, size, size, 180, 90);
+            path.AddArc(x + width - size, y, size, size, 270, 90);
+            path.AddArc(x + width - size, y + height - size, size, size, 0, 90);
+            path.AddArc(x, y + height - size, size, size, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static void Box(Graphics graphics, RectangleF box, float radius, Color fill, Color edge, float width, bool dashed)
+        {
+            using (var path = Round(box.X, box.Y, box.Width, box.Height, radius))
+            using (var brush = new SolidBrush(fill))
+            using (var pen = new Pen(edge, width))
+            {
+                if (dashed) pen.DashStyle = DashStyle.Dash;
+                graphics.FillPath(brush, path);
+                graphics.DrawPath(pen, path);
+            }
+        }
+
+        public static void Text(Graphics graphics, string text, Font font, Rectangle box, Color color, TextFormatFlags place)
+        {
+            TextRenderer.DrawText(graphics, text, font, box, color, place | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+
+        public static int Width(string text, Font font)
+        {
+            return TextRenderer.MeasureText(text, font, new Size(Int32.MaxValue, 50), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+        }
+
+        // Line drawings; each polygon is a list of x, y pairs, moved to (x, y) and enlarged.
+        private static void Draw(Graphics graphics, Color color, float width, float x, float y, float scale, bool closed, params float[] points)
+        {
+            var line = new PointF[points.Length / 2];
+            for (int i = 0; i < line.Length; i++) line[i] = new PointF(x + points[2 * i] * scale, y + points[2 * i + 1] * scale);
+            using (var pen = new Pen(color, width) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                if (closed) graphics.DrawPolygon(pen, line); else graphics.DrawLines(pen, line);
+            }
+        }
+
+        public static void Folder(Graphics graphics, float x, float y, Color color, float scale)
+        {
+            Draw(graphics, color, 1.4F, x, y, scale, true, 2.5F, 4, 7.7F, 4, 9.5F, 6, 17.5F, 6, 17.5F, 16, 2.5F, 16);
+        }
+
+        public static void Sheet(Graphics graphics, float x, float y, Color color)
+        {
+            Draw(graphics, color, 1.2F, x, y, 0.9F, true, 4.5F, 2.5F, 11.5F, 2.5F, 15.5F, 6.5F, 15.5F, 17.5F, 4.5F, 17.5F);
+            Draw(graphics, color, 1.2F, x, y, 0.9F, false, 11.5F, 2.5F, 11.5F, 6.5F, 15.5F, 6.5F);
+        }
+
+        public static void Upload(Graphics graphics, float x, float y, float scale)
+        {
+            Draw(graphics, Accent, 1.6F, x, y, scale, false, 16, 20, 16, 6);
+            Draw(graphics, Accent, 1.6F, x, y, scale, false, 10.5F, 11.5F, 16, 6, 21.5F, 11.5F);
+            Draw(graphics, Accent, 1.6F, x, y, scale, false, 5, 19, 5, 25, 27, 25, 27, 19);
+        }
+
+        public static void Download(Graphics graphics, float x, float y, Color color)
+        {
+            Draw(graphics, color, 1.5F, x, y, 1, false, 7, 1.5F, 7, 9.5F);
+            Draw(graphics, color, 1.5F, x, y, 1, false, 3.5F, 6.3F, 7, 9.8F, 10.5F, 6.3F);
+            Draw(graphics, color, 1.5F, x, y, 1, false, 2, 12.5F, 12, 12.5F);
+        }
+
+        public static void Check(Graphics graphics, float x, float y)
+        {
+            Draw(graphics, Accent, 1.6F, x, y, 1, false, 2.5F, 7.4F, 5.6F, 10.5F, 11.5F, 4);
+        }
+
+        public static void Plus(Graphics graphics, float x, float y)
+        {
+            Draw(graphics, Accent, 1.4F, x, y, 1, false, 6, 1, 6, 11);
+            Draw(graphics, Accent, 1.4F, x, y, 1, false, 1, 6, 11, 6);
+        }
+
+        public static void Lock(Graphics graphics, float x, float y)
+        {
+            Draw(graphics, Muted, 1.2F, x, y, 1, true, 2, 6, 10, 6, 10, 11.5F, 2, 11.5F);
+            Draw(graphics, Muted, 1.2F, x, y, 1, false, 3.8F, 6, 3.8F, 3.6F, 4.8F, 2, 7.2F, 2, 8.2F, 3.6F, 8.2F, 6);
+        }
+    }
+
+    // A list whose lines are painted by the window, in one go, so that moving numbers do not flicker.
+    internal sealed class DrawnList : ListBox
+    {
+        public Action<Graphics, int, Rectangle> Paints;
+        /// <summary>What an empty list says.</summary>
+        public string Empty = "";
+
+        public DrawnList()
+        {
+            DrawMode = DrawMode.OwnerDrawFixed;
+            BorderStyle = BorderStyle.None;
+            IntegralHeight = false;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            args.Graphics.Clear(BackColor);
+            if (Items.Count == 0)
+            {
+                TextRenderer.DrawText(args.Graphics, Empty, Look.Body, new Rectangle(12, 40, Width - 24, 60), Look.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                return;
+            }
+            args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int index = TopIndex; index >= 0 && index < Items.Count; index++)
+            {
+                Rectangle box = GetItemRectangle(index);
+                if (box.Top >= ClientSize.Height) break;
+                if (box.IntersectsWith(args.ClipRectangle)) Paints(args.Graphics, index, box);
+            }
+        }
+
+        // Windows paints a line by itself when it is chosen.
+        protected override void OnDrawItem(DrawItemEventArgs args)
+        {
+            if (args.Index < 0 || args.Index >= Items.Count || args.Bounds.Width <= 0) return;
+            using (var buffer = BufferedGraphicsManager.Current.Allocate(args.Graphics, args.Bounds))
+            {
+                buffer.Graphics.Clear(BackColor);
+                buffer.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Paints(buffer.Graphics, args.Index, args.Bounds);
+                buffer.Render(args.Graphics);
+            }
+        }
+
+        /// <summary>The line under a point, or -1.</summary>
+        public int At(Point point)
+        {
+            int index = Items.Count == 0 ? -1 : IndexFromPoint(point);
+            return index >= 0 && index < Items.Count && GetItemRectangle(index).Contains(point) ? index : -1;
+        }
+
+        public void Refresh(int index)
+        {
+            if (index >= 0 && index < Items.Count) Invalidate(GetItemRectangle(index));
+        }
+    }
+
+    // A button painted by the window.
+    internal sealed class DrawnButton : Button
+    {
+        public Action<Graphics, DrawnButton> Paints;
+        public bool Hover;
+
+        public DrawnButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs args) { Hover = true; base.OnMouseEnter(args); Invalidate(); }
+        protected override void OnMouseLeave(EventArgs args) { Hover = false; base.OnMouseLeave(args); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            args.Graphics.Clear(Parent.BackColor);
+            args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Paints(args.Graphics, this);
+        }
+    }
+
+    internal sealed class Switch : CheckBox
+    {
+        public Switch()
+        {
+            AutoSize = false;
+            Size = new Size(42, 22);
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            args.Graphics.Clear(Parent.BackColor);
+            args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Look.Round(0, 0, 41, 21, 10.5F))
+            using (var track = new SolidBrush(!Enabled ? Look.Border : Checked ? Look.Accent : Look.Off))
+            {
+                args.Graphics.FillPath(track, path);
+                args.Graphics.FillEllipse(Brushes.White, Checked ? 22.5F : 2.5F, 2.5F, 16, 16);
+            }
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(args.Graphics, ClientRectangle);
+        }
+    }
+
+    // A path that loses its middle when it does not fit: how it starts and ends says the most.
+    internal sealed class PathLabel : Label
+    {
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            TextRenderer.DrawText(args.Graphics, Text, Font, ClientRectangle, ForeColor, TextFormatFlags.PathEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+    }
+
+    // A question with answers that say what happens, instead of yes and no.
+    internal sealed class Question : Form
+    {
+        private int answer = -1;
+
+        /// <summary>The number of the chosen answer, or -1. The last answer changes nothing.</summary>
+        public static int Ask(Form owner, string title, string text, bool danger, params string[] answers)
+        {
+            using (var window = new Question(title, text, danger, answers))
+            {
+                window.Icon = owner.Icon;
+                window.ShowDialog(owner);
+                return window.answer == answers.Length - 1 ? -1 : window.answer;
+            }
+        }
+
+        private Question(string title, string text, bool danger, string[] answers)
+        {
+            const int width = 440, pad = 22;
+            Text = title;
+            Font = Look.Body;
+            BackColor = Look.Card;
+            ForeColor = Look.Ink;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            string[] parts = text.Split(new[] { '\n' }, 2);
+            int y = pad;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                // What happens in dark, what else is good to know below it.
+                Font font = i == 0 ? Look.Title : Look.Body;
+                var flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl;
+                int height = TextRenderer.MeasureText(parts[i], font, new Size(width - 2 * pad, 2000), flags).Height + 2;
+                Controls.Add(new Label { Text = parts[i], Font = font, ForeColor = i == 0 ? Look.Ink : Look.Muted, UseMnemonic = false, Bounds = new Rectangle(pad, y, width - 2 * pad + 8, height) });
+                y += height + 8;
+            }
+            var bar = new Panel { BackColor = Look.Page, Bounds = new Rectangle(0, y + 12, width, 56) };
+            int right = width - 14;
+            for (int i = answers.Length - 1; i >= 0; i--)
+            {
+                int number = i;
+                bool first = i == 0;
+                Color fill = !first ? Look.Card : danger ? Look.Bad : Look.Accent;
+                var button = new Button { Text = answers[i], Font = first ? Look.Caption : Look.Body, FlatStyle = FlatStyle.Flat, BackColor = fill, ForeColor = first ? Color.White : Look.Ink, Cursor = Cursors.Hand, UseVisualStyleBackColor = false };
+                button.FlatAppearance.BorderColor = first ? fill : Look.Border;
+                button.FlatAppearance.MouseOverBackColor = first ? ControlPaint.Dark(fill, 0.02F) : Look.Soft;
+                button.Size = new Size(Math.Max(84, Look.Width(answers[i], button.Font) + 32), 32);
+                right -= button.Width;
+                button.Location = new Point(right, 12);
+                right -= 10;
+                button.TabIndex = i;
+                button.Click += delegate { answer = number; Close(); };
+                bar.Controls.Add(button);
+                if (first && !danger) AcceptButton = button;
+                if (i == answers.Length - 1)
+                {
+                    CancelButton = button;
+                    button.DialogResult = DialogResult.None;
+                    // Enter does no harm.
+                    if (danger) Shown += delegate { button.Focus(); };
+                }
+            }
+            Controls.Add(bar);
+            ClientSize = new Size(width, bar.Bottom);
+        }
+    }
+
+    // The window: the shared folders on the left, the files of the chosen one on the right. The notes backend does the
+    // work and tells how it stands; files are dragged in here or put into the real folders.
+    public sealed class FileSyncWindow : Form
+    {
+        private const int Pad = 18, Side = 216, CardStep = 66, CardHeight = 58, RowHeight = 44, HeadHeight = 33;
+        private const string Hint = "右键文件可以打开、另存或删除。这些在电脑上是真的文件夹，直接往里放文件也会同步。",
+            HintManual = "打开“自动同步”后，新文件会自己下载到这台电脑，不用再点。";
+        private static FileSyncWindow current;
+
+        /// <summary>Set by the dev tools: the icon and taskbar button of the window, before it shows.</summary>
+        public static Action<Form> Prepare;
+
+        private readonly SyncClient client = new SyncClient();
+        private readonly Label foldersCaption = new Label(), sharedCaption = new Label(), title = new Label(), place = new PathLabel(), autoCaption = new Label(), news = new Label(), line = new Label();
+        private readonly DrawnList folders = new DrawnList(), files = new DrawnList();
+        private readonly DrawnButton add = new DrawnButton(), zone = new DrawnButton();
+        private readonly Button openPlace = new Button(), newsButton = new Button();
+        private readonly Switch auto = new Switch();
+        private readonly Panel newsBar = new Panel(), table = new Panel(), head = new Panel();
+        private readonly TextBox nameBox = new TextBox();
+        private readonly ContextMenuStrip folderMenu = new ContextMenuStrip { ShowImageMargin = false, Font = Look.Body }, fileMenu = new ContextMenuStrip { ShowImageMargin = false, Font = Look.Body };
+        private readonly ToolTip tips = new ToolTip { AutoPopDelay = 12000 };
+        private readonly System.Windows.Forms.Timer clock = new System.Windows.Forms.Timer { Interval = 1000 };
+
+        private SyncView view;
+        // The folder to show; the watching thread reads it. Empty: the one used last.
+        private volatile string wanted = "";
+        private volatile bool closed;
+        // Filling the controls is not the user choosing something.
+        private bool filling;
+        private string trouble, message, renaming, renameNext, tip = "";
+        private bool messageBad;
+        private DateTime messageEnds;
+        private long notes = -1;
+        private int minute;
+        // Where files dragged over the window would go: a folder's place in the list, or the area on the right.
+        private int overFolder = -1;
+        private bool overZone;
+        private int hoverRow = -1;
+        private bool hoverButton;
+
+        // ---- Opening -------------------------------------------------------------------------------------------
+
+        public static void Open(Form owner)
+        {
+            if (current == null || current.IsDisposed)
+            {
+                current = new FileSyncWindow { Icon = owner.Icon };
+                if (Prepare != null) Prepare(current);
+                var area = Screen.FromControl(owner).WorkingArea;
+                current.Location = new Point(area.Left + Math.Max(0, area.Width - current.Width) / 2, area.Top + Math.Max(0, area.Height - current.Height) / 2);
+                current.Show();
+            }
+            if (current.WindowState == FormWindowState.Minimized) current.WindowState = FormWindowState.Normal;
+            current.Activate();
+        }
+
+        /// <summary>
+        /// Files dropped on the button in the dev tools: they go into the folder shown here, or into the one used last.
+        /// told: how it went, and whether well.
+        /// </summary>
+        public static void Put(Form owner, string[] paths, Action<string, bool> told)
+        {
+            string shown = current == null || current.IsDisposed ? "" : current.wanted;
+            var client = new SyncClient();
+            SyncFolder folder = null;
+            Later(owner, delegate
+            {
+                client.Act("open", new Dictionary<string, object>());
+                var view = client.View(shown, 0, 0);
+                folder = view.Open;
+                if (folder == null) throw new SyncRefusal(view.Text.Length > 0 ? view.Text : "还没有文件夹，请先点开“文件同步”");
+                return null;
+            }, delegate { Add(owner, client, folder, paths, told); }, delegate(string problem) { told(problem, false); });
+        }
+
+        private FileSyncWindow()
+        {
+            SuspendLayout();
+            Text = "文件同步";
+            Font = Look.Body;
+            BackColor = Look.Page;
+            ForeColor = Look.Ink;
+            StartPosition = FormStartPosition.Manual;
+            ClientSize = new Size(874, 527);
+            MinimumSize = new Size(760, 440);
+
+            Caption(foldersCaption, "文件夹", Look.Caption, ContentAlignment.MiddleLeft);
+            Caption(sharedCaption, "两台电脑共用", Look.Body, ContentAlignment.MiddleRight);
+            Caption(title, "", Look.Heading, ContentAlignment.MiddleLeft);
+            title.ForeColor = Look.Ink;
+            Caption(place, "", Look.Place, ContentAlignment.MiddleLeft);
+            Caption(autoCaption, "自动同步", Look.Body, ContentAlignment.MiddleRight);
+            autoCaption.ForeColor = Look.Ink;
+            Caption(line, "", Look.Body, ContentAlignment.TopLeft);
+            Caption(news, "", Look.News, ContentAlignment.MiddleLeft);
+
+            folders.BackColor = Look.Page;
+            folders.ItemHeight = CardStep;
+            folders.Paints = PaintFolder;
+            folders.AccessibleName = "文件夹";
+            folders.SelectedIndexChanged += delegate { if (!filling && folders.SelectedItem != null) Choose(((SyncFolder)folders.SelectedItem).Id); };
+            folders.MouseDown += delegate(object sender, MouseEventArgs args)
+            {
+                int index = folders.At(args.Location);
+                if (args.Button == MouseButtons.Right && index >= 0) folders.SelectedIndex = index;
+            };
+            folders.KeyDown += delegate(object sender, KeyEventArgs args)
+            {
+                if (args.KeyCode == Keys.F2) Rename();
+                else if (args.KeyCode == Keys.Delete) DeleteFolder();
+            };
+            folders.ContextMenuStrip = folderMenu;
+            folderMenu.Items.Add("打开文件夹", null, delegate { OpenPlace(); });
+            folderMenu.Items.Add("重命名", null, delegate { Rename(); });
+            folderMenu.Items.Add("删除这个文件夹…", null, delegate { DeleteFolder(); });
+            folderMenu.Items.Add(new ToolStripSeparator());
+            folderMenu.Items.Add("更改存放位置…", null, delegate { MoveRoot(); });
+            Roomy(folderMenu);
+            folderMenu.Opening += delegate { for (int i = 0; i < 3; i++) folderMenu.Items[i].Enabled = Chosen != null; };
+
+            Drawn(add, "新建文件夹", delegate(Graphics graphics, DrawnButton button)
+            {
+                Look.Box(graphics, new RectangleF(0.5F, 0.5F, button.Width - 2, button.Height - 2), 10, button.Hover ? Look.Soft : Look.Page, Look.Dash, 1, true);
+                int left = (button.Width - 18 - Look.Width("新建文件夹", Look.Body)) / 2;
+                Look.Plus(graphics, left, button.Height / 2 - 6);
+                Look.Text(graphics, "新建文件夹", Look.Body, new Rectangle(left + 18, 0, button.Width - left - 18, button.Height), Look.Accent, TextFormatFlags.Left);
+            });
+            add.Click += delegate { NewFolder(); };
+            Drawn(zone, "把文件或整个文件夹拖到这里", PaintZone);
+            zone.Click += delegate { ChooseFiles(); };
+
+            Flat(openPlace, "打开文件夹");
+            openPlace.Click += delegate { OpenPlace(); };
+            Flat(newsButton, "全部下载");
+            newsButton.Font = Look.Caption;
+            newsButton.ForeColor = Color.White;
+            newsButton.FlatAppearance.BorderSize = 0;
+            newsButton.Click += delegate { if (view != null && view.Status == "broken") MoveRoot(); else Fetch(new string[0]); };
+            newsBar.Controls.Add(news);
+            newsBar.Controls.Add(newsButton);
+            newsBar.Visible = false;
+            auto.AccessibleName = "自动同步";
+            auto.CheckedChanged += delegate { if (!filling) SetAuto(auto.Checked); };
+
+            table.BackColor = Look.Border;
+            head.BackColor = Look.Head;
+            head.Paint += PaintHead;
+            files.BackColor = Look.Card;
+            files.ItemHeight = RowHeight;
+            files.SelectionMode = SelectionMode.MultiExtended;
+            files.Paints = PaintFile;
+            files.AccessibleName = "文件";
+            files.MouseMove += delegate(object sender, MouseEventArgs args) { Hover(files.At(args.Location), args.Location); };
+            files.MouseLeave += delegate { Hover(-1, Point.Empty); };
+            files.MouseDown += delegate(object sender, MouseEventArgs args)
+            {
+                int index = files.At(args.Location);
+                if (args.Button == MouseButtons.Right)
+                {
+                    if (index >= 0 && files.GetSelected(index)) return;
+                    files.ClearSelected();
+                    if (index >= 0) files.SetSelected(index, true);
+                }
+                else if (args.Button == MouseButtons.Left && index >= 0 && OnButton(index, args.Location)) Fetch(new[] { Row(index).Key });
+            };
+            files.DoubleClick += delegate { if (!OnButton(files.SelectedIndex, files.PointToClient(MousePosition))) OpenFiles(); };
+            files.KeyDown += delegate(object sender, KeyEventArgs args)
+            {
+                if (args.KeyCode == Keys.Enter) OpenFiles();
+                else if (args.KeyCode == Keys.Delete) DeleteFiles(true);
+                else if (args.KeyCode == Keys.A && args.Control) for (int i = 0; i < files.Items.Count; i++) files.SetSelected(i, true);
+            };
+            files.ContextMenuStrip = fileMenu;
+            fileMenu.Opening += FillFileMenu;
+            table.Controls.Add(head);
+            table.Controls.Add(files);
+
+            nameBox.Visible = false;
+            nameBox.Font = Look.Title;
+            nameBox.BorderStyle = BorderStyle.FixedSingle;
+            nameBox.MaxLength = 60;
+            nameBox.KeyDown += delegate(object sender, KeyEventArgs args)
+            {
+                if (args.KeyCode != Keys.Enter && args.KeyCode != Keys.Escape) return;
+                args.SuppressKeyPress = true;
+                EndRename(args.KeyCode == Keys.Enter);
+            };
+            nameBox.Leave += delegate { EndRename(true); };
+
+            Controls.AddRange(new Control[] { nameBox, foldersCaption, sharedCaption, folders, add, title, place, openPlace, autoCaption, auto, zone, newsBar, table, line });
+            TakesFiles(this);
+            Arrange();
+            ShowLine();
+            Resize += delegate { Arrange(); };
+            clock.Tick += delegate
+            {
+                ShowLine();
+                // “3 分钟前” moves on.
+                if (minute != DateTime.Now.Minute) { minute = DateTime.Now.Minute; files.Invalidate(); }
+            };
+            clock.Start();
+            ResumeLayout(false);
+        }
+
+        protected override void OnShown(EventArgs args)
+        {
+            base.OnShown(args);
+            ActiveControl = folders;
+            new Thread(Watch) { IsBackground = true, Name = "File sync" }.Start();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs args)
+        {
+            closed = true;
+            client.StopWaiting();
+            clock.Stop();
+            base.OnFormClosed(args);
+        }
+
+        private static void Caption(Label label, string text, Font font, ContentAlignment align)
+        {
+            label.Text = text;
+            label.Font = font;
+            label.ForeColor = Look.Muted;
+            label.TextAlign = align;
+            label.AutoEllipsis = true;
+            label.UseMnemonic = false;
+        }
+
+        private static void Drawn(DrawnButton button, string name, Action<Graphics, DrawnButton> paints)
+        {
+            button.Text = name;
+            button.Paints = paints;
+        }
+
+        private static void Flat(Button button, string text)
+        {
+            button.Text = text;
+            button.FlatStyle = FlatStyle.Flat;
+            button.UseVisualStyleBackColor = false;
+            button.BackColor = Look.Card;
+            button.ForeColor = Look.Accent;
+            button.FlatAppearance.BorderColor = Look.Border;
+            button.FlatAppearance.MouseOverBackColor = Look.Soft;
+            button.FlatAppearance.MouseDownBackColor = Look.Press;
+            button.Cursor = Cursors.Hand;
+        }
+
+        private void Arrange()
+        {
+            int width = ClientSize.Width, height = ClientSize.Height, x = Pad + Side + Pad, inner = width - x - Pad;
+            if (inner < 100 || height < 200) return;
+            foldersCaption.SetBounds(Pad, 14, 80, 20);
+            sharedCaption.SetBounds(Pad + 80, 14, Side - 80, 20);
+            int space = height - 42 - 14 - 36, cards = Math.Min(folders.Items.Count * CardStep, space / CardStep * CardStep);
+            folders.SetBounds(Pad, 42, Side, Math.Max(CardStep, cards));
+            add.SetBounds(Pad, folders.Items.Count == 0 ? 42 : folders.Bottom, Side, 36);
+            folders.Visible = folders.Items.Count > 0;
+
+            int y = 14;
+            auto.Location = new Point(width - Pad - auto.Width, y + 12);
+            autoCaption.SetBounds(auto.Left - 74, y + 11, 64, 24);
+            openPlace.SetBounds(autoCaption.Left - 14 - 90, y + 7, 90, 32);
+            // A label leaves a little room before its text.
+            title.SetBounds(x - 3, y, openPlace.Left - x - 9, 24);
+            place.SetBounds(x, y + 24, openPlace.Left - x - 12, 20);
+            y += 46 + 12;
+            zone.SetBounds(x, y, inner, newsBar.Visible ? 56 : 84);
+            y = zone.Bottom + 12;
+            if (newsBar.Visible)
+            {
+                newsBar.SetBounds(x, y, inner, 44);
+                newsButton.SetBounds(inner - 6 - newsButton.Width, 6, Look.Width(newsButton.Text, newsButton.Font) + 36, 32);
+                newsButton.Left = inner - 6 - newsButton.Width;
+                news.SetBounds(14, 0, newsButton.Left - 24, 44);
+                y = newsBar.Bottom + 12;
+            }
+            // Two lines have room under the table: some messages are long.
+            table.SetBounds(x, y, inner, Math.Max(HeadHeight + 10, height - 40 - y));
+            head.SetBounds(1, 1, inner - 2, HeadHeight - 1);
+            files.SetBounds(1, HeadHeight, inner - 2, table.Height - HeadHeight - 1);
+            line.SetBounds(x - 2, height - 32, inner + 2, 32);
+            zone.Invalidate();
+            head.Invalidate();
+            PlaceNameBox();
+        }
+
+        // ---- Talking to the backend ------------------------------------------------------------------------------
+
+        private static Dictionary<string, object> Values(params object[] pairs)
+        {
+            var values = new Dictionary<string, object>();
+            for (int i = 0; i < pairs.Length; i += 2) values[(string)pairs[i]] = pairs[i + 1];
+            return values;
+        }
+
+        /// <summary>Works in the background and goes on in the window.</summary>
+        private static void Later(Form owner, Func<Dictionary<string, object>> work, Action<Dictionary<string, object>> done, Action<string> failed)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Action next;
+                try
+                {
+                    var answer = work();
+                    next = delegate { done(answer); };
+                }
+                catch (Exception error)
+                {
+                    string words = SyncClient.Words(error);
+                    next = delegate { failed(words); };
+                }
+                Tell(owner, next);
+            });
+        }
+
+        private static void Tell(Form owner, Action what)
+        {
+            // The window may be closing at this moment.
+            try { if (owner.IsHandleCreated && !owner.IsDisposed) owner.BeginInvoke(what); }
+            catch (InvalidOperationException) { }
+        }
+
+        private void Act(string what, Dictionary<string, object> values, Action<Dictionary<string, object>> done)
+        {
+            Later(this, delegate { return client.Act(what, values); }, delegate(Dictionary<string, object> answer) { if (done != null) done(answer); }, delegate(string problem)
+            {
+                Say(problem, true);
+                // A switch goes back to what is true.
+                if (view != null) Fill(view);
+            });
+        }
+
+        /// <summary>Asks for the picture again and again; the backend answers as soon as something is different.</summary>
+        private void Watch()
+        {
+            string shown = null;
+            long seen = 0;
+            bool opened = false;
+            while (!closed)
+            {
+                string folder = wanted;
+                try
+                {
+                    if (!opened) client.Act("open", new Dictionary<string, object>());
+                    opened = true;
+                    var next = client.View(folder, seen, folder == shown ? 25 : 0);
+                    if (closed) return;
+                    if (folder != wanted) continue;
+                    // Not the folder asked for: that one is gone.
+                    shown = wanted = next.Folder;
+                    seen = next.Version;
+                    Tell(this, delegate { if (next.Folder == wanted) { trouble = null; Fill(next); } });
+                }
+                catch (Exception error)
+                {
+                    if (closed) return;
+                    if (folder != wanted) continue;
+                    shown = null;
+                    string words = SyncClient.Words(error);
+                    Tell(this, delegate
+                    {
+                        // What went well before no longer matters.
+                        if (trouble == null && !messageBad) message = null;
+                        trouble = words;
+                        ShowLine();
+                    });
+                    // A refusal to open is said once; the view tells the rest.
+                    if (error is SyncRefusal) opened = true;
+                    Thread.Sleep(1500);
+                }
+            }
+        }
+
+        private void Choose(string folder)
+        {
+            if (wanted == folder) return;
+            EndRename(true);
+            wanted = folder;
+            client.StopWaiting();
+        }
+
+        // ---- Showing ---------------------------------------------------------------------------------------------
+
+        private SyncFolder Chosen { get { return view == null ? null : view.Open; } }
+
+        private SyncRow Row(int index) { return (SyncRow)files.Items[index]; }
+
+        private void Fill(SyncView next)
+        {
+            bool other = view == null || view.Folder != next.Folder;
+            // What went well before the line broke no longer matters.
+            if (view != null && view.Status != next.Status && next.Status != "ok") message = null;
+            int before = folders.Items.Count;
+            view = next;
+            filling = true;
+            try
+            {
+                Fill(folders, next.Folders.ToArray(), item => ((SyncFolder)item).Id);
+                folders.SelectedIndex = next.Folders.FindIndex(item => item.Id == next.Folder);
+                if (other) files.ClearSelected();
+                files.Empty = next.Folders.Count == 0 ? (next.Text.Length > 0 ? next.Text : "还没有文件夹，点左边的“新建文件夹”") : "这个文件夹还是空的，把文件拖进来就行。";
+                Fill(files, next.Rows.ToArray(), item => ((SyncRow)item).Key);
+                if (other && files.Items.Count > 0) files.TopIndex = 0;
+                var chosen = next.Open;
+                title.Text = chosen == null ? "文件同步" : chosen.Name;
+                place.Text = next.Place;
+                openPlace.Enabled = auto.Enabled = zone.Enabled = chosen != null;
+                auto.Checked = chosen != null && chosen.Auto;
+                sharedCaption.Text = next.Others > 1 ? next.Others + 1 + " 台电脑共用" : "两台电脑共用";
+                tips.SetToolTip(sharedCaption, next.Limit > 0 ? "服务器上已用 " + SyncText.Size(next.Used) + "，一共 " + SyncText.Size(next.Limit) : null);
+                tips.SetToolTip(place, next.Place);
+                tips.SetToolTip(title, title.Text);
+            }
+            finally { filling = false; }
+
+            bool broken = next.Status == "broken";
+            int fresh = Chosen == null ? 0 : Chosen.Fresh;
+            bool bar = broken || fresh > 0, bars = newsBar.Visible;
+            news.Text = broken ? next.Text : "有 " + fresh + " 个新文件，还没下载到这台电脑";
+            news.ForeColor = broken ? Look.Bad : Look.Ink;
+            newsBar.BackColor = broken ? Look.BadSoft : Look.Soft;
+            newsButton.Text = broken ? "选择位置…" : "全部下载";
+            newsButton.BackColor = Look.Accent;
+            newsButton.FlatAppearance.MouseOverBackColor = Look.Dark;
+            newsBar.Visible = bar;
+            if (bar || bars || before != folders.Items.Count) Arrange();
+            head.Invalidate();
+
+            // What the backend said before this window was open is old.
+            if (notes >= 0 && next.Notes != notes && next.Note.Length > 0) Say(next.Note, false);
+            notes = next.Notes;
+            ShowLine();
+            if (renameNext != null && renameNext == next.Folder) { renameNext = null; Rename(); }
+            PlaceNameBox();
+        }
+
+        /// <summary>Puts other lines into a list, keeping what is chosen and where it is scrolled to.</summary>
+        private static void Fill(DrawnList list, object[] items, Func<object, string> key)
+        {
+            bool same = items.Length == list.Items.Count;
+            for (int i = 0; same && i < items.Length; i++) same = key(items[i]) == key(list.Items[i]);
+            var chosen = new HashSet<string>(list.SelectedItems.Cast<object>().Select(key));
+            int top = list.TopIndex;
+            if (!same) list.BeginUpdate();
+            try
+            {
+                if (same) for (int i = 0; i < items.Length; i++) Replace(list, i, items[i]);
+                else
+                {
+                    list.Items.Clear();
+                    list.Items.AddRange(items);
+                    if (list.SelectionMode == SelectionMode.MultiExtended) for (int i = 0; i < items.Length; i++) if (chosen.Contains(key(items[i]))) list.SetSelected(i, true);
+                    if (items.Length > 0) list.TopIndex = Math.Max(0, Math.Min(top, items.Length - 1));
+                }
+            }
+            finally { if (!same) list.EndUpdate(); }
+            list.Invalidate();
+        }
+
+        // Setting Items[i] would take the line out and in again, and its choice with it.
+        private static void Replace(DrawnList list, int index, object item)
+        {
+            var folder = list.Items[index] as SyncFolder;
+            if (folder != null)
+            {
+                var next = (SyncFolder)item;
+                folder.Name = next.Name; folder.Auto = next.Auto; folder.Files = next.Files; folder.Fresh = next.Fresh;
+                return;
+            }
+            var row = (SyncRow)list.Items[index];
+            var other = (SyncRow)item;
+            row.Name = other.Name; row.Here = other.Here; row.There = other.There; row.Text = other.Text; row.Files = other.Files;
+            row.Percent = other.Percent; row.Size = other.Size; row.Added = other.Added; row.Locked = other.Locked;
+        }
+
+        private void Say(string text, bool bad)
+        {
+            message = text;
+            messageBad = bad;
+            messageEnds = DateTime.Now.AddSeconds(bad ? 20 : 15);
+            ShowLine();
+        }
+
+        /// <summary>The line under the table: what just happened, else what is wrong, else what is going on, else a hint.</summary>
+        private void ShowLine()
+        {
+            string text = "";
+            bool bad = false;
+            if (message != null && DateTime.Now < messageEnds) { text = message; bad = messageBad; }
+            else if (trouble != null) { text = trouble; bad = true; }
+            else if (view == null || view.Status == "loading") text = "正在连接…";
+            else if (view.Status == "trouble") { text = view.Text; bad = true; }
+            else if (view.Status == "ok")
+            {
+                text = SyncText.Moving(view.Up, view.Down);
+                if (text.Length > 0) { }
+                else if (view.Loose > 0) text = "有 " + view.Loose + " 个文件直接放在 " + view.Root + " 里，不在任何文件夹中，不会同步。";
+                else if (view.More > 0) text = "这里只列出最新的 " + view.Rows.Count + " 个，还有 " + view.More + " 个，点“打开文件夹”可以看到全部。";
+                else if (view.Others == 0) text = "另一台电脑还没有用过“文件同步”：在那边也打开一次这个窗口，文件就能过去。";
+                else text = Chosen == null || Chosen.Auto ? Hint : HintManual;
+            }
+            if (line.Text != text) line.Text = text;
+            line.ForeColor = bad ? Look.Bad : Look.Muted;
+        }
+
+        // ---- Painting --------------------------------------------------------------------------------------------
+
+        private void PaintFolder(Graphics graphics, int index, Rectangle box)
+        {
+            var folder = (SyncFolder)folders.Items[index];
+            bool over = index == overFolder, lit = over || index == folders.SelectedIndex;
+            float edge = over ? 2 : 1;
+            Look.Box(graphics, new RectangleF(edge / 2, box.Y + edge / 2, box.Width - edge - 0.5F, CardHeight - edge - 0.5F), 10, lit ? Look.Soft : Look.Card, over ? Look.Accent : lit ? Look.Edge : Look.Border, edge, over);
+            using (var disc = new SolidBrush(lit ? Look.Card : Look.Soft)) graphics.FillEllipse(disc, 13, box.Y + 10, 38, 38);
+            Look.Folder(graphics, 22, box.Y + 19, Look.Accent, 1);
+            int right = box.Width - 13;
+            if (folder.Fresh > 0 && !over)
+            {
+                string count = folder.Fresh > 999 ? "999+" : folder.Fresh.ToString();
+                int width = Math.Max(20, Look.Width(count, Look.Caption) + 12);
+                // Beside the name: the line below needs all the room there is.
+                right -= width;
+                using (var badge = Look.Round(right, box.Y + 10, width, 20, 10)) using (var fill = new SolidBrush(Look.Accent)) graphics.FillPath(fill, badge);
+                Look.Text(graphics, count, Look.Caption, new Rectangle(right, box.Y + 10, width, 20), Color.White, TextFormatFlags.HorizontalCenter);
+                right -= 6;
+            }
+            Look.Text(graphics, folder.Name, Look.Title, new Rectangle(63, box.Y + 9, right - 63, 21), Look.Ink, TextFormatFlags.Left);
+            Look.Text(graphics, over ? "松手，放进这里" : folder.Hint, Look.Small, new Rectangle(63, box.Y + 31, box.Width - 76, 18), over ? Look.Dark : Look.Muted, TextFormatFlags.Left);
+        }
+
+        private void PaintZone(Graphics graphics, DrawnButton button)
+        {
+            bool small = button.Height < 80;
+            Look.Box(graphics, new RectangleF(1, 1, button.Width - 3, button.Height - 3), 12, overZone || button.Hover ? Look.Soft : Look.Card, overZone ? Look.Accent : Look.Edge, 2, true);
+            string text = overZone && Chosen != null ? "松手，放进“" + Chosen.Name + "”" : "把文件或整个文件夹拖到这里", more = "也可以点这里选择，或者直接拖到左边的文件夹上";
+            int wide = Math.Max(Look.Width(text, Look.Title), small ? 0 : Look.Width(more, Look.Small)), icon = small ? 24 : 32, gap = small ? 12 : 16;
+            int left = Math.Max(14, (button.Width - wide - icon - gap) / 2), middle = button.Height / 2;
+            Look.Upload(graphics, left, middle - icon / 2, icon / 32F);
+            left += icon + gap;
+            Look.Text(graphics, text, Look.Title, new Rectangle(left, small ? middle - 12 : middle - 21, button.Width - left - 10, 22), Look.Ink, TextFormatFlags.Left);
+            if (!small) Look.Text(graphics, more, Look.Small, new Rectangle(left, middle + 3, button.Width - left - 10, 18), Look.Muted, TextFormatFlags.Left);
+        }
+
+        /// <summary>Where the columns lie: name, size, time, this computer, the other one.</summary>
+        private Rectangle[] Columns(int width)
+        {
+            int[] fixes = { 84, 110, 116, 98 };
+            // In a narrow window the names need the room of the time.
+            if (width - fixes.Sum() < 160) fixes[1] = 18;
+            int left = width - fixes.Sum();
+            var columns = new List<Rectangle> { new Rectangle(12, 0, left - 12, 0) };
+            foreach (int fix in fixes)
+            {
+                columns.Add(new Rectangle(left + 12, 0, fix - 18, 0));
+                left += fix;
+            }
+            // The size ends where its column ends.
+            columns[1] = new Rectangle(columns[1].X - 6, 0, columns[1].Width + 6, 0);
+            return columns.ToArray();
+        }
+
+        private void PaintHead(object sender, PaintEventArgs args)
+        {
+            var columns = Columns(files.ClientSize.Width);
+            string[] names = { "文件名", "大小", "放进来的时间", "这台电脑", view != null && view.Others > 1 ? "其他电脑" : "另一台电脑" };
+            for (int i = 0; i < names.Length; i++) if (columns[i].Width > 0)
+                Look.Text(args.Graphics, names[i], Look.Caption, new Rectangle(columns[i].X, 0, columns[i].Width + 8 - (i == 1 ? 8 : 0), head.Height), Look.Muted, i == 1 ? TextFormatFlags.Right : TextFormatFlags.Left);
+            using (var pen = new Pen(Look.Border)) args.Graphics.DrawLine(pen, 0, head.Height - 1, head.Width, head.Height - 1);
+        }
+
+        private Rectangle ButtonBox(int index)
+        {
+            Rectangle box = files.GetItemRectangle(index);
+            int width = Look.Width(Row(index).HereText, Look.Body) + 40;
+            return new Rectangle(Columns(files.ClientSize.Width)[3].X, box.Y + 7, width, 30);
+        }
+
+        private bool OnButton(int index, Point point) { return index >= 0 && index < files.Items.Count && Row(index).Waits && ButtonBox(index).Contains(point); }
+
+        private void PaintFile(Graphics graphics, int index, Rectangle box)
+        {
+            var row = Row(index);
+            var columns = Columns(files.ClientSize.Width);
+            Func<int, int, int, Rectangle> cell = (column, top, height) => new Rectangle(columns[column].X, box.Y + top, columns[column].Width, height);
+            using (var fill = new SolidBrush(files.GetSelected(index) ? Look.Soft : Look.Card)) graphics.FillRectangle(fill, box);
+            using (var pen = new Pen(Look.Line)) graphics.DrawLine(pen, box.Left, box.Bottom - 1, box.Right, box.Bottom - 1);
+
+            if (row.IsFolder) Look.Folder(graphics, 13, box.Y + 13, Look.Muted, 0.9F); else Look.Sheet(graphics, 12, box.Y + 12, Look.Muted);
+            int left = 38, end = columns[0].Right - 6;
+            string extra = row.IsFolder ? row.Files + " 个文件" : "";
+            int wide = extra.Length > 0 ? Look.Width(extra, Look.Small) + 10 : row.Locked ? 20 : 0, name = Math.Min(Look.Width(row.Name, Look.Body) + 2, end - left - wide);
+            Look.Text(graphics, row.Name, Look.Body, new Rectangle(left, box.Y, name, box.Height - 1), Look.Ink, TextFormatFlags.Left);
+            if (extra.Length > 0) Look.Text(graphics, extra, Look.Small, new Rectangle(left + name + 8, box.Y, wide, box.Height - 1), Look.Muted, TextFormatFlags.Left);
+            else if (row.Locked) Look.Lock(graphics, left + name + 6, box.Y + 15);
+
+            Look.Text(graphics, SyncText.Size(row.Size), Look.Body, cell(1, 0, box.Height - 1), Look.Muted, TextFormatFlags.Right);
+            if (columns[2].Width > 0) Look.Text(graphics, SyncText.When(row.Added, DateTime.Now), Look.Body, cell(2, 0, box.Height - 1), Look.Muted, TextFormatFlags.Left);
+            Look.Text(graphics, row.ThereText, Look.Body, cell(4, 0, box.Height - 1), Look.Muted, TextFormatFlags.Left);
+
+            if (row.Waits)
+            {
+                Rectangle button = ButtonBox(index);
+                bool hover = index == hoverRow && hoverButton;
+                graphics.SmoothingMode = SmoothingMode.None;
+                using (var fill = new SolidBrush(hover ? Look.Press : Look.Card)) graphics.FillRectangle(fill, button);
+                using (var pen = new Pen(Look.Edge)) graphics.DrawRectangle(pen, button.X, button.Y, button.Width - 1, button.Height - 1);
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Look.Download(graphics, button.X + 11, button.Y + 8, Look.Accent);
+                Look.Text(graphics, row.HereText, Look.Body, new Rectangle(button.X + 30, button.Y, button.Width - 30, button.Height - 1), Look.Accent, TextFormatFlags.Left);
+            }
+            else if (row.Moves)
+            {
+                Look.Text(graphics, row.HereText, Look.Body, cell(3, 7, 18), Look.Dark, TextFormatFlags.Left);
+                Rectangle bar = cell(3, 29, 4);
+                using (var track = Look.Round(bar.X, bar.Y, bar.Width, 4, 2)) using (var fill = new SolidBrush(Look.Press)) graphics.FillPath(fill, track);
+                float done = Math.Max(4, bar.Width * row.Percent / 100F);
+                using (var track = Look.Round(bar.X, bar.Y, done, 4, 2)) using (var fill = new SolidBrush(Look.Accent)) graphics.FillPath(fill, track);
+            }
+            else if (row.Here == "have")
+            {
+                Look.Check(graphics, columns[3].X, box.Y + 15);
+                Look.Text(graphics, row.HereText, Look.Body, new Rectangle(columns[3].X + 19, box.Y, columns[3].Width - 19, box.Height - 1), Look.Ink, TextFormatFlags.Left);
+            }
+            else Look.Text(graphics, row.HereText, Look.Body, cell(3, 0, box.Height - 1), row.Here == "fail" ? Look.Bad : Look.Dark, TextFormatFlags.Left);
+        }
+
+        private void Hover(int index, Point point)
+        {
+            bool button = OnButton(index, point);
+            if (index != hoverRow || button != hoverButton)
+            {
+                int before = hoverRow;
+                hoverRow = index;
+                hoverButton = button;
+                files.Refresh(before);
+                files.Refresh(index);
+                files.Cursor = button ? Cursors.Hand : Cursors.Default;
+            }
+            string text = index < 0 ? "" : Tip(index, point.X);
+            if (text == tip) return;
+            tip = text;
+            tips.SetToolTip(files, text);
+        }
+
+        private string Tip(int index, int x)
+        {
+            var row = Row(index);
+            var columns = Columns(files.ClientSize.Width);
+            if (x >= columns[4].X) return row.There == "nobody" ? "另一台电脑还没有用过“文件同步”" : "";
+            if (x >= columns[3].X) return row.Here == "fail" || row.Text.Length > 0 ? row.HereText : row.Here == "newer" ? "另一台电脑上改过，这里还是旧的" : "";
+            if (x >= columns[1].X) return "";
+            if (row.Locked) return row.Name + "\n公司加密过的文件，没装加密软件的电脑打不开";
+            return Look.Width(row.Name, Look.Body) + 40 > columns[0].Right ? row.Name : "";
+        }
+
+        // ---- Putting files in ------------------------------------------------------------------------------------
+
+        private void TakesFiles(Control control)
+        {
+            control.AllowDrop = true;
+            control.DragEnter += Dragged;
+            control.DragOver += Dragged;
+            control.DragLeave += delegate { ShowDrop(-1, false); };
+            control.DragDrop += delegate(object sender, DragEventArgs args)
+            {
+                int index = overFolder;
+                bool here = overZone;
+                ShowDrop(-1, false);
+                var paths = args.Data.GetData(DataFormats.FileDrop) as string[];
+                if (paths == null || paths.Length == 0 || !(here || index >= 0)) return;
+                Activate();
+                var folder = index >= 0 ? (SyncFolder)folders.Items[index] : Chosen;
+                if (folder == null) return;
+                Choose(folder.Id);
+                Put(folder, paths);
+            };
+            foreach (Control child in control.Controls) TakesFiles(child);
+        }
+
+        private void Dragged(object sender, DragEventArgs args)
+        {
+            bool fits = Chosen != null && args.Data.GetDataPresent(DataFormats.FileDrop) && (args.AllowedEffect & DragDropEffects.Copy) != 0;
+            args.Effect = fits ? DragDropEffects.Copy : DragDropEffects.None;
+            if (!fits) { ShowDrop(-1, false); return; }
+            Point point = folders.PointToClient(new Point(args.X, args.Y));
+            // Many folders move on under files held at the edge.
+            if (folders.Visible && point.X >= 0 && point.X < folders.Width && Environment.TickCount % 5 == 0)
+            {
+                if (point.Y < 12 && point.Y > -20 && folders.TopIndex > 0) folders.TopIndex--;
+                else if (point.Y > folders.Height - 12 && point.Y < folders.Height + 20 && folders.TopIndex + folders.Height / CardStep < folders.Items.Count) folders.TopIndex++;
+            }
+            int index = folders.Visible && folders.ClientRectangle.Contains(point) ? folders.At(point) : -1;
+            ShowDrop(index, index < 0);
+        }
+
+        private void ShowDrop(int index, bool here)
+        {
+            if (index != overFolder)
+            {
+                int before = overFolder;
+                overFolder = index;
+                folders.Refresh(before);
+                folders.Refresh(index);
+            }
+            if (here == overZone) return;
+            overZone = here;
+            zone.Invalidate();
+        }
+
+        private void ChooseFiles()
+        {
+            var folder = Chosen;
+            if (folder == null) return;
+            // Without RestoreDirectory this program would stay in the folder it was opened in, and keep it from being moved.
+            using (var dialog = new OpenFileDialog { Multiselect = true, RestoreDirectory = true, Title = "选择要放进“" + folder.Name + "”的文件" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) Put(folder, dialog.FileNames);
+        }
+
+        private void Put(SyncFolder folder, string[] paths)
+        {
+            Add(this, client, folder, paths, (text, good) => Say(text, !good));
+        }
+
+        private static void Add(Form owner, SyncClient client, SyncFolder folder, string[] paths, Action<string, bool> told)
+        {
+            // Counting the files of a big folder takes a moment.
+            told("正在把 " + SyncText.Names(paths.Select(item => Path.GetFileName(item.TrimEnd('\\'))).ToList(), paths.Length).Replace("个文件", "项") + " 放进“" + folder.Name + "”…", true);
+            Send(owner, client, folder, paths, "", told);
+        }
+
+        private static void Send(Form owner, SyncClient client, SyncFolder folder, string[] paths, string taken, Action<string, bool> told)
+        {
+            Later(owner, delegate { return client.Act("add", Values("folder", folder.Id, "paths", paths, "taken", taken)); }, delegate(Dictionary<string, object> answer)
+            {
+                object names;
+                if (!answer.TryGetValue("taken", out names)) { told("已经放进“" + folder.Name + "”，传完后另一台电脑就能收到。", true); return; }
+                int count = Convert.ToInt32(answer["count"]);
+                string which = SyncText.Names(((System.Collections.IEnumerable)names).Cast<object>().Select(Convert.ToString).ToList(), count);
+                int choice = Question.Ask(owner, "文件同步", "“" + folder.Name + "”里已经有 " + which + " 了，要替换吗？\n替换：两台电脑上都换成新的，旧的就没有了。\n都留着：新放进来的改名叫“… 的副本”，两份都在。", false, "替换", "都留着", "取消");
+                if (choice < 0) told("没有放进去，原来的文件没有动。", true);
+                else Send(owner, client, folder, paths, choice == 0 ? "replace" : "both", told);
+            }, delegate(string problem) { told(problem, false); });
+        }
+
+        // ---- Doing something with the files --------------------------------------------------------------------------
+
+        private List<SyncRow> Picked { get { return files.SelectedItems.Cast<SyncRow>().ToList(); } }
+
+        private void Fetch(string[] keys)
+        {
+            if (Chosen != null) Act("fetch", Values("folder", Chosen.Id, "rows", keys), null);
+        }
+
+        private void FillFileMenu(object sender, System.ComponentModel.CancelEventArgs args)
+        {
+            var rows = Picked;
+            fileMenu.Items.Clear();
+            args.Cancel = rows.Count == 0;
+            if (rows.Count == 0) return;
+            bool one = rows.Count == 1, copies = rows.All(item => item.IsCopy);
+            Action<string, bool, Action> entry = (text, enabled, what) =>
+            {
+                fileMenu.Items.Add(text, null, delegate { what(); }).Enabled = enabled;
+            };
+            if (copies) { entry("不放了", true, delegate { Delete(rows, false); }); return; }
+            if (rows.Any(item => item.Waits)) entry("下载", true, delegate { Fetch(rows.Where(item => item.Waits).Select(item => item.Key).ToArray()); });
+            if (rows.Any(item => item.Here == "down")) entry("停止下载", true, delegate { Delete(rows.Where(item => item.Here == "down").ToList(), false); });
+            entry("打开", rows.Any(item => item.IsHere), OpenFiles);
+            entry("在资源管理器中显示", one && rows[0].IsHere, delegate { Start("explorer.exe", "/select,\"" + PathOf(rows[0]) + "\""); });
+            entry("另存为…", one && rows[0].IsHere && !rows[0].IsFolder, SaveFile);
+            fileMenu.Items.Add(new ToolStripSeparator());
+            entry("只从这台电脑删除", rows.Any(item => item.IsHere), delegate { DeleteFiles(false); });
+            entry(Everywhere + "…", true, delegate { DeleteFiles(true); });
+            Roomy(fileMenu);
+        }
+
+        private static void Roomy(ContextMenuStrip menu)
+        {
+            foreach (var item in menu.Items.OfType<ToolStripMenuItem>()) item.Padding = new Padding(0, 4, 0, 4);
+        }
+
+        private string Everywhere { get { return view != null && view.Others > 1 ? "所有电脑都删除" : "两台电脑都删除"; } }
+
+        private string PathOf(SyncRow row) { return Path.Combine(view.Place, row.Name); }
+
+        private void OpenFiles()
+        {
+            var rows = Picked;
+            if (rows.Count == 1 && rows[0].Waits && !rows[0].IsHere) { Fetch(new[] { rows[0].Key }); return; }
+            foreach (var row in rows.Where(item => item.IsHere).Take(10)) Start(PathOf(row), "");
+        }
+
+        private void OpenPlace()
+        {
+            if (view == null || view.Place.Length == 0) return;
+            if (Directory.Exists(view.Place)) Start("explorer.exe", "\"" + view.Place + "\"");
+            else Say("找不到 " + view.Place, true);
+        }
+
+        private void Start(string program, string arguments)
+        {
+            try
+            {
+                // Not in the folder of the tools or of the files: a program keeps its working folder from being moved or removed.
+                using (Process.Start(new ProcessStartInfo(program, arguments) { UseShellExecute = true, WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) })) { }
+            }
+            catch (Exception error) { Say("打不开：" + error.Message, true); }
+        }
+
+        private void SaveFile()
+        {
+            var row = Picked[0];
+            using (var dialog = new SaveFileDialog { FileName = row.Name, RestoreDirectory = true, Title = "另存为", Filter = "所有文件|*.*" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                string path = dialog.FileName;
+                Say("正在另存 " + row.Name + "…", false);
+                Act("save", Values("row", row.Key, "path", path), delegate { Say("已经另存到 " + path, false); });
+            }
+        }
+
+        private void DeleteFiles(bool everywhere)
+        {
+            var rows = Picked;
+            if (rows.Count == 0) return;
+            int count = rows.Sum(item => item.Files);
+            string which = SyncText.Names(rows.Select(item => item.Name).ToList(), count), all = view.Others > 1 ? "所有电脑" : "两台电脑";
+            const string bin = "删掉的文件在回收站里，还能找回来。太大、回收站放不下的文件会直接删除，找不回来。";
+            if (rows.All(item => item.IsCopy)) everywhere = false;
+            else if (everywhere)
+            {
+                if (Question.Ask(this, Everywhere, "从" + all + "上一起删除 " + which + "？\n每台电脑上" + bin, true, Everywhere, "取消") < 0) return;
+            }
+            // The only copy there is.
+            else if (rows.Any(item => item.Here == "up") && Question.Ask(this, "只从这台电脑删除", which + " 还没有传完，别的电脑上没有。\n现在删除就不会再传过去。" + bin, true, "删除", "取消") < 0) return;
+            Delete(rows, everywhere);
+        }
+
+        private void Delete(List<SyncRow> rows, bool everywhere)
+        {
+            var folder = Chosen;
+            if (folder == null) return;
+            string done = everywhere ? "已经删除，另一台电脑连上后也会删掉。" : "这台电脑上已经删除，另一台电脑上的没有动。";
+            bool local = rows.Any(item => item.IsHere);
+            Act("delete", Values("folder", folder.Id, "rows", rows.Select(item => item.Key).ToArray(), "everywhere", everywhere), delegate { if (everywhere || local) Say(done, false); });
+        }
+
+        // ---- Folders ---------------------------------------------------------------------------------------------
+
+        private void SetAuto(bool on)
+        {
+            var folder = Chosen;
+            if (folder == null) return;
+            Act("folder/change", Values("folder", folder.Id, "auto", on), delegate
+            {
+                Say(on ? "“" + folder.Name + "”里的新文件，以后每台电脑都会自动收到。" : "“" + folder.Name + "”里的新文件，以后要点“下载”才会过来。", false);
+            });
+        }
+
+        private void NewFolder()
+        {
+            Act("folder/new", Values(), delegate(Dictionary<string, object> answer)
+            {
+                renameNext = Convert.ToString(answer["folder"]);
+                Say("新建好了，直接输入名字就能改名。两台电脑上都会出现这个文件夹。", false);
+                Choose(renameNext);
+            });
+        }
+
+        private void Rename()
+        {
+            var folder = Chosen;
+            if (folder == null || folders.SelectedIndex < 0) return;
+            renaming = folder.Id;
+            nameBox.Text = folder.Name;
+            nameBox.Visible = true;
+            PlaceNameBox();
+            nameBox.BringToFront();
+            nameBox.Focus();
+            nameBox.SelectAll();
+        }
+
+        private void PlaceNameBox()
+        {
+            if (renaming == null) return;
+            int index = view.Folders.FindIndex(item => item.Id == renaming);
+            if (index < 0 || index >= folders.Items.Count) { EndRename(false); return; }
+            Rectangle box = folders.GetItemRectangle(index);
+            nameBox.SetBounds(folders.Left + 60, folders.Top + box.Y + 7, box.Width - 70, 24);
+        }
+
+        private void EndRename(bool keep)
+        {
+            string id = renaming, name = nameBox.Text.Trim();
+            if (id == null) return;
+            renaming = null;
+            bool focused = nameBox.Focused;
+            nameBox.Visible = false;
+            if (focused) folders.Focus();
+            var folder = view.Folders.FirstOrDefault(item => item.Id == id);
+            if (keep && folder != null && name.Length > 0 && name != folder.Name) Act("folder/change", Values("folder", id, "name", name), null);
+        }
+
+        private void DeleteFolder()
+        {
+            var folder = Chosen;
+            if (folder == null) return;
+            string inside = folder.Files > 0 ? "和里面的 " + folder.Files + " 个文件" : "";
+            string text = "从" + (view.Others > 1 ? "所有电脑" : "两台电脑") + "上一起删除“" + folder.Name + "”" + inside + "？\n" + (folder.Files > 0 ? "每台电脑上删掉的文件在回收站里，还能找回来。太大、回收站放不下的文件会直接删除，找不回来。" : "文件夹是空的。");
+            if (Question.Ask(this, "删除文件夹", text, true, Everywhere, "取消") < 0) return;
+            Act("folder/delete", Values("folder", folder.Id), delegate { Say("“" + folder.Name + "”已经删除。", false); });
+        }
+
+        private void MoveRoot()
+        {
+            using (var dialog = new FolderBrowserDialog { Description = "同步的文件夹放在这台电脑的哪里？\n选一个空文件夹；选别的文件夹，会在里面新建一个“文件同步”。" })
+            {
+                if (view != null && Directory.Exists(view.Root)) dialog.SelectedPath = view.Root;
+                if (dialog.ShowDialog(this) == DialogResult.OK) Act("root", Values("path", dialog.SelectedPath), delegate { Say("换好位置了，以后文件放在新的位置。", false); });
+            }
+        }
+    }
+}

@@ -57,6 +57,9 @@ try {
         Account = $null
         More = $null
         RemoteMenu = $null
+        # When the backend last wrote about the shared files, and files just dropped on their tile.
+        FileSyncWritten = $null
+        Dropped = $null
         AaptPath = $null
         Cancel = $false
         Quit = $false
@@ -122,6 +125,8 @@ try {
         Power = [string][char]0xE7E8
         More = [string][char]0xE712
         Remote = [string][char]0xE8AF
+        FileSync = [string][char]0xE8F7
+        Folder = [string][char]0xF12B
         Settings = [string][char]0xE713
     }
     $doubleBuffered = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic, Instance')
@@ -142,7 +147,7 @@ try {
 
     # Taskbar icons, one colour per kind of window: the blue wrench of the toolbar button for the tool window and
     # its dialogs, violet Bluetooth for the log analyzer, green globe for the network log, cyan clock for the combined
-    # log, orange chat for the AI records.
+    # log, orange chat for the AI records, magenta folder for the files shared between computers.
     if ($null -ne $taskbarLook) {
         $icons = [pscustomobject]@{
             Tools = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Wrench, [System.Drawing.Color]::FromArgb(59, 130, 246), $theme.AccentDark)
@@ -150,11 +155,12 @@ try {
             Net = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Globe, [System.Drawing.Color]::FromArgb(52, 211, 153), [System.Drawing.Color]::FromArgb(4, 120, 87))
             Combined = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Timeline, [System.Drawing.Color]::FromArgb(34, 211, 238), [System.Drawing.Color]::FromArgb(14, 116, 144))
             AiRecords = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Chat, [System.Drawing.Color]::FromArgb(251, 146, 60), [System.Drawing.Color]::FromArgb(234, 88, 12))
+            FileSync = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Folder, [System.Drawing.Color]::FromArgb(219, 39, 119), [System.Drawing.Color]::FromArgb(157, 23, 77))
         }
     }
     else {
         $plainIcon = [System.Drawing.SystemIcons]::Application
-        $icons = [pscustomobject]@{ Tools = $plainIcon; Ble = $plainIcon; Net = $plainIcon; Combined = $plainIcon; AiRecords = $plainIcon }
+        $icons = [pscustomobject]@{ Tools = $plainIcon; Ble = $plainIcon; Net = $plainIcon; Combined = $plainIcon; AiRecords = $plainIcon; FileSync = $plainIcon }
     }
 
     function New-Caption {
@@ -268,10 +274,12 @@ try {
         $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $graphics.Clear($theme.Page)
         $enabled = $sender.Enabled
-        $hover = $tile.Hover -and $enabled
+        # A tile with something new behind it, or with files held over it, stands out as one under the mouse does.
+        $hover = ($tile.Hover -or $tile.Count -gt 0 -or $tile.Over) -and $enabled
         $path = New-RoundedPath -X 0.5 -Y 0.5 -Width ($sender.Width - 1.5) -Height ($sender.Height - 1.5) -Radius 10
         $fill = New-Object System.Drawing.SolidBrush($(if ($hover) { $theme.AccentSoft } else { $theme.Card }))
-        $pen = New-Object System.Drawing.Pen($(if ($hover) { $theme.AccentBorder } else { $theme.Border }))
+        $pen = New-Object System.Drawing.Pen($(if ($tile.Over) { $theme.Accent } elseif ($hover) { $theme.AccentBorder } else { $theme.Border }))
+        if ($tile.Over) { $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash }
         $circle = New-Object System.Drawing.SolidBrush($(if ($hover) { $theme.Card } else { $theme.AccentSoft }))
         try {
             $graphics.FillPath($fill, $path)
@@ -308,9 +316,25 @@ try {
                 $gear = if (-not $enabled) { $theme.Disabled } elseif ($tile.SetupHover) { $theme.Accent } else { $theme.Muted }
                 [System.Windows.Forms.TextRenderer]::DrawText($graphics, $glyphs.Settings, $fonts.TileSetup, [System.Drawing.Rectangle]::new($sender.Width - 40, 0, 32, $sender.Height), $gear, $centered)
             }
+            if ($tile.Count -gt 0) {
+                # How many new things, in a badge at the right end.
+                $count = if ($tile.Count -gt 999) { '999+' } else { [string]$tile.Count }
+                $badgeWidth = [Math]::Max(20, [System.Windows.Forms.TextRenderer]::MeasureText($count, $fonts.Caption).Width + 4)
+                $width -= $badgeWidth + 10
+                $badge = New-RoundedPath -X ($sender.Width - 14 - $badgeWidth) -Y ([int](($sender.Height - 20) / 2)) -Width $badgeWidth -Height 20 -Radius 10
+                $badgeFill = New-Object System.Drawing.SolidBrush($(if ($enabled) { $theme.Accent } else { $theme.Disabled }))
+                try {
+                    $graphics.FillPath($badgeFill, $badge)
+                    [System.Windows.Forms.TextRenderer]::DrawText($graphics, $count, $fonts.Caption, [System.Drawing.Rectangle]::new($sender.Width - 14 - $badgeWidth, [int](($sender.Height - 20) / 2), $badgeWidth, 20), $theme.Card, $centered)
+                }
+                finally {
+                    $badgeFill.Dispose()
+                    $badge.Dispose()
+                }
+            }
             $middle = [int]($sender.Height / 2)
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Title, $fonts.TileTitle, [System.Drawing.Rectangle]::new($left, $middle - 22, $width, 22), $(if ($enabled) { $theme.Text } else { $theme.Disabled }), $line)
-            [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Hint, $fonts.TileHint, [System.Drawing.Rectangle]::new($left, $middle + 1, $width, 20), $(if ($enabled) { $theme.Muted } else { $theme.Disabled }), $line)
+            [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Hint, $fonts.TileHint, [System.Drawing.Rectangle]::new($left, $middle + 1, $width, 20), $(if (-not $enabled) { $theme.Disabled } elseif ($tile.Count -gt 0 -or $tile.Over) { $theme.AccentDark } else { $theme.Muted }), $line)
         }
         finally {
             $circle.Dispose()
@@ -327,7 +351,8 @@ try {
 
         $panel = New-Object System.Windows.Forms.Panel
         $panel.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action; On = $On; Setup = $Setup; SetupHover = $false }
+        # Count: how many new things are behind the tile, 0 for none. Over: files are held over it.
+        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action; On = $On; Setup = $Setup; SetupHover = $false; Count = 0; Over = $false }
         $doubleBuffered.SetValue($panel, $true, $null)
         $panel.Add_Paint($tilePaint)
         $panel.Add_MouseEnter({ param($sender, $eventArgs) $sender.Tag.Hover = $true; $sender.Invalidate() })
@@ -513,12 +538,13 @@ try {
     $refreshButton = New-SmallButton -Text $T.Refresh
 
     # Pairs: the app on screen, installing and building, screenshots, Bluetooth logs, the two log analyzers and under
-    # them, on a row of its own, the combined log of both; then the installer account and the AI records. Last the
-    # remote connection to another computer, and what is seldom needed and has a window of its own.
-    $combinedTile = New-ActionTile -Glyph $glyphs.Timeline -Title $T.CombinedLog -Hint $T.CombinedLogHint -Action { Invoke-DevAction -Title $T.CombinedLog -Body { Open-CombinedLog } }
+    # them the combined log of both beside the installer account; then the AI records and the remote connection to
+    # another computer. Last the files shared with that computer, and what is seldom needed and has a window of its own.
     $remoteTile = New-ActionTile -Glyph $glyphs.Remote -Title $T.Remote -Hint $T.RemoteHintNone -Action { Connect-RemoteComputer } -Setup { Open-RemoteSettings }
     $mainTips = New-Object System.Windows.Forms.ToolTip
     $mainTips.SetToolTip($remoteTile, $T.RemoteTip)
+    $fileSyncTile = New-ActionTile -Glyph $glyphs.FileSync -Title $T.FileSync -Hint $T.FileSyncHint -Action { Invoke-DevAction -Title $T.FileSync -Body { Open-FileSync } }
+    $mainTips.SetToolTip($fileSyncTile, $T.FileSyncTip)
     $tiles = @(
         (New-ActionTile -Glyph $glyphs.Phone -Title $T.Activity -Hint $T.ActivityHint -Action { Invoke-DevAction -Title $T.Activity -Body { Invoke-ActivityCheck } }),
         (New-ActionTile -Glyph $glyphs.Layers -Title $T.TaskStacks -Hint $T.TaskStacksHint -Action { Invoke-DevAction -Title $T.TaskStacks -Body { Open-TaskWindow } }),
@@ -530,10 +556,11 @@ try {
         (New-ActionTile -Glyph $glyphs.List -Title $T.ShowBle -Hint $T.ShowBleHint -Action { Invoke-DevAction -Title $T.ShowBle -Body { Open-LogViewer } }),
         (New-ActionTile -Glyph $glyphs.Search -Title $T.AnalyzeBle -Hint $T.AnalyzeBleHint -Action { Invoke-DevAction -Title $T.AnalyzeBle -Body { Open-BleAnalyzer } }),
         (New-ActionTile -Glyph $glyphs.Globe -Title $T.NetLog -Hint $T.NetLogHint -Action { Invoke-DevAction -Title $T.NetLog -Body { Open-NetLog } }),
-        $combinedTile,
+        (New-ActionTile -Glyph $glyphs.Timeline -Title $T.CombinedLog -Hint $T.CombinedLogHint -Action { Invoke-DevAction -Title $T.CombinedLog -Body { Open-CombinedLog } }),
         (New-ActionTile -Glyph $glyphs.Account -Title $T.AccountTitle -Hint $T.AccountHint -Action { Open-AccountWindow }),
         (New-ActionTile -Glyph $glyphs.Chat -Title $T.AiRecords -Hint $T.AiRecordsHint -Action { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } }),
         $remoteTile,
+        $fileSyncTile,
         (New-ActionTile -Glyph $glyphs.More -Title $T.More -Hint $T.MoreHint -Action { Open-MoreWindow })
     )
 
@@ -604,36 +631,17 @@ try {
         $phoneBox.SetBounds($pad, 38, $inner - $buttonWidth - 10, 30)
         $refreshButton.SetBounds($width - $pad - $buttonWidth, 37, $buttonWidth, 32)
 
-        # Two tiles per row; the combined log spans a row of its own under the two analyzers it combines, and so does a
-        # last tile without a partner.
+        # Two tiles per row; a last tile without a partner spans the row.
         $tileWidth = [int](($inner - 12) / 2)
         $tileHeight = 58
         $rowHeight = $tileHeight + 8
-        $row = 0
-        $column = 0
         for ($index = 0; $index -lt $tiles.Count; $index++) {
-            $wide = [object]::ReferenceEquals($tiles[$index], $combinedTile) -or ($index -eq $tiles.Count - 1 -and $column -eq 0)
-            if ($wide -and $column -ne 0) {
-                $row++
-                $column = 0
-            }
-            $top = 86 + $row * $rowHeight
-            if ($wide) {
-                $tiles[$index].SetBounds($pad, $top, $inner, $tileHeight)
-                $row++
-            }
-            else {
-                $left = if ($column -eq 0) { $pad } else { $width - $pad - $tileWidth }
-                $tiles[$index].SetBounds($left, $top, $tileWidth, $tileHeight)
-                $column++
-                if ($column -eq 2) {
-                    $row++
-                    $column = 0
-                }
-            }
+            $column = $index % 2
+            $wide = $index -eq $tiles.Count - 1 -and $column -eq 0
+            $left = if ($column -eq 0) { $pad } else { $width - $pad - $tileWidth }
+            $tiles[$index].SetBounds($left, 86 + [int][Math]::Floor($index / 2) * $rowHeight, $(if ($wide) { $inner } else { $tileWidth }), $tileHeight)
         }
-        if ($column -ne 0) { $row++ }
-        $y = 86 + $row * $rowHeight + 8
+        $y = 86 + [int][Math]::Ceiling($tiles.Count / 2) * $rowHeight + 8
 
         $labelWidth = 86
         $fieldLeft = $pad + $labelWidth
@@ -2442,6 +2450,45 @@ try {
         Show-AiRecords -Owner $form
     }
 
+    function Initialize-FileSyncWindow {
+        . (Join-Path $PSScriptRoot 'file-sync.ps1')
+        Initialize-FileSync
+        [Codex.FileSync.FileSyncWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.FileSync, 'Codex.DevTools.FileSync') }
+    }
+
+    function Open-FileSync {
+        # Files shared with the other computer: folders to drag files into, and what has come from there.
+        Initialize-FileSyncWindow
+        [Codex.FileSync.FileSyncWindow]::Open($form)
+        Set-Status -Text $T.Ready
+    }
+
+    function Add-FileSyncFiles {
+        param([string[]]$Files)
+
+        # Files dropped on the tile go into the folder used last, without the window.
+        Initialize-FileSyncWindow
+        [Codex.FileSync.FileSyncWindow]::Put($form, $Files, [Action[string, bool]]{
+            param($text, $good)
+            Set-Status -Text ($T.FileSync + '  ' + $text) -Kind $(if ($good) { 'Success' } else { 'Failure' })
+        })
+    }
+
+    function Update-FileSyncTile {
+        # The notes backend writes how it stands into a file, and only when that is different.
+        try { $written = [IO.File]::GetLastWriteTimeUtc($fileSyncStatusPath) } catch { return }
+        if ($written -eq $state.FileSyncWritten) { return }
+        $state.FileSyncWritten = $written
+        . (Join-Path $PSScriptRoot 'file-sync.ps1')
+        $status = Read-FileSyncStatus -Path $fileSyncStatusPath
+        $fileSyncTile.Tag.Count = $status.Fresh
+        $fileSyncTile.Tag.Hint = if ($null -ne $status.Up) { $T.FileSyncUp -f $status.Up }
+        elseif ($null -ne $status.Down) { $T.FileSyncDown -f $status.Down }
+        elseif ($status.Fresh -gt 0) { $T.FileSyncFresh -f $status.Fresh }
+        else { $T.FileSyncHint }
+        $fileSyncTile.Invalidate()
+    }
+
     function Open-BleAnalyzer {
         param(
             # Log lines to parse at once (the file open in the log viewer), and their file name.
@@ -2601,7 +2648,9 @@ try {
     function Enable-ApkDrop {
         param($Control)
 
-        # Dropping an APK anywhere on the window (or on the tool window) picks it for installing.
+        # Dropping an APK anywhere on the window (or on the tool window) picks it for installing. The tile for shared
+        # files takes every file itself.
+        if ([object]::ReferenceEquals($Control, $fileSyncTile)) { return }
         $Control.AllowDrop = $true
         $Control.Add_DragEnter($apkDragEnter)
         $Control.Add_DragDrop($apkDragDrop)
@@ -4572,6 +4621,37 @@ try {
 
     # An APK dropped anywhere on the tool window opens the install window with it.
     Enable-ApkDrop -Control $form
+
+    # Files dropped on their tile are shared with the other computer.
+    $fileSyncDrag = {
+        param($sender, $eventArgs)
+        $fits = $eventArgs.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)
+        $eventArgs.Effect = if ($fits) { [System.Windows.Forms.DragDropEffects]::Copy } else { [System.Windows.Forms.DragDropEffects]::None }
+        $sender.Tag.Over = $fits
+        $sender.Invalidate()
+    }
+    $fileSyncTile.AllowDrop = $true
+    $fileSyncTile.Add_DragEnter($fileSyncDrag)
+    $fileSyncTile.Add_DragLeave({ param($sender, $eventArgs) $sender.Tag.Over = $false; $sender.Invalidate() })
+    $fileSyncTile.Add_DragDrop({
+        param($sender, $eventArgs)
+        $sender.Tag.Over = $false
+        $sender.Invalidate()
+        $state.Dropped = [string[]]@($eventArgs.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))
+        # The program the files come from waits until this ends, so the work begins right after it.
+        [void]$form.BeginInvoke([Action]{
+            $dropped = $state.Dropped
+            $state.Dropped = $null
+            if ($dropped) { Invoke-DevAction -Title $T.FileSync -Body { Add-FileSyncFiles -Files $dropped } }
+        })
+    })
+    $fileSyncStatusPath = Join-Path $(if ($env:TNOTES_DATA) { $env:TNOTES_DATA } else { Join-Path $env:LOCALAPPDATA 'TNotes' }) 'files-status.json'
+    $fileSyncTimer = New-Object System.Windows.Forms.Timer
+    $fileSyncTimer.Interval = 1000
+    $fileSyncTimer.Add_Tick({ if (-not $state.Minimized) { Update-FileSyncTile } })
+    $form.Add_Shown({ $fileSyncTimer.Start() })
+    $form.Add_FormClosed({ $fileSyncTimer.Stop() })
+    Update-FileSyncTile
 
     Import-RemoteShortcuts
     Update-MainLayout

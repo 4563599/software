@@ -57,6 +57,11 @@ async function computer(browser,name){
  await login();
  const $=selector=>page.locator(selector),write='.nb-write';
  return Object.assign(box,{login,$,
+  // The notes, from the quick window or any page of the library.
+  notebook:async()=>{
+   if(await $('.nb').isVisible())return;if(await $('[data-quick-filter="notebook"]').isVisible())await $('#view').click();
+   const part=$('#notebook-parts [data-filter="page"]');if(!await part.isVisible())await $('.sidebar [data-filter="notebook"]').click();if(!await $('.nb').isVisible())await part.click();await $('.nb').waitFor();
+  },
   shot:async name=>{if(shots)await page.screenshot({path:path.join(shots,name+'.png')});},
   sync:async()=>{await $('#sync-now').click();await page.waitForFunction(()=>!document.getElementById('sync-label').textContent.startsWith('同步中'),null,{timeout:8000});await wait(400);},
   folder:name=>$('.nb-folders .nb-row',{hasText:name}).filter({hasText:name}).first(),
@@ -81,7 +86,7 @@ module.exports={png,assert,same,wait};
 
 parts.write=async one=>{
  const {page,$}=one;
- await $('#quick-notebook').click();await $('.nb').waitFor();
+ await one.notebook();
  assert(await page.evaluate(()=>document.querySelector('.sidebar').offsetWidth)===52,'the other pages are icons');
  await one.shot('01-empty');
  await $('.nb-empty button').click();await page.keyboard.type('Handler 消息机制');await page.keyboard.press('Enter');
@@ -117,7 +122,7 @@ parts.write=async one=>{
 
 // A note begun in the notebook, with the caret in its text.
 async function begin(one,title){
- const {page,$}=one;if(!await $('.nb').isVisible())await $('#quick-notebook').click();await $('.nb-list .searchbar button').click();await page.keyboard.type(title);await page.keyboard.press('Enter');
+ const {page,$}=one;await one.notebook();await $('.nb-list .searchbar button').click();await page.keyboard.type(title);await page.keyboard.press('Enter');
 }
 const styles=(page,text)=>page.evaluate(text=>{const walk=document.createTreeWalker(document.querySelector('.nb-write,.nb-note .nb-body'),NodeFilter.SHOW_TEXT);while(walk.nextNode())if(walk.currentNode.data.includes(text)&&!walk.currentNode.parentElement.closest('.nb-code')){const cs=getComputedStyle(walk.currentNode.parentElement);let mark=walk.currentNode.parentElement;while(mark.parentElement&&getComputedStyle(mark).backgroundColor==='rgba(0, 0, 0, 0)')mark=mark.parentElement;return [cs.fontSize,cs.color,getComputedStyle(mark).backgroundColor,cs.fontWeight,cs.fontFamily.split(',')[0]];}},text);
 
@@ -215,7 +220,7 @@ parts.input=async one=>{
 parts.folders=async(one,browser)=>{
  const {page,$}=one,row=name=>page.locator('.nb-folders .nb-row').filter({has:page.locator('.nb-name span',{hasText:new RegExp('^'+name+'$')})});
  const write=async(folder,title,text)=>{await one.menu(row(folder),'新建笔记');await page.keyboard.type(title);await page.keyboard.press('Enter');await page.keyboard.type(text);await one.save();};
- await $('#quick-notebook').click();await $('.nb').waitFor();
+ await one.notebook();
  await page.locator('.nb-tree-head button[title="新建文件夹"]').click();await one.answerName('Android');await one.menu(row('Android'),'新建子文件夹');await one.answerName('四大组件');await one.menu(row('四大组件'),'新建子文件夹');await one.answerName('Service');
  await write('Android','Handler','主线程的消息机制 looper');await write('四大组件','Activity 启动模式','singleTop 和 singleTask');await write('Service','前台服务','startForeground');await write('我的笔记','杂记','随便写写');
  // A folder shows what is in its sub-folders too, or only its own.
@@ -228,7 +233,7 @@ parts.folders=async(one,browser)=>{
  same(await page.locator('.nb-crumbs').innerText(),'服务','moved to the outside');
  await one.sync();await wait(300);
  // The same on a second computer.
- const two=await computer(browser,'two');await two.$('#quick-notebook').click();await two.$('.nb').waitFor();await two.page.waitForFunction(()=>document.querySelectorAll('.nb-item').length===4);
+ const two=await computer(browser,'two');await two.notebook();await two.page.waitForFunction(()=>document.querySelectorAll('.nb-item').length===4);
  same(await two.page.locator('.nb-folders .nb-name span').allInnerTexts(),['服务','我的笔记','Android'],'its folders');
  // Both change folders at once: both changes count.
  const twoRow=name=>two.page.locator('.nb-folders .nb-row').filter({has:two.page.locator('.nb-name span',{hasText:new RegExp('^'+name+'$')})});
@@ -249,16 +254,52 @@ parts.folders=async(one,browser)=>{
  await one.menu(row('安卓'),'删除文件夹');await wait(150);same(await page.locator('.nb-toast span').innerText(),'「安卓」和里面的 2 篇笔记已放进回收站','what went');await page.locator('.nb-toast button').click();await wait(150);assert(await row('安卓').isVisible()&&(await one.titles()).includes('Handler'),'undone');
  await one.menu(row('安卓'),'删除文件夹');await wait(150);await page.locator('[data-filter="trash"]').click();same((await page.locator('#record-list .record strong').allInnerTexts()).sort(),['Activity 启动模式','Handler'],'in the trash');
  await page.locator('#record-list .record-open',{hasText:'Activity'}).click();await page.waitForFunction(()=>document.getElementById('read-body').textContent.includes('singleTop'));await one.shot('21-trash');await page.locator('#delete').click();await wait(200);
- await page.locator('[data-filter="page"]').click();await wait(150);same(await page.locator('.nb-folders .nb-name span').allInnerTexts(),['安卓','四大组件','后台服务','我的笔记'],'its folder is back');
+ await one.notebook();await wait(150);same(await page.locator('.nb-folders .nb-name span').allInnerTexts(),['安卓','四大组件','后台服务','我的笔记'],'its folder is back');
  // The other lists of the app never show notes of the notebook.
  await page.locator('[data-filter="all"]').click();same(await page.locator('#record-list .record').count(),0,'not among all records');
  // Where the user was is kept over a reload.
- await page.locator('[data-filter="page"]').click();await row('后台服务').locator('.nb-name').click();await wait(500);await page.reload();await wait(800);if(await $('#auth-screen').isVisible())await one.login();await $('.nb-item').first().waitFor();same(await page.locator('.nb-folders .nb-row.active .nb-name span').innerText(),'后台服务','the same folder after a reload');
+ await one.notebook();await row('后台服务').locator('.nb-name').click();await wait(500);await page.reload();await wait(800);if(await $('#auth-screen').isVisible())await one.login();await $('.nb-item').first().waitFor();same(await page.locator('.nb-folders .nb-row.active .nb-name span').innerText(),'后台服务','the same folder after a reload');
  // Logging out saves what is being written.
- await one.open('前台服务');await page.locator('.nb-note .editor-actions button',{hasText:'编辑'}).click();await page.keyboard.type('退出前写的');await page.locator('#lock').click();await $('#auth-screen').waitFor();await one.login();if(!await $('.nb').isVisible())await $('#quick-notebook').click();await one.open('前台服务');assert((await page.locator('.nb-note .nb-body').innerText()).includes('退出前写的'),'kept');
+ await one.open('前台服务');await page.locator('.nb-note .editor-actions button',{hasText:'编辑'}).click();await page.keyboard.type('退出前写的');await page.locator('#lock').click();await $('#auth-screen').waitFor();await one.login();await one.notebook();await one.open('前台服务');assert((await page.locator('.nb-note .nb-body').innerText()).includes('退出前写的'),'kept');
  same(two.errors,[],'errors on the second computer');
 };
 
+// The notes, 题库 and 语法学习 are the parts of the notebook, in the library and in the quick window.
+parts.parts=async one=>{
+ const {page,$}=one,part=name=>page.locator('#notebook-parts button',{hasText:name}),quick=name=>page.locator('#quick-parts button',{hasText:name}),active=async selector=>(await page.locator(selector+' .active').allInnerTexts()).join();
+ same((await page.locator('.quick-filters button:visible').allInnerTexts()).map(text=>text.trim()),['全部','备忘录','提示词','账号','配置','待办','笔记本','置顶','stocker'],'one button in the quick window');
+ await page.setViewportSize({width:470,height:810});await $('[data-quick-filter="notebook"]').click();same([await active('.quick-filters'),await active('#quick-parts'),await $('#recent-list').innerText()],['笔记本','笔记','还没有笔记。点“＋”写第一篇。'],'the notes of the quick window');
+ // Written from there, in the large window.
+ await $('#quick-new').click();await $('.nb-write').waitFor();await page.setViewportSize({width:1440,height:900});await page.keyboard.type('Handler 消息机制');await page.keyboard.press('Enter');await page.keyboard.type('主线程只有一个');await one.save();
+ same((await page.locator('.sidebar>button:visible').evaluateAll(all=>all.map(b=>b.title))).filter(name=>/笔记|题|语法/.test(name)),['笔记本'],'one button in the library');
+ // Each part has its choice at the same spot, and the notes stay as they were.
+ const at=()=>part('题库').evaluate(b=>{const r=b.getBoundingClientRect();return [r.x,r.y,r.width];}),spot=await at();
+ await one.shot('40-notes');await part('题库').click();await $('#bank-tree').waitFor();same([await at(),await active('.sidebar'),await active('#notebook-parts'),await $('.nb').isVisible()],[spot,'笔记本','题库',false],'题库 inside the notebook');await one.shot('41-bank');
+ await $('.bank-add').click();await $('#name-input').fill('数据结构');await $('#name-input').press('Enter');await page.locator('#bank-place',{hasText:'数据结构'}).waitFor();
+ await part('语法').click();await $('#grammar-page').waitFor();await page.waitForFunction(()=>document.querySelector('#grammar-day').textContent.startsWith('还没有语法课'));same([await at(),await active('#notebook-parts'),await $('#bank-tree').isVisible(),await $('.editor').isVisible()],[spot,'语法',false,false],'语法 inside the notebook');await one.shot('42-grammar');
+ // The other pages keep their columns; the notebook opens where it was left, also after a reload.
+ await $('.sidebar [data-filter="all"]').click();assert(!await $('#notebook-parts').isVisible()&&await page.evaluate(()=>document.querySelector('.sidebar').offsetWidth)===150,'the other pages are as before');
+ await $('.sidebar [data-filter="notebook"]').click();await $('#grammar-page').waitFor();await part('题库').click();await $('.sidebar [data-filter="all"]').click();await wait(400);await page.reload();await wait(800);if(await $('#auth-screen').isVisible())await one.login();await $('.sidebar [data-filter="notebook"]').click();await $('#bank-tree').waitFor();
+ // What is being written is asked about before another part opens.
+ await part('笔记').click();await one.open('Handler');await page.locator('.nb-note .editor-actions button',{hasText:'编辑'}).click();await page.keyboard.type('没保存的');one.accept=false;await part('题库').click();assert(one.asked.length&&await $('.nb-write').isVisible(),'asked and stayed');one.accept=true;await one.save();
+ for(const [name,box] of [['笔记','.nb-list'],['题库','#record-list'],['语法','#grammar-page']]){
+  await part(name).click();
+  for(const width of [1440,1180,900,760,500]){
+   await page.setViewportSize({width,height:760});await wait(150);await one.shot('43-'+['笔记','题库','语法'].indexOf(name)+'-'+width);
+   const {out,parts,first}=await page.evaluate(box=>{const at=e=>{const r=e.getBoundingClientRect();return {top:r.top,left:r.left,bottom:r.bottom,right:r.right,width:r.width};};return {out:document.documentElement.scrollWidth>innerWidth,parts:at(document.querySelector('#notebook-parts')),first:at(document.querySelector(box))};},box);
+   assert(!out&&parts.width>100&&first.width>120&&first.right<=width+1,name+' at '+width+': '+JSON.stringify({out,parts,first}));
+  }
+  await page.setViewportSize({width:1440,height:900});
+ }
+ // The quick window has all three; a note opens in the notebook, its menu has what a note can do.
+ await part('笔记').click();await page.locator('#view').click();await page.setViewportSize({width:470,height:810});const row=page.locator('#recent-list .record',{hasText:'Handler'});await row.waitFor();await page.waitForFunction(()=>document.querySelector('#recent-list .record small')?.textContent.startsWith('我的笔记'));
+ assert((await row.locator('.record-preview').innerText()).includes('主线程只有一个')&&(await $('#quick-count').innerText())==='1 篇','the note in the list');await one.shot('44-quick-notes');
+ await page.evaluate(()=>{window.copied=[];navigator.clipboard.writeText=async text=>{window.copied.push(text);};});await row.locator('.record-actions button').click();await one.menu(row,'复制全文');await wait(100);const copied=await page.evaluate(()=>window.copied);assert(copied.length===2&&copied.every(text=>text.startsWith('Handler 消息机制\n\n')&&text.includes('主线程只有一个')&&!text.includes('<')),'copied as text: '+JSON.stringify(copied));
+ await one.menu(row,'置顶');await page.locator('#recent-list .record small',{hasText:'置顶'}).waitFor();await $('#quick-search').fill('没有这个');same(await $('#recent-list').innerText(),'没有找到匹配的笔记','searched');await $('#quick-search').fill('主线程');
+ await quick('题库').click();await page.locator('#bank-quick button',{hasText:'数据结构'}).waitFor();await quick('语法').click();await $('#grammar-quick').waitFor();assert(!await $('#recent-list').isVisible(),'the days instead of the records');await $('[data-quick-filter="all"]').click();assert(!await $('#quick-parts').isVisible(),'only inside the notebook');
+ await $('[data-quick-filter="notebook"]').click();same(await active('#quick-parts'),'语法','the part used last');await quick('笔记').click();await row.locator('.record-open').click();await $('.nb').waitFor();await page.setViewportSize({width:1440,height:900});same(await page.locator('.nb-note h1').first().innerText(),'Handler 消息机制','opened in the notebook');
+ await one.notebook();await one.menu(page.locator('.nb-item').first(),'删除');await page.locator('#view').click();await page.locator('#recent-list .empty').waitFor();
+};
 parts.sizes=async one=>{
  const {page,$}=one;
  await begin(one,'窄窗口');await one.paste({text:'# 一\n\n文字 **粗**\n\n## 二\n\n```java\nint a = 1;\n```\n\n## 三\n\n| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |'});await wait(150);await one.paste({files:[{data:png(900,500,[90,150,90])}]});await $('.nb-grip').waitFor();

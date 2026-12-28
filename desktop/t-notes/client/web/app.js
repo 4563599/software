@@ -255,10 +255,13 @@ const separateKinds=new Set(['todo','config','question','page']);
 function inCategory(r,category){return category==='trash'||(separateKinds.has(category)?r.kind===category:!separateKinds.has(r.kind));}
 // Passwords are deliberately not searchable; everything else a record shows is.
 function matches(r,query){return !query||[r.title,r.kind==='page'?r.body.replace(/<[^>]+>/g,' '):r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
-function categorySelection(value){filter=value;quickFilter=['trash','stocks','page'].includes(value)?'all':value;}
+// 笔记本 holds three parts: its notes, 题库 and 语法学习. The categories have one button for them, which opens the part
+// used last; the parts have their own buttons inside.
+const parts=['page','question','grammar'];let part='page';
+function categorySelection(value){filter=value;quickFilter=['trash','stocks'].includes(value)?'all':value;if(parts.includes(value))part=value;}
 function syncCategoryButtons(){
  for(const [selector,current,field] of [['[data-filter]',filter,'filter'],['[data-quick-filter]',quickFilter,'quickFilter']]){
-  document.querySelectorAll(selector).forEach(button=>{const active=button.dataset[field]===current;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
+  document.querySelectorAll(selector).forEach(button=>{const value=button.dataset[field],active=value===current||value==='notebook'&&parts.includes(current);button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
  }
 }
 function libraryRecords(){
@@ -268,8 +271,9 @@ function libraryRecords(){
  return orderedRecords().filter(([,r])=>(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
 }
 function chooseCategory(value){
+ if(value==='notebook'){if(parts.includes(library?filter:quickFilter))return;value=part;}
  if(value==='page'&&inNotebook()||inNotebook()&&!mayLeave())return;
- if(value==='stocks'||value==='page'){
+ if(value==='stocks'||value==='page'&&library){
   if(value==='stocks'&&!config.stocks||!mayLeave())return;
   categorySelection(value);
   openLibraryPage();
@@ -331,10 +335,11 @@ function showViewer(){
  }
 }
 function resetEditor(){
+ const category=library?filter:quickFilter;
+ if(category==='page'){openNote();return;}
  forms++;filledWith=null;overtaken=false;
  document.body.classList.remove('quick-list');
- const category=library?filter:quickFilter;
- if(['trash','grammar','stocks','page'].includes(category))categorySelection('all');
+ if(['trash','grammar','stocks'].includes(category))categorySelection('all');
  selected=null;$('kind').value=isRecordKind(category)?category:'note';for(const id of fields)$(id).value='';
  if($('kind').value==='todo')$('tag').value=todoTag;
  placeForm.set({category:bankPlace.category===none?'':bankPlace.category,subs:bankPlace.sub?[bankPlace.sub]:[],qtype:bankShow.type});placeChosen=!!bankPlace.sub;
@@ -358,7 +363,7 @@ const placeKey='tnotes-place',listScroll={quick:0,library:0};let placeTimer;
 const lists=Object.fromEntries([['quick','recent-list'],['library','record-list']].map(([view,id])=>[view,{box:$(id),rows:longList($(id),{ready:refreshIcons})}]));
 function rememberPlace(){
  if(!keys)return;
- const place={library,filter,quickFilter,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],notebook:notebookPlace,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
+ const place={library,filter,quickFilter,part,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],notebook:notebookPlace,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
  try{localStorage.setItem(placeKey,JSON.stringify(place));}catch{}
 }
 function rememberPlaceSoon(){clearTimeout(placeTimer);placeTimer=setTimeout(rememberPlace,300);}
@@ -371,7 +376,8 @@ function restorePlace(){
  if(!place||typeof place!=='object'){openDefaultRecord();return;}
  const known=value=>typeof value==='string'&&(isRecordKind(value)||['all','pinned','trash','grammar'].includes(value));
  if(known(place.filter)||(config.stocks&&place.filter==='stocks'))filter=place.filter;
- if(known(place.quickFilter)&&!['trash','page'].includes(place.quickFilter))quickFilter=place.quickFilter;
+ if(known(place.quickFilter)&&place.quickFilter!=='trash')quickFilter=place.quickFilter;
+ part=[filter,quickFilter,place.part].find(value=>parts.includes(value))||'page';
  if(place.notebook&&typeof place.notebook==='object')notebookPlace=place.notebook;
  if(typeof place.todoTag==='string')setTodoTag(place.todoTag);
  const text=value=>typeof value==='string'?value:'';
@@ -392,7 +398,7 @@ function restorePlace(){
 }
 function openDefaultRecord(){
  let previous;try{previous=localStorage.getItem('tnotes-last-viewed');}catch{}
- const candidates=library?libraryRecords():quickFilter==='question'?listQuestions(plain,bankPlace):orderedRecords().filter(([,r])=>!r.deleted&&inCategory(r,quickFilter));
+ const candidates=library?libraryRecords():quickFilter==='page'?[]:quickFilter==='question'?listQuestions(plain,bankPlace):orderedRecords().filter(([,r])=>!r.deleted&&inCategory(r,quickFilter));
  const available=new Set(candidates.map(([id])=>id));
  const wanted=available.has(selected)?selected:available.has(previous)?previous:candidates[0]?.[0];
  if(wanted){loadEditor(wanted,false,false);return;}
@@ -570,7 +576,7 @@ function renderGrammar(){
  $('quick-count').textContent=new Set(entries.map(entry=>entry.day)).size+' 天 · '+total+' 篇';
  if(!library)return;
  // Drawn again only when something shown changed, so a sync does not lose the reader's place or folded lessons.
- const entry=entries.find(e=>e.key===grammarEntry),drawn=entry?entry.key+'|'+query+'|'+entry.lessons.map(l=>l.id+':'+l.v).join(','):'none|'+query;
+ const entry=entries.find(e=>e.key===grammarEntry),drawn=entry?entry.key+'|'+query+'|'+entry.lessons.map(l=>l.id+':'+l.v).join(','):'none|'+grammarLoaded+'|'+query;
  if(drawn===grammarDrawn)return;
  grammarDrawn=drawn;
  $('grammar-title').textContent=entry?entry.name:'语法学习';
@@ -582,6 +588,15 @@ function renderGrammar(){
 // still has to go to the server.
 let notebook=null,notebookPlace,notebookLoading=null,pictures=null,waitingNow=new Set();
 const inNotebook=()=>!!keys&&library&&filter==='page';
+// The quick window lists the notes too, with what the notebook knows of them; `wanted` is the one to open there (or
+// 'new'), once the notebook is ready.
+let noteTools=null,wanted=null;
+async function loadNoteTools(){
+ try{const [{shelf},{about,noteText}]=await Promise.all([import('./notebook.js'),import('./notedoc.js')]);noteTools={shelf,about,noteText};if(keys&&!library&&quickFilter==='page')renderList();}
+ catch(e){notice(e.message,'error');}
+}
+function openNote(id='new'){wanted=id;categorySelection('page');openLibraryPage();}
+function showNotebook(){const id=wanted;wanted=null;if(id==='new')notebook.create();else if(id)notebook.show(id);else notebook.draw();}
 const pictureDisk={
  async get(id){try{return new Uint8Array(await (await rawApi('/api/pictures/'+id)).arrayBuffer());}catch(e){if(e.status===404)return null;throw e;}},
  put:(id,data,sent)=>rawApi('/api/pictures/'+id+(sent?'?sent=1':''),{method:'PUT',body:data}),
@@ -604,14 +619,14 @@ async function syncPictures(){
  }catch(e){if(e!==loggedOut&&keys)notice(e.message,'error','sync');}
 }
 function drawNotebook(){
- if(notebook){notebook.draw();return;}
+ if(notebook){showNotebook();return;}
  notebookLoading||=(async()=>{
   const mine=keys,[{createNotebook},ready]=await Promise.all([import('./notebook.js'),openPictures()]);if(keys!==mine)return;
   notebook=createNotebook($('notebook-page'),{
    records:()=>{waitingNow=new Set((cache.data?.items||[]).filter(x=>x.pending).map(x=>x.id));return plain;},record:id=>plain.get(id),waiting:id=>waitingNow.has(id)||unsaved.has(id),
    apply:applyLocal,pictures:ready,copy:text=>navigator.clipboard.writeText(text),openLink:href=>guarded(()=>openLink(href))(),error:text=>notice(text,'error'),menu:openRowMenu,place:value=>{notebookPlace=value;rememberPlaceSoon();}
   },notebookPlace);
-  if(inNotebook())notebook.draw();
+  if(inNotebook()){notebook.draw();if(wanted)showNotebook();}
  })().catch(e=>{if(e!==loggedOut)notice(e.message,'error');}).finally(()=>{notebookLoading=null;});
 }
 // A note of the notebook in the trash, read only.
@@ -639,7 +654,11 @@ function renderList(){
  document.body.classList.toggle('stock-library',stockOpen);
  $('stock-page').hidden=!stockOpen;
  stockView?.setActive(stockOpen);
+ const partsOpen=!!keys&&library&&parts.includes(filter);document.body.classList.toggle('notebook-open',partsOpen);
+ $('notebook-parts').hidden=!partsOpen;$('quick-parts').hidden=library||!parts.includes(quickFilter);
  document.body.classList.toggle('notebook-library',inNotebook());$('notebook-page').hidden=!inNotebook();if(inNotebook())drawNotebook();
+ const notesQuick=!library&&quickFilter==='page';if(notesQuick&&!noteTools)void loadNoteTools();
+ const noteShelf=notesQuick&&noteTools?.shelf(plain);
  const grammarLibrary=library&&filter==='grammar',grammarQuick=!library&&quickFilter==='grammar';
  document.body.classList.toggle('bank-open',inBank());
  document.body.classList.toggle('grammar-library',grammarLibrary);
@@ -656,11 +675,11 @@ function renderList(){
   const done=todos?rows.filter(([,r])=>r.done).sort(([,a],[,b])=>finishedAt(b)-finishedAt(a)):[];
   const row=entry=>()=>recordRow(entry,previews);
   lists[view].rows.fill(JSON.stringify(shows),[
-   ...(open.length?open.map(row):[()=>element('p','empty',todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():'暂无记录')]),
+   ...(open.length?open.map(row):[()=>element('p','empty',todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():notesQuick?(quickQuery?'没有找到匹配的笔记':'还没有笔记。点“＋”写第一篇。'):'暂无记录')]),
    ...(done.length?[()=>doneHeading(done.map(([id])=>id)),...(showDone?done.map(row):[])]:[])]);
  }
  function recordRow([id,r],previews){
-   const todo=r.kind==='todo',config=r.kind==='config',question=r.kind==='question';
+   const todo=r.kind==='todo',config=r.kind==='config',question=r.kind==='question',note=r.kind==='page'&&!r.deleted;
    const b=document.createElement('div');b.className='record'+(todo?' todo':'')+(question?' question':'')+(finished(r)?' done':'')+(id===selected?' active':'');b.dataset.id=id;
    if(todo){
     const check=document.createElement('button'),mark=document.createElement('i'),label=r.done?'标为未完成':'标记完成';
@@ -679,16 +698,18 @@ function renderList(){
    }else if(question){
     if(levels[r.level])meta.append(element('span','bank-mark level-'+r.level,levels[r.level]));
     meta.append([placeName(r),r.qtype==='point'?types.point:'',r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':''));
+   // A note of the notebook says which folder it is in.
+   }else if(note){meta.textContent=[noteShelf?noteShelf.pathText(noteShelf.note(id).folder):names.page,r.tag,r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':'');
    // A config says which format it is in, and previews its 说明, or its code when it has none.
    }else meta.textContent=(config?formatNames[formatOf(r)]:names[r.kind])+' · '+(r.tag||'未分类')+(waiting.has(id)?' · 待同步':'');
    wrap.append(title,meta);
    if(previews&&(!todo||r.body)){
-    const preview=document.createElement('p'),code=config&&!r.note;preview.className='record-preview'+(code?' code-preview':'');
+    const known=note&&noteTools?.about(r),preview=document.createElement('p'),code=note?!!known&&!known.plain:config&&!r.note;preview.className='record-preview'+(code?' code-preview':'');
     // Each line of the preview stays one line (the first two show, cut short with … when too long).
-    const lines=(r.kind==='password'?(r.account||'未填写账户'):code?r.body:plainText(config?r.note:r.body||'')).split('\n');
+    const lines=(note?known?known.plain||known.firstCode:'':r.kind==='password'?(r.account||'未填写账户'):code?r.body:plainText(config?r.note:r.body||'')).split('\n');
     lines.forEach((line,index)=>{if(index)preview.append('\n');const span=document.createElement('span');span.textContent=line;preview.append(span);});wrap.append(preview);
    }
-   if(!todo&&!question)open.append(i);open.append(wrap);open.addEventListener('click',()=>{if(mayLeave())loadEditor(id);});b.append(open);
+   if(!todo&&!question)open.append(i);open.append(wrap);open.addEventListener('click',()=>{if(!mayLeave())return;if(note)openNote(id);else loadEditor(id);});b.append(open);
    const actions=document.createElement('div');actions.className='record-actions';
    // run() returns false when nothing reached the clipboard yet, e.g. a dialog took over.
    const action=(icon,label,enabled,run)=>{
@@ -702,10 +723,11 @@ function renderList(){
     }));actions.append(button);
    };
    const copyAction=(icon,label,text,secret=false)=>action(icon,label,!!text,()=>copy(text,secret));
-   const link=r.deleted?null:firstLink(r);
+   const link=r.deleted||note?null:firstLink(r);
    if(link&&!question)action('external-link','用默认浏览器打开链接',true,()=>openLink(link));
    if(!r.deleted){
-    if(r.kind==='password'){copyAction('user-round','复制账号',r.account);copyAction('key-round','复制密码',r.password,true);}
+    if(note)action('copy','复制全文',!!noteTools,()=>copy(noteTools.noteText(r)));
+    else if(r.kind==='password'){copyAction('user-round','复制账号',r.account);copyAction('key-round','复制密码',r.password,true);}
     // Copying a template with unfilled {{variables}} is never what is wanted; ask for the values first.
     else if(r.kind==='prompt'&&promptVariables(r.body).length)action('braces','填充变量后复制',true,()=>{openPromptDialog(r.body);return false;});
     else if(config)copyAction('copy','复制配置',r.body);
@@ -743,14 +765,14 @@ function renderList(){
  if(library)draw('library',[filter,todoTag,bankPlace,bankShow,$('search').value,$('tag-filter').value],visible,false,filter==='todo',filter==='question');
  else draw('quick',[quickFilter,todoTag,bankPlace,quickQuery],quickRows,true,quickFilter==='todo',quickFilter==='question');
  renderBank(visible.length);
- $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习',question:'题库'}[quickFilter]||names[quickFilter];
- $('quick-count').textContent=quickFilter==='todo'?quickRows.filter(([,r])=>!r.done).length+' 条未完成':quickRows.length+' 条';
+ $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习',question:'题库',page:'笔记本'}[quickFilter]||names[quickFilter];
+ $('quick-count').textContent=quickFilter==='todo'?quickRows.filter(([,r])=>!r.done).length+' 条未完成':quickRows.length+(notesQuick?' 篇':' 条');
  if(grammarLibrary||grammarQuick)renderGrammar();
  refreshIcons();
 }
 // ---- 题库: questions and answers under categories with sub-categories of their own (bank.js holds what the phone shares).
-// In the library the categories open under 题库 in the left column, the middle lists the questions and the right shows the
-// answer; the quick window has the categories as chips.
+// In the library the categories are the left column, the middle lists the questions and the right shows the answer; the
+// quick window has the categories as chips.
 let bankPlace={inbox:false,category:'',sub:''},bankShow={type:'',level:''},bankOpen=new Set(),placeChosen=false;
 const inBank=()=>library?filter==='question':quickFilter==='question';
 const bankCatalog=()=>catalogOf(plain.values());
@@ -789,7 +811,7 @@ function bankEmpty(){
 function renderBank(shown){
  const bank=library&&filter==='question',quick=!library&&quickFilter==='question';
  for(const [id,visible] of [['bank-tree',bank],['bank-head',bank],['bank-quick',quick]])$(id).hidden=!visible;
- $('search').placeholder=bank?'搜索题目和答案':'搜索记录';$('quick-search').placeholder=quick?'搜索题目和答案':'搜索记录';
+ const hint=value=>({question:'搜索题目和答案',grammar:'搜索语法课',page:'搜索笔记'})[value]||'搜索记录';$('search').placeholder=hint(filter);$('quick-search').placeholder=hint(quickFilter);
  if(!bank&&!quick)return;
  const catalog=bankCatalog(),counts=countPlaces(plain.values());
  if(quick){drawQuickPlaces(catalog,counts);return;}
@@ -1001,7 +1023,7 @@ async function takeRounds(fresh=false){
   if(!editing&&direct.some(({id})=>id===selected))showViewer();
   if(inBank()&&!editing&&!selected)openDefaultRecord();else renderList();
   const added=direct.filter(entry=>!entry.previous).length,changed=direct.length-added;
-  notice([entries.length&&'收到 '+entries.length+' 道从对话加入的题目，在“题库 › 待整理”里',added&&'题库新增 '+added+' 道题，已放进各自的分类',changed&&'更新了 '+changed+' 道题的答案'].filter(Boolean).join('；'));
+  notice([entries.length&&'收到 '+entries.length+' 道从对话加入的题目，在“笔记本 › 题库 › 待整理”里',added&&'题库新增 '+added+' 道题，已放进各自的分类',changed&&'更新了 '+changed+' 道题的答案'].filter(Boolean).join('；'));
  }catch(e){if(fresh&&e.status!==404)notice(e.message,'error');}
 }
 function doneHeading(ids){
@@ -1114,6 +1136,7 @@ function recordMenu(id){
  const r=plain.get(id);if(!r)return [];
  const view={icon:'eye',label:'查看',run:()=>{if(mayLeave())loadEditor(id);}};
  if(r.deleted)return [view,null,{icon:'undo-2',label:'恢复',run:()=>trashRecord(id,true)}];
+ if(r.kind==='page')return [{icon:'eye',label:'打开',run:()=>openNote(id)},{icon:r.pinned?'pin-off':'pin',label:r.pinned?'取消置顶':'置顶',run:()=>togglePin(id)},{icon:'copy',label:'复制全文',run:()=>copy(noteTools.noteText(r))},null,{icon:'trash-2',label:'删除',danger:true,run:()=>trashRecord(id)}];
  const items=[view,{icon:'pencil',label:'编辑',run:()=>{if(mayLeave())loadEditor(id,true);}}];
  if(r.kind==='todo')items.push({icon:r.done?'circle':'circle-check',label:r.done?'标为未完成':'标记完成',run:()=>toggleDone(id)});
  if(r.kind==='question')items.push({icon:'folder-input',label:r.inbox?'放到分类里':'改分类',run:()=>openPlace(id)});
@@ -1356,7 +1379,6 @@ $('restore-file').addEventListener('change',async event=>{
  try{const data=await readBackup(file);if(createMode)authMode();setRestoring(data);}
  catch(e){$('auth-error').textContent=e.message;}
 });
-$('quick-notebook').addEventListener('click',()=>chooseCategory('page'));
 $('view').addEventListener('click',()=>setView(!library));$('open-library').addEventListener('click',()=>setView(true));
 $('lock').addEventListener('click',guarded(async()=>{await saveNotebook();if(!notebook?.touched())await exclusive(lockInner);}));
 $('save').addEventListener('click',guarded(save));$('sync-now').addEventListener('click',guarded(()=>sync(true)));

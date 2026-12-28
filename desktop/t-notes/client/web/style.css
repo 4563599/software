@@ -159,18 +159,15 @@ button.g-lesson-head{width:100%;justify-content:flex-start;gap:10px;border:0;bor
 /* kte keeps each code line whole with its // comment; a narrow window scrolls the block sideways instead of breaking lines. */
 .g-body .md-pre{white-space:pre;overflow-wrap:normal;overflow-x:auto}
 /* 题库: the colours of the other pages, in three columns: categories, questions, the answer. */
-body.library.bank-open #workspace{grid-template-columns:216px 300px minmax(0,1fr)}
-body.library.bank-open .sidebar>button.active{background:transparent;font-weight:600}
 body.library.bank-open .editor{--read-max:780px;padding:26px 34px 20px}
-body.library.bank-open .tag-search{display:none}
-.bank-tree{margin:0 0 8px 12px;padding-left:6px;border-left:1px solid var(--line)}
-.bank-node{position:relative;display:flex;align-items:center;border-radius:5px;min-width:0}.bank-node:hover{background:#eaeef0}.bank-node.active{background:#fff}.sidebar .bank-node.active button.bank-name{color:var(--accent);font-weight:600}
+.bank-tree{min-height:0;overflow-y:auto;padding:4px 6px 14px;background:#fafbfc;border-right:1px solid var(--line)}
+.bank-node{position:relative;display:flex;align-items:center;border-radius:5px;min-width:0}.bank-node:hover{background:#eef1f3}.bank-node.active{background:var(--tint)}.bank-node.active button.bank-name{color:var(--accent);font-weight:600}
 .bank-node.menu-target{box-shadow:0 0 0 1px var(--accent) inset}
-.sidebar .bank-node button{min-height:30px;margin:0;border:0}.sidebar .bank-node button.bank-name{flex:1;min-width:0;padding:4px 8px 4px 7px;gap:7px;justify-content:flex-start;font-size:13px}
-.sidebar .bank-node button:is(.bank-fold,.bank-more){flex:none;width:22px;padding:0;justify-content:center;color:var(--muted)}.bank-node:has(.bank-fold) .bank-name{padding-left:2px!important}
-.sidebar .bank-node button:hover{background:transparent!important}.bank-name span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bank-name small{margin-left:auto;padding-left:6px;font-size:11px;font-weight:400;color:var(--muted)}.bank-name small.zero{opacity:.45}
-.bank-node svg{width:14px;height:14px;color:var(--muted)}.bank-node.active .bank-name svg{color:inherit}.sidebar .bank-node button.bank-more{position:absolute;right:3px;opacity:0}.bank-node:hover .bank-more,.sidebar .bank-node button.bank-more:focus-visible{opacity:1!important}.bank-node:has(.bank-more):is(:hover,:has(.bank-more:focus-visible)) small{visibility:hidden}.bank-node.depth-1{margin-left:22px}
-.sidebar .bank-tree button.bank-add{min-height:30px;margin:2px 0 0;padding:4px 8px;font-size:12px;color:var(--muted)}
+.bank-node button{min-height:32px;border:0;background:transparent}.bank-node button.bank-name{flex:1;min-width:0;padding:4px 8px 4px 9px;gap:7px;justify-content:flex-start;font-size:13.5px}
+.bank-node button:is(.bank-fold,.bank-more){flex:none;width:22px;padding:0;color:var(--muted)}.bank-node:has(.bank-fold) .bank-name{padding-left:2px!important}
+.bank-node button:hover{background:transparent}.bank-name span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bank-name small{margin-left:auto;padding-left:6px;font-size:11px;font-weight:400;color:var(--muted)}.bank-name small.zero{opacity:.45}
+.bank-node svg{width:14px;height:14px;color:var(--muted)}.bank-node.active .bank-name svg{color:inherit}.bank-node button.bank-more{position:absolute;right:3px;opacity:0}.bank-node:hover .bank-more,.bank-node button.bank-more:focus-visible{opacity:1!important}.bank-node:has(.bank-more):is(:hover,:has(.bank-more:focus-visible)) small{visibility:hidden}.bank-node.depth-1{margin-left:22px}
+.bank-tree button.bank-add{min-height:30px;margin:2px 0 0;padding:4px 9px;border:0;background:transparent;font-size:12px;color:var(--muted)}.bank-tree button.bank-add:hover{color:var(--accent)}
 .bank-head{padding:0 14px 10px;border-bottom:1px solid var(--line)}.bank-head-line{display:flex;align-items:center;gap:8px;min-width:0}.bank-head-line+.bank-head-line{margin-top:8px}
 #bank-place{min-width:0;font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#bank-count{flex:none;font-size:12px;color:var(--muted)}
 .bank-segment{display:flex;padding:2px;border-radius:6px;background:#f3f5f7}.bank-segment button{min-height:26px;padding:2px 9px;border:0;border-radius:5px;background:transparent;font-size:12px;color:var(--muted)}.bank-segment button.active{background:#fff;color:var(--accent);box-shadow:0 1px 2px #0000001f}
@@ -207,8 +204,8 @@ body.library.bank-open .tag-search{display:none}
 .bank-chip.active{border-color:var(--accent);background:var(--tint);color:var(--accent);font-weight:600}.bank-chip.add{border-style:dashed;color:var(--muted);background:transparent}
 .bank-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative;z-index:1;margin:0 0 -26px 40px}.bank-tools button{min-height:28px;padding:2px 8px;font-size:12px}.bank-tools svg{width:15px;height:15px}
 .dialog-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.small-dialog{width:min(360px,calc(100% - 28px))}.small-dialog input{margin-top:8px}
-@media(max-width:780px){body.library.bank-open #workspace{grid-template-columns:230px minmax(0,1fr)}.bank-tree{width:100%;margin:4px 0;border:0;display:flex;flex-wrap:wrap;gap:2px}body.library .sidebar .bank-node button{font-size:12px}}
-@media(max-width:530px){body.library.bank-open #workspace{display:block}body.library.bank-open .editor{padding:14px}}
+@media(max-width:780px){.bank-tree{max-height:30vh;padding:6px;border:0;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:2px}.bank-node button.bank-name{font-size:12px}}
+@media(max-width:530px){body.library.bank-open .editor{padding:14px}}
 /* Stock reports share the library sidebar; the sheet stays independent of the note editor. */
 body.library.stock-library .index,body.library.stock-library .editor,body.stock-library .tag-search{display:none}
 #stock-page{grid-column:2/-1;display:grid;grid-template-columns:178px minmax(0,1fr);min-height:0;min-width:0;overflow:hidden;line-height:1.5;font-variant-numeric:tabular-nums}
@@ -299,3 +296,30 @@ body.library.stock-library .index,body.library.stock-library .editor,body.stock-
  #stock-page tr>th:first-child{background:#f1f3f5}
  #stock-page tbody tr:hover td:first-child{background:#eff5fd}
 }
+/* On the desktop the notebook has three parts: the notes, 题库 and 语法学习. The app's other pages shrink to their icons
+   while it is open; the last button names them. The buttons for the parts stand above the leftmost column, at the same
+   spot in each part. */
+body.library.notebook-library :is(.index,.editor),body.notebook-open .tag-search,body:not(.notebook-open) #rail-toggle{display:none}
+#notebook-page{min-width:0;min-height:0;display:flex}
+#notebook-parts{padding:10px 10px 6px;background:#fafbfc}#notebook-parts .bank-segment{width:195px;background:#eceff1}#notebook-parts button{flex:1;min-height:27px;padding:2px 0;font-size:13px}#notebook-parts button.active{font-weight:600}
+#quick-parts{width:max-content;margin:0 16px 10px}#quick-parts button{min-height:27px;padding:2px 15px}
+@media(min-width:781px){
+ body.library.notebook-open #workspace{--side:216px;grid-template-columns:auto var(--side) minmax(0,1fr)}
+ body.library.notebook-open.bank-open #workspace{grid-template-columns:auto var(--side) 300px minmax(0,1fr)}body.library.notebook-open.grammar-library #workspace{--side:272px}
+ #notebook-parts{grid-area:1/2;z-index:2;align-self:start;height:46px;border-right:1px solid var(--line)}:is(.nb-tree,#bank-tree),body.library.grammar-library .index{margin-top:46px}
+ body.notebook-open .sidebar{grid-area:1/1}#notebook-page{grid-area:1/2/2/-1}#bank-tree,body.grammar-library .index{grid-area:1/2}body.library.bank-open .index,#grammar-page{grid-area:1/3}body.library.bank-open .editor{grid-area:1/4}
+ body.grammar-library #notebook-parts{background:#fff}
+ body.library.notebook-open .sidebar{display:flex;flex-direction:column;width:150px;padding:10px 8px;overflow-x:hidden}body.library.notebook-open .sidebar>button{flex:none;white-space:nowrap}
+ body.library.notebook-open .sidebar #rail-toggle{margin-top:auto;color:var(--muted)}
+ body.library.notebook-open:not(.rail-wide) .sidebar{width:52px}body.library.notebook-open:not(.rail-wide) .sidebar>button{font-size:0;gap:0;padding:9px}
+}
+@media(min-width:781px) and (max-width:1020px){body.library.notebook-library #workspace{--side:246px}#notebook-parts:has(~#notebook-page .nb.editing){display:none}}
+@media(max-width:780px){
+ body.library.notebook-open #workspace{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);overflow:hidden}#notebook-parts{grid-area:2/1/3/-1;border-bottom:1px solid var(--line)}#notebook-page{grid-area:3/1}
+ body.library.notebook-open.grammar-library #workspace{grid-template-columns:230px minmax(0,1fr)}body.library.notebook-open.bank-open #workspace{grid-template-columns:230px minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr)}#bank-tree{grid-area:3/1/4/-1}
+ body.library.notebook-open .sidebar{flex-wrap:nowrap;overflow-x:auto;gap:2px}body.library.notebook-open .sidebar button{flex:none;margin:0;padding:5px 9px}body.notebook-open #rail-toggle{display:none}
+}
+@media(max-width:530px){body.library.notebook-open:is(.bank-open,.grammar-library) #workspace{display:block;overflow-y:auto}}
+/* Little room: the buttons under a record keep their words on one line. */
+@media(max-width:1020px){.editor-actions button{white-space:nowrap}.bank-segment button{white-space:nowrap}.bank-head-line{flex-wrap:wrap}}
+@media(min-width:781px) and (max-width:1020px){body.library.notebook-open.bank-open #workspace{grid-template-columns:auto var(--side) 236px minmax(0,1fr)}body.library.bank-open .editor{padding:20px 18px 16px}body.library.bank-open .editor-actions{gap:6px}body.library.bank-open .editor-actions button{padding:6px 3px;gap:4px;font-size:13px}}

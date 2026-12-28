@@ -152,7 +152,7 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   await a.keyboard.press('Escape');assert(await a.locator('body').evaluate(e=>e.classList.contains('quick-list')),'Escape did not return to the list');
 
   // 语法学习: the quick window lists each class under its day, marked Claude or Codex; one opens the library on it.
-  await a.locator('[data-quick-filter="grammar"]').click();await a.locator('#grammar-quick .g-entry').first().waitFor();
+  await a.locator('[data-quick-filter="notebook"]').click();await a.locator('#quick-parts [data-quick-filter="grammar"]').click();await a.locator('#grammar-quick .g-entry').first().waitFor();
   assert(await a.locator('#grammar-quick .g-day-head').count()===2&&await a.locator('#grammar-quick .g-entry').count()===3&&await a.locator('#recent-list').isHidden()&&await a.locator('#quick-new').isHidden(),'Grammar entries are not listed in the quick window');
   const dayHeads=await a.locator('#grammar-quick .g-day-head').allInnerTexts();
   assert(dayHeads[0].includes(weekdayName(lessonDays[0]))&&dayHeads[0].includes('2 篇')&&dayHeads[1].includes('1 篇'),'Unexpected day headings: '+JSON.stringify(dayHeads));
@@ -521,7 +521,7 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   await f.locator('#auth-submit').click();await f.locator('#workspace').waitFor({state:'visible',timeout:20000});
   await addRecord(f,'Plain note',async()=>{await f.locator('#body').fill('不是配置');});
   const order=await f.evaluate(()=>['[data-quick-filter]','[data-filter]','#kind option'].map(selector=>[...document.querySelectorAll(selector)].map(el=>el.dataset.quickFilter||el.dataset.filter||el.value).join(',')));
-  assert(JSON.stringify(order)===JSON.stringify(['all,note,prompt,password,config,todo,question,grammar,pinned','all,note,prompt,password,config,todo,page,question,grammar,stocks,pinned,trash','note,prompt,password,config,todo,question']),'配置 is not before 待办: '+JSON.stringify(order));
+  assert(JSON.stringify(order)===JSON.stringify(['all,note,prompt,password,config,todo,notebook,pinned,page,question,grammar','all,note,prompt,password,config,todo,notebook,stocks,pinned,trash,page,question,grammar','note,prompt,password,config,todo,question']),'配置 is not before 待办: '+JSON.stringify(order));
   assert(await f.evaluate(()=>document.getElementById('format-row').hidden&&document.getElementById('note-row').hidden),'A note shows the config fields');
   await f.locator('[data-quick-filter="config"]').click();
   assert(await f.locator('#quick-title').textContent()==='配置'&&await rows(f)===0,'The config list is not empty at first');

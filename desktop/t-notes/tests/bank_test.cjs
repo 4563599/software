@@ -9,6 +9,8 @@ const backend=process.env.TNOTES_BACKEND||path.join(repo,'desktop-rust','target'
 const work=fs.mkdtempSync(path.join(os.tmpdir(),'tnotes-bank-test-')),master=crypto.randomBytes(15).toString('base64');
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const same=(actual,expected,message)=>assert(JSON.stringify(actual)===JSON.stringify(expected),message+': '+JSON.stringify(actual));
+// 题库 is one of the parts of 笔记本.
+const openBank=async page=>{const part=page.locator('#notebook-parts [data-filter="question"]');if(!await part.isVisible())await page.locator('[data-filter="notebook"]').click();await part.click();};
 const freePort=()=>new Promise((resolve,reject)=>{const probe=net.createServer();probe.once('error',reject);probe.listen(0,'127.0.0.1',()=>{const {port}=probe.address();probe.close(()=>resolve(port));});});
 
 const answer=`抽象类回答“**它是什么**”，接口回答“**它能做什么**”。
@@ -130,7 +132,7 @@ async function directly(browser){
  const titles=()=>page.locator('#record-list .record strong').allInnerTexts(),open=title=>page.locator('#record-list .record',{hasText:title}).locator('.record-open').click();
  const again=async()=>{await page.waitForTimeout(500);await page.reload();await page.waitForTimeout(700);if(await page.locator('#auth-screen').isVisible())await sign();await page.locator('#record-list .record').first().waitFor();await page.waitForTimeout(700);};
  await page.goto('http://127.0.0.1:'+port+'/');await page.locator('#auth-mode').click();await sign();
- await page.locator('#view').click();await page.locator('[data-filter="question"]').click();
+ await page.locator('#view').click();await openBank(page);
  await page.locator('#record-list .record',{hasText:'快速排序'}).waitFor();
  same(await titles(),['HashMap 的实现原理？','View 怎么画出来？','什么是快速排序？'],'Written questions did not come in, in their order');
  same((await page.locator('#bank-tree .bank-node:has(.bank-fold) .bank-name span').allInnerTexts()).join(),'Java,Kotlin,Android,Web,数据结构','The new category is missing');
@@ -177,7 +179,7 @@ async function computer(browser,vault,name,records){
  await page.goto('http://127.0.0.1:'+port+'/');
  if(!vault.user){await page.locator('#auth-mode').click();await page.locator('#master-confirm').fill(master);}
  await page.locator('#username').fill('qa-bank-sync');await page.locator('#master').fill(master);await page.locator('#auth-submit').click();
- await page.locator('#workspace').waitFor({state:'visible'});await page.locator('#view').click();await page.locator('[data-filter="question"]').click();
+ await page.locator('#workspace').waitFor({state:'visible'});await page.locator('#view').click();await openBank(page);
  return {page,sync:async()=>{await page.locator('#sync-now').click();await page.waitForTimeout(700);},
   waiting:async()=>{await page.locator('#bank-tree .bank-name',{hasText:'待整理'}).click();return page.locator('#record-list .record strong').allInnerTexts();},
   categories:async()=>(await page.locator('#bank-tree .bank-node:has(.bank-fold) .bank-name span').allInnerTexts()).join(),
@@ -202,7 +204,7 @@ async function twoComputers(browser){
  const folder=path.join(work,'records','bank'),had=vault.items.size;vault.hold.add('one').add('two');
  fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'many.md'),Array.from({length:70},(_,i)=>'@@ Java\n# 第 '+i+' 题？\n答案\n').join(''));
  await one.page.waitForTimeout(5000);
- for(const {page} of [one,two]){await page.locator('[data-filter="all"]').click();await page.locator('[data-filter="question"]').click();await page.locator('#bank-tree .bank-name',{hasText:'全部题目'}).click();await page.locator('#record-list .record',{hasText:'第 69 题'}).waitFor();}
+ for(const {page} of [one,two]){await page.locator('[data-filter="all"]').click();await openBank(page);await page.locator('#bank-tree .bank-name',{hasText:'全部题目'}).click();await page.locator('#record-list .record',{hasText:'第 69 题'}).waitFor();}
  await one.page.waitForTimeout(2500);vault.hold.clear();
  const done=async({page})=>{await page.locator('#sync-now').click();await page.waitForTimeout(300);await page.waitForFunction(()=>!document.getElementById('sync-label').textContent.startsWith('同步中'));};
  await done(one);assert(vault.items.size===had+60,'More than 60 records went up at once: '+(vault.items.size-had));
@@ -223,7 +225,7 @@ async function sameQuestion(browser){
    const asked=page.waitForResponse(response=>response.url().includes('/api/bank'));
    await page.reload();await page.waitForTimeout(700);
    if(await page.locator('#auth-screen').isVisible()){await page.locator('#username').fill('qa-bank-sync');await page.locator('#master').fill(master);await page.locator('#auth-submit').click();await page.locator('#workspace').waitFor({state:'visible'});}
-   await asked;await page.locator('[data-filter="question"]').click();await page.waitForTimeout(700);await sync();
+   await asked;await openBank(page);await page.waitForTimeout(700);await sync();
   };
   const write=async(one,two,at=0)=>{fs.writeFileSync(file,'@@ Java\n# 第一题？\n'+one+'\n@@ Java\n# 第二题？\n'+two+'\n');const time=new Date(Date.now()+at*60000);fs.utimesSync(file,time,time);await open();};
   return {page,sync,answers,open,write};
@@ -265,7 +267,7 @@ async function sameQuestion(browser){
 
   // The quick window: the bank is a filter of its own with the categories as chips.
   await a.setViewportSize({width:470,height:810});
-  await a.locator('[data-quick-filter="question"]').click();
+  await a.locator('[data-quick-filter="notebook"]').click();await a.locator('#quick-parts [data-quick-filter="question"]').click();
   await a.locator('#bank-quick button',{hasText:'待整理'}).waitFor();
   same((await texts('#bank-quick .todo-tags button')).map(t=>t.replace(/\s+/g,' ')),['全部','待整理 2','Java','Kotlin','Android','Web'],'Quick chips are wrong');
   await a.locator('#bank-quick button',{hasText:'待整理'}).click();
@@ -341,7 +343,7 @@ async function sameQuestion(browser){
   assert(!await a.locator('body').evaluate(e=>e.classList.contains('bank-open')),'The other pages took over the columns of the bank');
   same(await look(),bankLook,'The bank and the other pages have different colours');
   await a.locator('[data-filter="trash"]').click();same(await titles(),[],'The category list shows in the trash');
-  await a.locator('[data-filter="question"]').click();
+  await openBank(a);
 
   // Thrown away, a marked round does not come back; everything is there again after a reload.
   await a.locator('#record-list .record',{hasText:'StateFlow'}).click({button:'right'});await a.locator('#row-menu button',{hasText:/^删除$/}).click();

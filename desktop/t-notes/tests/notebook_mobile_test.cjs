@@ -30,7 +30,11 @@ const root=path.join(__dirname,'..'),shots=process.env.TNOTES_NOTEBOOK_SHOTS||''
   await page.goto(origin);await $('#login-name').fill('qa-phone');await $('#login-master').fill(master);await $('#login-submit').click();await $('#app').waitFor();await page.waitForFunction(()=>document.getElementById('sync-line').textContent.startsWith('已同步'));
   same(await texts('#record-list .row-title'),['普通备忘'],'notes of the notebook are not among the records');
   await $('.tab-btn[data-tab="notebook"]').tap();await $('.nb-folder').first().waitFor();
-  same([await texts('.nb-folder span'),await texts('.nb-item-title')],[['我的笔记','Android'],['Activity 启动模式','Handler 消息机制']],'folders and the latest notes');await shot('1-home');const folder=name=>page.locator('.nb-folder',{hasText:name});
+  same([await texts('.nb-folder span'),await texts('.nb-item-title')],[['我的笔记','Android'],['Activity 启动模式','Handler 消息机制']],'folders and the latest notes');await shot('1-home');
+  // 题库 and 语法 are parts of the notebook, each with the choice at the same spot; the tab opens the one used last.
+  const part=name=>page.locator('.tab:not([hidden]) .parts button',{hasText:name}),spot=()=>part('题库').boundingBox().then(({x,y})=>[x,y]),first=await spot();same(await texts('.tab-btn'),['记录','待办','笔记本','保险箱','stocker','我的'],'the tabs');
+  for(const [name,id] of [['题库','bank'],['语法','grammar']]){await part(name).tap();await $('#tab-'+id).waitFor();await wait(100);same([await spot(),await texts('.tab-btn.active'),await texts('.tab:not([hidden]) .parts .active')],[first,['笔记本'],[name]],name+' in the notebook');await shot('1-'+id);}
+  await $('.tab-btn[data-tab="records"]').tap();await $('.tab-btn[data-tab="notebook"]').tap();await $('#tab-grammar').waitFor();await page.reload();await $('.tab-btn[data-tab="notebook"]').tap();await $('#tab-grammar').waitFor();await part('笔记').tap();await $('.nb-folder').first().waitFor();const folder=name=>page.locator('.nb-folder',{hasText:name});
   // Into a folder and back with the gesture.
   await folder('Android').tap();same([await texts('.nb-folder span'),await texts('.nb-item-title')],[['四大组件'],['Handler 消息机制']],'inside Android');await $('.nb-folder').tap();same(await texts('.nb-item-title'),['Activity 启动模式'],'inside 四大组件');await shot('2-folder');
   await page.goBack();await wait(150);same(await texts('.nb-item-title'),['Handler 消息机制'],'one up');

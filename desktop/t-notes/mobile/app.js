@@ -35,10 +35,8 @@ const ICONS={
  'arrow-left':'<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
  'chevron-right':'<path d="m9 18 6-6-6-6"/>',
  'chevron-left':'<path d="m15 18-6-6 6-6"/>',
- 'graduation-cap':'<path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>',
  refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
  'chevron-down':'<path d="m6 9 6 6 6-6"/>',
- library:'<path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>',
  'notebook-text':'<path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9.5 8h5"/><path d="M9.5 12H16"/><path d="M9.5 16H14"/>',
  'square-code':'<path d="M10 9.5 8 12l2 2.5"/><path d="m14 9.5 2 2.5-2 2.5"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
  dices:'<rect width="12" height="12" x="2" y="10" rx="2" ry="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/><path d="M6 18h.01"/><path d="M10 14h.01"/><path d="M15 6h.01"/><path d="M18 9h.01"/>',
@@ -367,18 +365,27 @@ function fillList(id,shows,rows,row,empty){lists[id].fill(shows,rows.length?rows
 // ---- Tabs
 let currentTab='records',recordFilter='all',todoTag='',meView='home';
 let showDone=false;try{showDone=localStorage.getItem('tnotes-mobile-done-open')==='1';}catch{}
+// 笔记本 holds three parts: its notes, 题库 and 语法学习. They are chosen where the other tabs have their title, and the tab
+// opens the one used last.
+const parts={notebook:'笔记',bank:'题库',grammar:'语法'};let part='notebook';
+try{const kept=localStorage.getItem('tnotes-mobile-part');if(Object.hasOwn(parts,kept))part=kept;}catch{}
+const partButtons=()=>el('div',{class:'bank-segment parts',role:'group','aria-label':'笔记本里的内容'},...Object.entries(parts).map(([name,label])=>button({'data-part':name,onClick:()=>openTab(name)},label)));
+for(const name of ['bank','grammar'])$('tab-'+name).querySelector('.tab-title').prepend(partButtons());
+function markPart(){document.querySelectorAll('.parts button').forEach(b=>{const active=b.dataset.part===part;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});}
+function openTab(name){showTab(name);render();}
 function showTab(name){
  if(name!=='stocks')closeStockChart();
  currentTab=name;
+ if(Object.hasOwn(parts,name)){part=name;markPart();try{localStorage.setItem('tnotes-mobile-part',part);}catch{}}
  for(const tab of ['records','todo','notebook','vault','bank','grammar','stocks','me'])$('tab-'+tab).hidden=tab!==name;
  if(name==='grammar'){renderGrammar();void loadGrammar();}
  stockLive?.setActive(name==='stocks'&&!!token);
  if(name==='stocks')void loadStocks();
- document.querySelectorAll('.tab-btn').forEach(b=>{const active=b.dataset.tab===name;b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false');});
+ document.querySelectorAll('.tab-btn').forEach(b=>{const active=b.dataset.tab===(Object.hasOwn(parts,name)?'notebook':name);b.classList.toggle('active',active);b.setAttribute('aria-current',active?'page':'false');});
  if(name==='me'){meView='home';$('me-home').hidden=false;$('me-sub').hidden=true;}
  if(openRow)setRowOpen(openRow,false);
 }
-document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>{showTab(b.dataset.tab);render();}));
+document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>openTab(b.dataset.tab==='notebook'?part:b.dataset.tab)));
 
 function render(){
  if(!cache)return;
@@ -863,10 +870,10 @@ function renderNotebook(){
  if(notebook){notebook.draw();return;}
  notebookLoading||=(async()=>{
   const mine=keys,[{createPhoneNotebook},ready]=await Promise.all([import('./notebook.js'),openPictures()]);if(keys!==mine)return;
-  notebook=createPhoneNotebook($('tab-notebook'),{
+  notebook=createPhoneNotebook($('tab-notebook'),{title:partButtons(),
    records:()=>plain,record:id=>plain.get(id),waiting:id=>isWaiting(id)||unsaved.has(id),apply:applyLocal,pictures:ready,copy:text=>copyText(text,null),error:text=>{toast(text);logError(text);},
    push:pushOverlay,back:(name,close)=>{if(overlays[overlays.length-1]?.name===name)closeOverlay(name);else close();}
-  });notebook.draw();
+  });notebook.draw();markPart();
  })().catch(e=>{if(keys)logError(e.message);}).finally(()=>{notebookLoading=null;});
 }
 

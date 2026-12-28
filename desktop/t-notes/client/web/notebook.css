@@ -1,19 +1,5 @@
 /* 笔记本, on top of the desktop's style.css and the phone's own. */
 :is(.nb,.nb-layer,.nb-pop,.nb-dialog,.nb-phone-list,.nb-toast,.nb-sub) button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
-/* On the desktop the app's other pages shrink to their icons while the notebook is open; the last button names them. */
-body.library.notebook-library :is(.index,.editor),body.notebook-library .tag-search{display:none}
-body.library.notebook-library #workspace{grid-template-columns:auto minmax(0,1fr)}
-#notebook-page{grid-column:2/-1;min-width:0;min-height:0;display:flex}
-body:not(.notebook-library) #rail-toggle{display:none}
-@media(min-width:781px){
- body.library.notebook-library .sidebar{display:flex;flex-direction:column;width:150px;padding:10px 8px;overflow-x:hidden}body.library.notebook-library .sidebar>button{flex:none;white-space:nowrap}
- body.library.notebook-library .sidebar #rail-toggle{margin-top:auto;color:var(--muted)}
- body.library.notebook-library:not(.rail-wide) .sidebar{width:52px}body.library.notebook-library:not(.rail-wide) .sidebar>button{font-size:0;gap:0;padding:9px}
-}
-@media(max-width:780px){
- body.library.notebook-library #workspace{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);overflow:hidden}#notebook-page{grid-column:1}
- body.library.notebook-library .sidebar{flex-wrap:nowrap;overflow-x:auto;gap:2px}body.library.notebook-library .sidebar button{flex:none;margin:0;padding:5px 9px}body.notebook-library #rail-toggle{display:none}
-}
 .nb{flex:1;min-width:0;min-height:0;display:grid;grid-template-columns:216px 272px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 /* Folders */
 .nb-tree{display:flex;flex-direction:column;min-height:0;background:#fafbfc;border-right:1px solid var(--line)}
@@ -133,7 +119,7 @@ dialog.nb-dialog{width:min(420px,calc(100% - 28px));max-height:90vh;padding:22px
  .nb.editing{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}.nb.editing :is(.nb-tree,.nb-list){display:none}.nb.editing .nb-note{grid-column:1;grid-row:1}
  .nb-note-top{padding-left:20px}.nb-scroll{padding:8px 20px 30px}.nb-note .editor-actions{padding:10px 16px 12px}.nb-tools{padding-inline:14px}
 }
-@media(max-width:700px){.nb{grid-template-columns:190px minmax(0,1fr)}.nb-note .editor-actions button{font-size:13px;padding:6px 4px}}
+@media(max-width:700px){.nb{grid-template-columns:190px minmax(0,1fr)}.nb-note .editor-actions{gap:5px;padding-inline:10px}.nb-note .editor-actions button{font-size:13px;padding:6px 2px;gap:3px}}
 /* On the phone */
 .nb-layer{position:fixed;inset:0 0 auto;height:100%;z-index:30;display:flex;flex-direction:column;background:#fff}.nb-layer button{border:0}
 .nb-sub{flex:none;display:flex;align-items:center;gap:2px;padding:calc(10px + env(safe-area-inset-top,0px)) 8px 6px}.nb-sub h2{flex:1;min-width:0;font-size:17px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nb-sub h2 small{display:block;font-size:12px;font-weight:400;color:var(--muted);overflow:hidden;text-overflow:ellipsis}.nb-sub h2.path{font-size:13px;font-weight:400;color:var(--muted)}.nb-sub .round{flex:none}.nb-sub .primary{margin:0 6px}

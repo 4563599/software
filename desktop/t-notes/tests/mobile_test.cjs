@@ -77,6 +77,8 @@ const {fakeServer}=require('./fake_phone.cjs');
   });
   let typed='';page.on('dialog',d=>d.type()==='prompt'?d.accept(typed):d.accept());
   const shot=async name=>{if(shots)await page.screenshot({path:path.join(shots,name+'.png')});};
+  // 题库 and 语法 are parts of 笔记本, which opens the part used last.
+  const openPart=async name=>{await page.locator('.tab-btn[data-tab="notebook"]').click();await page.locator('.tab:not([hidden]) .parts [data-part="'+name+'"]').click();await page.locator('#tab-'+name).waitFor();assert(await page.locator('.tab-btn.active').getAttribute('data-tab')==='notebook','The tab of the part is not marked');};
   // Windows hands clipboard text back with CRLF line ends.
   const clipboard=async()=>(await page.evaluate(()=>navigator.clipboard.readText())).replace(/\r\n/g,'\n');
   const toast=text=>page.waitForFunction(wanted=>{const box=document.getElementById('toast');return box.classList.contains('show')&&box.textContent.includes(wanted);},text,{timeout:8000});
@@ -236,7 +238,7 @@ const {fakeServer}=require('./fake_phone.cjs');
   assert([...state.blobs.values()].every(row=>!JSON.stringify(row.envelope).includes('网络配置页')),'A grammar book reached the server in plain text');
   const showing=name=>page.waitForFunction(name=>document.getElementById('grammar-date-text').textContent===name&&document.querySelector('#grammar-day .g-lesson'),name,{timeout:15000});
   const sub=()=>page.locator('#grammar-date-sub').textContent();
-  await page.locator('.tab-btn[data-tab="grammar"]').click();
+  await openPart('grammar');
   await showing('EarthingSystemActivity.kt');
   assert(await sub()==='Codex'+weekdayName(lessonDays[0])+' · 1 个语法'&&await page.locator('#grammar-date-sub .g-source.codex').count()===1,'The newest class is not shown first: '+await sub());
   assert(await page.locator('#grammar-line').innerText()==='2 天 · 3 篇'&&await page.locator('#grammar-next').isDisabled()&&await page.locator('#grammar-prev').isEnabled(),'Grammar header is wrong');
@@ -277,7 +279,7 @@ const {fakeServer}=require('./fake_phone.cjs');
   await page.reload();await page.locator('#app').waitFor({state:'visible',timeout:20000});await row('record-list','手机上新建（改）').waitFor().catch(()=>{});
   assert(await page.locator('#login').isHidden()&&await row('record-list','手机上新建（改）').count()===1,'The remembered phone did not reopen the vault');
   // The books were kept on the phone: the lessons show again without downloading them a second time.
-  await page.locator('.tab-btn[data-tab="grammar"]').click();
+  await openPart('grammar');
   await showing('EarthingSystemActivity.kt');
   await page.waitForFunction(()=>!/正在读取/.test(document.getElementById('grammar-line').textContent),null,{timeout:15000});
   assert(state.blobGets===bookReads,'Unchanged grammar books were downloaded again');
@@ -434,7 +436,7 @@ const {fakeServer}=require('./fake_phone.cjs');
   // Logging out forgets the phone: the next visit asks for the master password.
   // 题库: categories with their sub-categories, an answer with its code coloured, 待整理, and a pasted answer.
   assert(!(await titles('record-list')).some(t=>/接口|协程|题库/.test(t)),'Questions show among the records');
-  await page.locator('.tab-btn[data-tab="bank"]').click();
+  await openPart('bank');
   const chips=async id=>(await page.locator('#'+id+' button').allInnerTexts()).map(t=>t.trim().replace(/\s*(\d+)$/,' $1'));
   assert(JSON.stringify(await chips('bank-chips'))===JSON.stringify(['全部','待整理 1','Java 1','Kotlin']),'Bank categories are wrong: '+await chips('bank-chips'));
   assert(JSON.stringify(await titles('bank-list'))===JSON.stringify(['抽象类与接口的区别？']),'What waits in 待整理 should not be in the list yet');
@@ -467,7 +469,7 @@ const {fakeServer}=require('./fake_phone.cjs');
   let sorted,level;
   for(const deadline=Date.now()+15000;Date.now()<deadline;await page.waitForTimeout(300)){sorted=await serverValue(ids.waiting);level=(await serverValue(ids.question)).level;if(sorted.inbox===false&&level===2)break;}
   assert(sorted.inbox===false&&sorted.subs.join()==='协程,Flow'&&level===2,'The changes did not reach the server: '+JSON.stringify([sorted.inbox,sorted.subs,level]));
-  const look=tab=>page.evaluate(tab=>['body','.tabbar','.tab-btn.active','#tab-'+tab+' h1','#tab-'+tab+' .chip.active'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [c.color,c.backgroundColor,c.fontFamily,c.getPropertyValue('--accent')].join(' ');}).join('\n'),tab);
+  const look=tab=>page.evaluate(tab=>['body','.tabbar','.tab-btn.active','#tab-'+tab+' .sync-line','#tab-'+tab+' .chip.active'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [c.color,c.backgroundColor,c.fontFamily,c.getPropertyValue('--accent')].join(' ');}).join('\n'),tab);
   const bankLook=await look('bank');await page.locator('.tab-btn[data-tab="records"]').click();assert(await look('records')===bankLook,'题库 and the other tabs have different colours');
   // The computer's version of a record arrives while the same record is open in the editor: both are kept. When nothing was
   // changed in the editor, the computer's text stays and there is no copy.

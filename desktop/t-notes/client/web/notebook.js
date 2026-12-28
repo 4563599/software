@@ -123,7 +123,7 @@ export function createNotebook(host,hooks,kept={}){
   if(!state.query&&n&&!listed().includes(n)){state.everywhere=false;state.sel={type:'folder',id:n.folder};reveal(n.folder);drawTree();}drawList();
  }}),quick=h('div',{class:'nb-quick'}),folders=h('div',{class:'nb-folders'}),place=h('div',{class:'nb-place'}),items=h('div',{class:'nb-items'}),pane=h('section',{class:'nb-note','aria-label':'笔记'});
  const grid=h('div',{class:'nb'},
-  h('nav',{class:'nb-tree','aria-label':'文件夹'},h('div',{class:'nb-tree-head'},h('strong',{text:'笔记本'}),h('button',{class:'nb-icon',title:'全部展开或收起','aria-label':'全部展开或收起',onclick:()=>{if(state.open.size)state.open.clear();else for(const id of t.shelf.folders.keys())state.open.add(id);drawTree();keep();}},icon('chevrons-down-up')),h('button',{class:'nb-icon',title:'新建文件夹','aria-label':'新建文件夹',onclick:()=>t.addFolder('')},icon('folder-plus'))),h('div',{class:'nb-tree-scroll'},quick,folders)),
+  h('nav',{class:'nb-tree','aria-label':'文件夹'},h('div',{class:'nb-tree-head'},h('strong',{text:'文件夹'}),h('button',{class:'nb-icon',title:'全部展开或收起','aria-label':'全部展开或收起',onclick:()=>{if(state.open.size)state.open.clear();else for(const id of t.shelf.folders.keys())state.open.add(id);drawTree();keep();}},icon('chevrons-down-up')),h('button',{class:'nb-icon',title:'新建文件夹','aria-label':'新建文件夹',onclick:()=>t.addFolder('')},icon('folder-plus'))),h('div',{class:'nb-tree-scroll'},quick,folders)),
   h('section',{class:'nb-list','aria-label':'笔记列表'},h('div',{class:'searchbar'},icon('search'),search,h('button',{title:'新建笔记（Ctrl+N）','aria-label':'新建笔记',onclick:()=>create()},icon('plus'))),place,items),pane);
  host.replaceChildren(grid);
  const keep=()=>hooks.place({sel:state.sel,open:[...state.open],deep:state.deep,sort:state.sort,note:state.note,outline:state.outline});
@@ -238,6 +238,12 @@ export function createNotebook(host,hooks,kept={}){
  // Saving to the disk failed: the text goes back into the editor.
  hooks.failed=(id,value)=>{if(state.edit)return;t.refresh();const n=t.shelf.note(id),e={...t.begin(n,value.folder),title:value.title,tag:value.tag,folder:value.folder,body:value.body,filled:null,id:n?id:null,unsaved:true};edit(e);e.filled=n?.r||null;};
 
+ // Opens one note, from another list of the app.
+ function show(id){
+  if(!leave())return;t.refresh();const n=t.shelf.note(id);
+  if(n){state.query=search.value='';state.everywhere=false;state.note=id;if(!listed().includes(n)){state.sel={type:'folder',id:n.folder};state.deep=true;reveal(n.folder);}}
+  draw();keep();items.querySelector('.active')?.scrollIntoView({block:'nearest'});
+ }
  function draw(){
   if(dragged)return;t.refresh();
   if(state.sel.type==='folder'&&!t.shelf.folder(state.sel.id))state.sel={type:'all'};
@@ -245,11 +251,11 @@ export function createNotebook(host,hooks,kept={}){
   drawTree();drawList();drawNote();
  }
  new ResizeObserver(()=>{if(host.offsetParent&&!state.edit&&drawn&&JSON.parse(drawn.key)[1]!==(pane.clientWidth>=900))drawNote();}).observe(pane);
- return {draw,leave,create,save,cancel,editing:()=>!!state.edit,touched:()=>!!state.edit&&t.touched(state.edit),find(){search.focus();search.select();},clearSearch(){if(search.value){search.value='';search.dispatchEvent(new Event('input'));}},close(){if(state.edit)finish();closePop();host.replaceChildren();document.querySelector('.nb-toast')?.remove();}};
+ return {draw,show,leave,create,save,cancel,editing:()=>!!state.edit,touched:()=>!!state.edit&&t.touched(state.edit),find(){search.focus();search.select();},clearSearch(){if(search.value){search.value='';search.dispatchEvent(new Event('input'));}},close(){if(state.edit)finish();closePop();host.replaceChildren();document.querySelector('.nb-toast')?.remove();}};
 }
 
 // ---- The phone: folders to step into, a note and its editor over the whole screen. `hooks` has besides: push(name,close)
-// and back(name,close), the page's way to have the back gesture close what is open.
+// and back(name,close), the page's way to have the back gesture close what is open; title, what stands over the folders.
 export function createPhoneNotebook(host,hooks){
  const p={folder:'',query:'',note:null,edit:null},t=tools(hooks,()=>draw()),layer=h('div',{class:'nb-layer',hidden:true});let drawn=null,after=null;
  document.body.append(layer);
@@ -274,7 +280,7 @@ export function createPhoneNotebook(host,hooks){
   const f=t.shelf.folder(p.folder),add=round('plus','新建',e=>menu(e.currentTarget,['square-pen','新建笔记',()=>openEdit(null,p.folder||t.shelf.subs('')[0].id)],['folder-plus',f?'新建子文件夹':'新建文件夹',()=>t.addFolder(p.folder)]),'accent');
   search.placeholder=f?`在「${f.name}」里搜索`:'搜索标题、正文和代码';
   head.className=f?'nb-sub':'tab-head';
-  if(!f){head.replaceChildren(h('div',{class:'tab-title'},h('h1',{text:'笔记本'}),h('span',{class:'sync-line',text:`${t.shelf.notes.length} 篇 · ${t.shelf.folders.size} 个文件夹`})),add);return;}
+  if(!f){head.replaceChildren(h('div',{class:'tab-title'},hooks.title,h('span',{class:'sync-line',text:`${t.shelf.notes.length} 篇 · ${t.shelf.folders.size} 个文件夹`})),add);return;}
   head.replaceChildren(round('arrow-left','上一层',up),h('h2',{},f.name,h('small',{text:(f.parent?t.shelf.pathText(f.parent)+' · ':'')+t.shelf.count(f.id)+' 篇'})),
    round('ellipsis-vertical','文件夹的更多操作',e=>menu(e.currentTarget,['pencil','重命名',()=>t.renameFolder(f)],['folder-input','移动到…',()=>t.moveFolderTo(f)],null,['trash-2','删除文件夹',()=>{if(confirm(`把「${f.name}」和里面的笔记放进回收站？`)){up();t.dropFolder(f);}}])),add);
  }

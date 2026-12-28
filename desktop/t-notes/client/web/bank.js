@@ -5,6 +5,9 @@
 import {codeTokens,detectLang,fenceFormats,plainText,renderInline,richPaste,splitRow,tabCells,tableBlock,tableRule} from './rich.js';
 
 export const catalogKind='bank-catalog',none='-';
+// The notes of the notebook (notebook.js), and the record that lists their folders. The lists of the bank and of the
+// notebook are records too, but never ones to show.
+export const pageKind='page',folderKind='page-folders',hiddenKinds=new Set([catalogKind,folderKind]);
 export const types={interview:'面试题',point:'知识点'};
 export const levels=['不会','模糊','会了'];
 // The categories a new bank starts with; the first change to them is saved as a record of its own (catalogKind).
@@ -20,7 +23,7 @@ export const cleanName=text=>(text||'').replace(/[\s,，、/›>]+/g,' ').trim()
 export const subsOf=r=>Array.isArray(r.subs)?r.subs.filter(sub=>typeof sub==='string'&&sub):[];
 export const isQuestion=r=>r.kind==='question'&&!r.deleted;
 // What someone wrote in a record. Pinning it, checking it off or marking how well it is known is not writing.
-export const textOf=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note,r.lang,...(r.kind==='question'?[r.category,subsOf(r).join('/'),r.qtype]:[])].map(text=>(text||'').replace(/\r\n?/g,'\n')));
+export const textOf=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note,r.lang,...(r.kind==='question'?[r.category,subsOf(r).join('/'),r.qtype]:r.kind===pageKind?[r.folder]:r.kind===folderKind?[JSON.stringify(r.folders)]:[])].map(text=>(text||'').replace(/\r\n?/g,'\n')));
 const sameText=(a,b)=>textOf(a)===textOf(b);
 // A record that another computer or the phone changed while its form was open here: `before` is what the form was filled
 // with, `other` what has arrived since, `mine` what the form holds. Changed on both sides, both are kept: mine is saved and

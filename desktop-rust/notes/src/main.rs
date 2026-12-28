@@ -6,6 +6,7 @@ mod blobs;
 mod codex;
 mod files;
 mod grammar;
+mod pictures;
 mod relay;
 #[cfg(windows)]
 mod share;
@@ -31,6 +32,7 @@ use axum::Router;
 use serde_json::{json, Value};
 use tokio::time::{sleep, timeout};
 
+use pictures::Pictures;
 use relay::Relay;
 #[cfg(windows)]
 use share::Share;
@@ -38,7 +40,9 @@ use store::Store;
 use worker::{Page, Worker};
 
 const LIMIT: usize = 24 * 1024 * 1024;
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+/// A picture on a slow line.
+const PICTURE_PATIENCE: Duration = Duration::from_secs(120);
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 type ApiResult = io::Result<Response>;
 
 struct Backend {
@@ -49,6 +53,7 @@ struct Backend {
     open_log: Option<PathBuf>,
     enrollment: PathBuf,
     store: Arc<Mutex<Store>>,
+    pictures: Arc<Pictures>,
     relay: Option<Arc<Relay>>,
     stock_status: Option<tokio::sync::watch::Receiver<stocks::Upload>>,
     worker: Option<Worker>,
@@ -109,10 +114,11 @@ fn text_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 fn asset(path: &str) -> Option<(&str, &'static str)> {
     match path {
         "/" => Some(("index.html", "text/html; charset=utf-8")),
-        "/style.css" => Some(("style.css", "text/css; charset=utf-8")),
+        "/style.css" | "/notebook.css" => Some((&path[1..], "text/css; charset=utf-8")),
         "/icon.svg" => Some(("icon.svg", "image/svg+xml; charset=utf-8")),
         "/app.js" | "/rich.js" | "/crypto.js" | "/grammar.js" | "/bank.js" | "/lucide.js"
-        | "/stocks.js" => Some((&path[1..], "application/javascript; charset=utf-8")),
+        | "/stocks.js" | "/notebook.js" | "/notedoc.js" | "/noteedit.js" | "/noteicons.js"
+        | "/pictures.js" => Some((&path[1..], "application/javascript; charset=utf-8")),
         _ => None,
     }
 }
@@ -225,11 +231,27 @@ impl Backend {
             let view = share.view(parts.uri.query().unwrap_or("")).await?;
             return Ok(reply(200, &view));
         }
-        let bytes = match timeout(Duration::from_secs(15), to_bytes(body, LIMIT)).await {
+        let here = path.starts_with(pictures::ROUTE);
+        let sealed = here || matches!(path, "/v1/files" | "/v1/files/part");
+        let limit = if sealed { pictures::LARGEST } else { LIMIT };
+        let bytes = match timeout(Duration::from_secs(15), to_bytes(body, limit)).await {
             Ok(Ok(bytes)) => bytes,
             Ok(Err(_)) => return Ok(error(413, "Body too large")),
             Err(_) => return Ok(error(408, "Request timeout")),
         };
+        if here {
+            let (pictures, method) = (self.pictures.clone(), method.clone());
+            let uri = parts.uri.clone();
+            return tokio::task::spawn_blocking(move || {
+                pictures.request(&method, uri.path(), uri.query(), &bytes)
+            })
+            .await?;
+        }
+        if sealed {
+            return self
+                .carry(method, &parts.uri, headers, bytes.to_vec())
+                .await;
+        }
         let input = if bytes.is_empty() {
             Value::Null
         } else {
@@ -313,6 +335,34 @@ impl Backend {
             _ => Ok(error(404, "Not found")),
         }
     }
+
+    /// A picture on its way between the page and the server's file store: bytes, not JSON.
+    async fn carry(
+        &self,
+        method: &Method,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+        body: Vec<u8>,
+    ) -> ApiResult {
+        let Some(relay) = &self.relay else {
+            return Ok(error(503, "服务器尚未配置"));
+        };
+        let body = match *method {
+            Method::GET => None,
+            Method::PUT => Some(body),
+            _ => return Ok(error(405, "Method not allowed")),
+        };
+        let path = uri.path_and_query().map_or("", |path| path.as_str());
+        let token =
+            text_header(headers, "authorization").and_then(|value| value.strip_prefix("Bearer "));
+        let answer = relay
+            .exchange(method.clone(), path, body, token, PICTURE_PATIENCE)
+            .await;
+        Ok(match answer {
+            Ok((status, bytes)) => response(status, "application/octet-stream", bytes),
+            Err(_) => error(502, "同步服务器暂时无法连接，图片会稍后再传"),
+        })
+    }
 }
 
 async fn dispatch(State(backend): State<Arc<Backend>>, request: Request) -> Response {
@@ -391,6 +441,7 @@ async fn run() -> io::Result<()> {
         origin,
         csrf,
         store: store.clone(),
+        pictures: Arc::new(Pictures::new(&data)),
         web: client.join("web"),
         open_log: env_path("TNOTES_OPEN_LOG"),
         enrollment: data.join("enrollment.once"),

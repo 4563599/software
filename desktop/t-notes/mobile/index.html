@@ -12,6 +12,7 @@
  <link rel="icon" href="icon.svg">
  <link rel="manifest" href="manifest.webmanifest">
  <link rel="stylesheet" href="style.css">
+ <link rel="stylesheet" href="notebook.css">
  <script src="app.js" type="module"></script>
 </head>
 <body>
@@ -65,6 +66,8 @@
   </div>
   <ul id="todo-done-list" class="list" hidden></ul>
  </main>
+
+ <main id="tab-notebook" class="tab" aria-label="笔记本" hidden></main>
 
  <main id="tab-vault" class="tab" aria-label="保险箱" hidden>
   <header class="tab-head"><div class="tab-title"><h1>保险箱</h1><span class="sync-line">账号和密码</span></div>
@@ -143,6 +146,7 @@
  <nav id="tabbar" class="tabbar" aria-label="主导航">
   <button class="tab-btn active" data-tab="records" type="button"><span class="tab-icon" data-icon="layers"></span>记录</button>
   <button class="tab-btn" data-tab="todo" type="button"><span class="tab-icon" data-icon="list-checks"></span>待办<span id="todo-badge" class="badge" hidden></span></button>
+  <button class="tab-btn" data-tab="notebook" type="button"><span class="tab-icon" data-icon="notebook-text"></span>笔记本</button>
   <button class="tab-btn" data-tab="vault" type="button"><span class="tab-icon" data-icon="lock"></span>保险箱</button>
   <button class="tab-btn" data-tab="bank" type="button"><span class="tab-icon" data-icon="library"></span>题库</button>
   <button class="tab-btn" data-tab="grammar" type="button"><span class="tab-icon" data-icon="graduation-cap"></span>语法</button>

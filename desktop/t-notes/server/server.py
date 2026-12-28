@@ -54,7 +54,7 @@ ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PAGE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
               ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json"}
 PAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*\.[a-z]+$")
-PAGE_POLICY = ("default-src 'self'; img-src 'self' data: https://webquoteklinepic.eastmoney.com/GetPic.aspx; "
+PAGE_POLICY = ("default-src 'self'; img-src 'self' data: blob: https://webquoteklinepic.eastmoney.com/GetPic.aspx; "
                "style-src 'self'; script-src 'self'; connect-src 'self'; "
                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'")
 
@@ -898,7 +898,7 @@ def main():
     # so the desktops keep the certificate they already trust on the main port.
     mobile = config.get("mobile")
     if mobile:
-        phone = listener(config, store, mobile["port"], mobile.get("cert"), mobile.get("key"), mobile["root"])
+        phone = listener(config, store, mobile["port"], mobile.get("cert"), mobile.get("key"), mobile["root"], files=files)
         threading.Thread(target=phone.serve_forever, daemon=True).start()
     server.serve_forever()
 

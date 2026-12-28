@@ -5,6 +5,7 @@ Node 22+, OpenSSL (or Git for Windows), Chrome and the project's Playwright.
 The Python server and every browser profile use only temporary test data.
 """
 import argparse
+import base64
 import gzip
 import hashlib
 import json
@@ -16,7 +17,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
+import uuid
 from contextlib import contextmanager
 
 HERE = Path(__file__).resolve().parent
@@ -226,10 +229,72 @@ def sync(work, env):
     print("PASS: two Rust clients, original server, legacy login and encrypted cache compatibility")
 
 
+def pictures(work, env):
+    """A picture of the notebook goes up through one backend and comes down through another, byte for byte."""
+    folder = work / "pictures"
+    folder.mkdir()
+    port, first, second = free_port(), free_port(), free_port()
+    invitation, vault, name = "test-enrollment-only", str(uuid.uuid4()), "qa-pictures"
+    (folder / "service.json").write_text(json.dumps({
+        "host": "127.0.0.1", "port": port, "database": str(folder / "vault.sqlite3"),
+        "cert": str(work / "server-ca.pem"), "key": str(work / "key.pem"),
+        "enrollment_digest": hashlib.sha256(invitation.encode()).hexdigest(),
+    }), encoding="utf-8")
+    # The certificate is looked for beside the client's configuration.
+    shutil.copy(work / "server-ca.pem", folder / "server-ca.pem")
+    (folder / "server.json").write_text(json.dumps({"url": f"https://127.0.0.1:{port}/"}), encoding="utf-8")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def backend(port, name):
+        (folder / name).mkdir()
+        return service([env["TNOTES_TEST_BIN"]], {**env, "TNOTES_PORT": str(port), "TNOTES_DATA": str(folder / name),
+                                                  "TNOTES_CONFIG": str(folder / "server.json")}, port, http=True)
+
+    def ask(port, method, route, body=None, token=""):
+        origin = f"http://127.0.0.1:{port}"
+        with opener.open(origin + "/api/bootstrap", timeout=15) as reply:
+            headers = {"X-TNotes-CSRF": json.load(reply)["csrf"], "Authorization": "Bearer " + token}
+        data = json.dumps(body).encode() if isinstance(body, dict) else body
+        if data:
+            headers["Content-Type"] = "application/json" if isinstance(body, dict) else "application/octet-stream"
+        try:
+            with opener.open(urllib.request.Request(origin + route, data, headers, method=method), timeout=30) as reply:
+                return reply.status, reply.read()
+        except urllib.error.HTTPError as refused:
+            return refused.code, refused.read()
+
+    sealed = {"iv": base64.b64encode(b"x" * 12).decode(), "data": base64.b64encode(b"s" * 32).decode()}
+    with service([sys.executable, NOTES / "server/server.py", "--config", folder / "service.json"], env, port):
+        with backend(first, "one"), backend(second, "two"):
+            (folder / "one" / "enrollment.once").write_text(invitation, encoding="utf-8")
+            status, answer = ask(first, "POST", "/v1/register", {
+                "id": vault, "name": name, "salt": base64.b64encode(b"s" * 16).decode(), "check": sealed, "auth": "a" * 64})
+            assert status == 200, answer
+            tokens = [json.loads(ask(at, "POST", "/v1/login", {"name": name, "auth": "a" * 64})[1])["token"]
+                      for at in (first, second)]
+            for size in (300_000, 4 * 1024 * 1024 + 28):
+                picture, content = str(uuid.uuid4()), os.urandom(size)
+                part = f"/v1/files/part?object={picture}&n=0"
+                assert ask(first, "PUT", f"/api/pictures/{picture}", content)[0] == 200
+                assert json.loads(ask(first, "GET", "/api/pictures")[1])["waiting"] == [picture]
+                entry = {"id": picture, "base": 0, "envelope": sealed, "object": {"id": picture, "parts": 1, "size": size}}
+                status, answer = ask(first, "PUT", "/v1/files", {"items": [entry]}, tokens[0])
+                assert status == 200 and json.loads(answer)["items"][0]["rev"] == 1, answer
+                assert ask(second, "GET", part, token=tokens[1])[0] == 425
+                assert ask(first, "PUT", part, content, tokens[0])[0] == 200
+                assert ask(first, "POST", f"/api/pictures/{picture}")[0] == 200
+                assert json.loads(ask(first, "GET", "/api/pictures")[1])["waiting"] == []
+                assert ask(second, "GET", part, token=tokens[1]) == (200, content)
+                assert ask(second, "PUT", f"/api/pictures/{picture}?sent=1", content)[0] == 200
+                assert ask(second, "GET", f"/api/pictures/{picture}") == (200, content)
+                assert ask(second, "GET", part)[0] == 401
+    print("PASS: pictures of the notebook between two backends and the original server", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("exe", type=Path)
-    parser.add_argument("--suite", choices=["all", "relay", "sync", "ui"], default="all")
+    parser.add_argument("--suite", choices=["all", "relay", "sync", "pictures", "ui"], default="all")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="tnotes-rust-") as directory:
         work = Path(directory)
@@ -244,6 +309,8 @@ def main():
             run_fixture(env, "relay_retry_test.cjs", work)
         if args.suite in ("all", "sync"):
             sync(work, env)
+        if args.suite in ("all", "pictures"):
+            pictures(work, env)
         if args.suite in ("all", "ui"):
             run_fixture(env, "ui_features_test.cjs")
 

@@ -15,7 +15,6 @@ pub struct Relay {
     pub origin: String,
     client: Client,
     /// Keeps connections open: opening one can take longer than sending a piece of a file.
-    #[cfg(windows)]
     files: Client,
     data: PathBuf,
 }
@@ -160,7 +159,6 @@ impl Relay {
         };
         Ok(Some(Self {
             client: client(0)?,
-            #[cfg(windows)]
             files: client(8)?,
             origin: url.origin().ascii_serialization(),
             data: data.to_owned(),
@@ -223,9 +221,8 @@ impl Relay {
         Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
     }
 
-    /// One request of the file sync. `patience` covers all of it: a piece of a file takes its time on a slow line,
+    /// One request of the file sync, or a picture of the notebook. `patience` covers all of it: a piece of a file takes its time on a slow line,
     /// and the server may wait for news before it answers.
-    #[cfg(windows)]
     pub async fn exchange(
         &self,
         method: Method,

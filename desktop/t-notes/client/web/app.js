@@ -1,11 +1,11 @@
 import {derive,restore,encrypt,decrypt,randomSalt,serverRecords} from './crypto.js';
 import {detectLang,firstLink,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
+import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
 let csrf=document.querySelector('meta[name="tnotes-csrf"]').content;
-const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
-const icons={note:'sticky-note',prompt:'sparkles',password:'key-round',todo:'list-checks',config:'file-code',question:'library'};
+const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目',page:'笔记'};
+const icons={note:'sticky-note',prompt:'sparkles',password:'key-round',todo:'list-checks',config:'file-code',question:'library',page:'notebook-text'};
 // Draws the icons that are still place holders. Without the mark the finished ones carry, the next call would draw every
 // icon of the page again.
 function refreshIcons(root=document){globalThis.lucide?.createIcons({root});for(const icon of root.querySelectorAll('svg[data-lucide]'))icon.removeAttribute('data-lucide');}
@@ -66,15 +66,25 @@ async function api(url,options={}) {
   // "transient" marks failures worth retrying: the backend not answering yet, or failing for a moment.
   let res;try{res=await fetch(url,{...options,body,headers});}catch{throw Object.assign(Error('本机后台暂时无法连接，当前未保存的修改仍保留在窗口中。'),{transient:true});}
   let data;try{data=await res.json();}catch{throw Object.assign(Error('服务返回了无法识别的响应'),{transient:true});}
-  // Rejected before dispatch: refreshing this token cannot duplicate a write.
-  if(res.status===403&&data.code==='LOCAL_SESSION_STALE'&&attempt===0){
-   const bootstrap=await fetch('/api/bootstrap',{cache:'no-store'});
-   if(!bootstrap.ok)throw Error('本地连接无法恢复，请从 T 按钮重新打开');
-   const fresh=await bootstrap.json();
-   if(typeof fresh.csrf!=='string'||!/^[a-f0-9]{64}$/.test(fresh.csrf))throw Error('本地服务校验失败，请重新打开');
-   csrf=fresh.csrf;continue;
-  }
+  if(res.status===403&&data.code==='LOCAL_SESSION_STALE'&&attempt===0){await freshSession();continue;}
   if(!res.ok){const e=Error(data.error||'操作失败');e.status=res.status;e.transient=res.status>=500;throw e;}return data;
+ }
+}
+// Rejected before dispatch: refreshing this token cannot duplicate a write.
+async function freshSession(){
+ const bootstrap=await fetch('/api/bootstrap',{cache:'no-store'});
+ if(!bootstrap.ok)throw Error('本地连接无法恢复，请从 T 按钮重新打开');
+ const fresh=await bootstrap.json();
+ if(typeof fresh.csrf!=='string'||!/^[a-f0-9]{64}$/.test(fresh.csrf))throw Error('本地服务校验失败，请重新打开');
+ csrf=fresh.csrf;
+}
+// Sealed pictures go as they are, not as JSON.
+async function rawApi(url,{method='GET',body}={}){
+ for(let attempt=0;;attempt++){
+  const headers={'X-TNotes-CSRF':csrf};if(token)headers.Authorization='Bearer '+token;if(body)headers['Content-Type']='application/octet-stream';
+  const res=await fetch(url,{method,headers,body,cache:'no-store'});if(res.ok)return res;
+  const data=await res.json().catch(()=>({}));if(res.status===403&&data.code==='LOCAL_SESSION_STALE'&&!attempt){await freshSession();continue;}
+  throw Object.assign(Error(data.error||'操作失败'),{status:res.status});
  }
 }
 async function persist(){
@@ -127,8 +137,9 @@ async function syncInner(manual=false,retried=false){
     if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
      const value={...plain.get(item.id),title:plain.get(item.id).title+'（冲突副本）',deleted:false,updated:Date.now()};
      const id=crypto.randomUUID();candidate={id,rev:0,pending:true,envelope:await encrypt(mine.key,profile().id,id,value)};
-     // A second list of the bank's categories is folded into the first (catalogOf); there is nothing to compare.
-     cache.data.items.push(candidate);plain.set(id,value);item.pending=false;if(value.kind!==catalogKind)conflicts++;
+     // A second list of the bank's categories or the notebook's folders is folded into the first (catalogOf, shelf); there
+     // is nothing to compare.
+     cache.data.items.push(candidate);plain.set(id,value);item.pending=false;if(!hiddenKinds.has(value.kind))conflicts++;
      arrived.add(id);if(other){Object.assign(item,other);take(item.id,await decrypt(mine.key,profile().id,item.id,other.envelope));}
      await persist();
     }
@@ -168,6 +179,7 @@ async function syncInner(manual=false,retried=false){
   if(conflicts)notice('已保留 '+conflicts+' 个冲突副本，请在资料库中核对。','keep');
   // Do not hold up note edits while a market feed is slow.
   stockView?.sync(manual);
+  void syncPictures();
   void takeRounds();
  } catch(e){
   if(keys!==mine)return;
@@ -233,32 +245,34 @@ function recordFromForm(){
  return {kind,title:$('title').value.trim()||'未命名记录',body:$('body').value,tag:$('tag').value.trim(),pinned,account:$('account').value,password:$('password').value,site:$('site').value,note:$('note').value,lang:$('lang').value,created:selected?previous.created:Date.now(),done,doneAt:done?previous.doneAt:undefined,deleted:false,updated:Date.now(),...asked};
 }
 function todoTime(r){return r.done?'完成于 '+shortTime(r.doneAt||r.updated):shortTime(r.created||r.updated);}
-// The bank's list of categories is a record too, but never one to show.
-function orderedRecords(){return [...plain].filter(([,r])=>r.kind!==catalogKind).sort((a,b)=>Number(b[1].pinned)-Number(a[1].pinned)||b[1].updated-a[1].updated);}
+// The bank's list of categories and the notebook's of folders are records too, but never ones to show.
+function orderedRecords(){return [...plain].filter(([,r])=>!hiddenKinds.has(r.kind)).sort((a,b)=>Number(b[1].pinned)-Number(a[1].pinned)||b[1].updated-a[1].updated);}
 function isRecordKind(value){return Object.prototype.hasOwnProperty.call(names,value);}
 function finished(r){return r.kind==='todo'&&!!r.done;}
-// To-dos and configs are features of their own: each shows only under its own category (and in the trash), never in
+// To-dos, configs, questions and the notebook's notes are features of their own: each shows only under its own category (and in the trash), never in
 // 全部, 已置顶 or their search.
-const separateKinds=new Set(['todo','config','question']);
+const separateKinds=new Set(['todo','config','question','page']);
 function inCategory(r,category){return category==='trash'||(separateKinds.has(category)?r.kind===category:!separateKinds.has(r.kind));}
 // Passwords are deliberately not searchable; everything else a record shows is.
-function matches(r,query){return !query||[r.title,r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
-function categorySelection(value){filter=value;quickFilter=value==='trash'||value==='stocks'?'all':value;}
+function matches(r,query){return !query||[r.title,r.kind==='page'?r.body.replace(/<[^>]+>/g,' '):r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
+function categorySelection(value){filter=value;quickFilter=['trash','stocks','page'].includes(value)?'all':value;}
 function syncCategoryButtons(){
  for(const [selector,current,field] of [['[data-filter]',filter,'filter'],['[data-quick-filter]',quickFilter,'quickFilter']]){
   document.querySelectorAll(selector).forEach(button=>{const active=button.dataset[field]===current;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
  }
 }
 function libraryRecords(){
+ if(filter==='page')return [];
  if(filter==='question')return listQuestions(plain,bankPlace,{...bankShow,query:$('search').value});
  const query=$('search').value.trim().toLowerCase(),tag=$('tag-filter').value.trim().toLowerCase();
  return orderedRecords().filter(([,r])=>(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
 }
 function chooseCategory(value){
- if(value==='stocks'){
-  if(!config.stocks||!mayLeave())return;
+ if(value==='page'&&inNotebook()||inNotebook()&&!mayLeave())return;
+ if(value==='stocks'||value==='page'){
+  if(value==='stocks'&&!config.stocks||!mayLeave())return;
   categorySelection(value);
-  openDefaultRecordForStocks();
+  openLibraryPage();
   return;
  }
  const draft=editing&&selected===null;
@@ -300,7 +314,9 @@ function showViewer(){
  if(config&&r.body){const format=formatOf(r);$('read-format').textContent=formatNames[format];$('read-format').title=r.lang?'格式':'自动识别的格式，编辑时可以改';$('read-lines').textContent=renderCode($('read-code'),r.body,format)+' 行';}
  else $('read-code').replaceChildren();
  renderLinked($('read-title'),r.title);
- if(r.kind==='question')renderAnswer($('read-body'),r.body,copyBlock);else renderRich($('read-body'),config?r.note||'':r.body||'');
+ $('read-body').oncopy=$('read-body').onclick=null;$('read-body').classList.toggle('nb-body',r.kind==='page');
+ if(r.kind==='page'){$('read-body').replaceChildren();void showPage(selected,r).catch(e=>{if(e!==loggedOut)notice(e.message,'error');});}
+ else if(r.kind==='question')renderAnswer($('read-body'),r.body,copyBlock);else renderRich($('read-body'),config?r.note||'':r.body||'');
  $('read-body').classList.toggle('config-note',config);$('read-body').classList.toggle('bank-answer',r.kind==='question');
  $('read-tag').textContent=r.tag||'';$('read-secret').hidden=r.kind!=='password';
  $('read-account').textContent=r.account||'';$('view-password').value=r.password||'';
@@ -318,7 +334,7 @@ function resetEditor(){
  forms++;filledWith=null;overtaken=false;
  document.body.classList.remove('quick-list');
  const category=library?filter:quickFilter;
- if(category==='trash'||category==='grammar'||category==='stocks')categorySelection('all');
+ if(['trash','grammar','stocks','page'].includes(category))categorySelection('all');
  selected=null;$('kind').value=isRecordKind(category)?category:'note';for(const id of fields)$(id).value='';
  if($('kind').value==='todo')$('tag').value=todoTag;
  placeForm.set({category:bankPlace.category===none?'':bankPlace.category,subs:bankPlace.sub?[bankPlace.sub]:[],qtype:bankShow.type});placeChosen=!!bankPlace.sub;
@@ -342,7 +358,7 @@ const placeKey='tnotes-place',listScroll={quick:0,library:0};let placeTimer;
 const lists=Object.fromEntries([['quick','recent-list'],['library','record-list']].map(([view,id])=>[view,{box:$(id),rows:longList($(id),{ready:refreshIcons})}]));
 function rememberPlace(){
  if(!keys)return;
- const place={library,filter,quickFilter,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],open:!document.body.classList.contains('quick-list'),scroll:listScroll};
+ const place={library,filter,quickFilter,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],notebook:notebookPlace,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
  try{localStorage.setItem(placeKey,JSON.stringify(place));}catch{}
 }
 function rememberPlaceSoon(){clearTimeout(placeTimer);placeTimer=setTimeout(rememberPlace,300);}
@@ -355,7 +371,8 @@ function restorePlace(){
  if(!place||typeof place!=='object'){openDefaultRecord();return;}
  const known=value=>typeof value==='string'&&(isRecordKind(value)||['all','pinned','trash','grammar'].includes(value));
  if(known(place.filter)||(config.stocks&&place.filter==='stocks'))filter=place.filter;
- if(known(place.quickFilter)&&place.quickFilter!=='trash')quickFilter=place.quickFilter;
+ if(known(place.quickFilter)&&!['trash','page'].includes(place.quickFilter))quickFilter=place.quickFilter;
+ if(place.notebook&&typeof place.notebook==='object')notebookPlace=place.notebook;
  if(typeof place.todoTag==='string')setTodoTag(place.todoTag);
  const text=value=>typeof value==='string'?value:'';
  bankPlace={inbox:place.bankPlace?.inbox===true,category:text(place.bankPlace?.category),sub:text(place.bankPlace?.sub)};
@@ -382,7 +399,7 @@ function openDefaultRecord(){
  selected=null;for(const id of fields)$(id).value='';pinned=false;dirty=false;
  $('pin').setAttribute('aria-pressed','false');setEditing(false);showViewer();if(library&&isRecordKind(filter))$('kind-label').textContent=names[filter];document.body.classList.add('quick-list');renderList();fitReadingWindow();
 }
-function mayLeave(){return !dirty||confirm('当前修改尚未保存。确定放弃这次修改吗？');}
+function mayLeave(){return (!dirty||confirm('当前修改尚未保存。确定放弃这次修改吗？'))&&(!notebook||notebook.leave());}
 function showQuickList(){
  if(!mayLeave())return;
  if(selected)loadEditor(selected,false,false);else openDefaultRecord();
@@ -390,6 +407,7 @@ function showQuickList(){
 }
 function focusSearch(){
  if(library&&filter==='stocks'){stockView?.focus();return;}
+ if(inNotebook()){notebook?.find();return;}
  if(!library&&!document.body.classList.contains('quick-list')){showQuickList();return;}
  const box=library?$('search'):$('quick-search');box.focus();box.select();
 }
@@ -560,8 +578,57 @@ function renderGrammar(){
  if(entry){renderLessons($('grammar-day'),entry,renderRich);$('grammar-page').scrollTop=0;}
  else $('grammar-day').replaceChildren(Object.assign(document.createElement('p'),{className:'empty',textContent:list.textContent}));
 }
+// 笔记本 (notebook.js) is a page of the library like stocker. It is loaded when it is first opened, or when a picture
+// still has to go to the server.
+let notebook=null,notebookPlace,notebookLoading=null,pictures=null,waitingNow=new Set();
+const inNotebook=()=>!!keys&&library&&filter==='page';
+const pictureDisk={
+ async get(id){try{return new Uint8Array(await (await rawApi('/api/pictures/'+id)).arrayBuffer());}catch(e){if(e.status===404)return null;throw e;}},
+ put:(id,data,sent)=>rawApi('/api/pictures/'+id+(sent?'?sent=1':''),{method:'PUT',body:data}),
+ waiting:async()=>(await (await rawApi('/api/pictures')).json()).waiting,
+ sent:id=>rawApi('/api/pictures/'+id,{method:'POST'})
+};
+const pictureServer={
+ async get(id){if(!config.remote||!token)return null;try{return new Uint8Array(await (await rawApi('/v1/files/part?object='+id+'&n=0')).arrayBuffer());}catch{return null;}},
+ enter:item=>rawApi('/v1/files',{method:'PUT',body:JSON.stringify({items:[item]})}).then(res=>res.json()),
+ put:(id,data)=>rawApi('/v1/files/part?object='+id+'&n=0',{method:'PUT',body:data})
+};
+async function openPictures(){
+ const mine=keys,{createPictures}=await import('./pictures.js');if(keys!==mine)throw loggedOut;
+ return pictures||=createPictures({key:mine.key,vault:profile().id,disk:pictureDisk,server:pictureServer});
+}
+async function syncPictures(){
+ try{
+  if(!pictures&&!(await pictureDisk.waiting()).length)return;
+  const ready=await openPictures();for(const id of ['notebook-page','read-body'])ready.retry($(id));await ready.send();
+ }catch(e){if(e!==loggedOut&&keys)notice(e.message,'error','sync');}
+}
+function drawNotebook(){
+ if(notebook){notebook.draw();return;}
+ notebookLoading||=(async()=>{
+  const mine=keys,[{createNotebook},ready]=await Promise.all([import('./notebook.js'),openPictures()]);if(keys!==mine)return;
+  notebook=createNotebook($('notebook-page'),{
+   records:()=>{waitingNow=new Set((cache.data?.items||[]).filter(x=>x.pending).map(x=>x.id));return plain;},record:id=>plain.get(id),waiting:id=>waitingNow.has(id)||unsaved.has(id),
+   apply:applyLocal,pictures:ready,copy:text=>navigator.clipboard.writeText(text),openLink:href=>guarded(()=>openLink(href))(),error:text=>notice(text,'error'),menu:openRowMenu,place:value=>{notebookPlace=value;rememberPlaceSoon();}
+  },notebookPlace);
+  if(inNotebook())notebook.draw();
+ })().catch(e=>{if(e!==loggedOut)notice(e.message,'error');}).finally(()=>{notebookLoading=null;});
+}
+// A note of the notebook in the trash, read only.
+async function showPage(id,r){
+ const [{drawBody},ready]=await Promise.all([import('./notedoc.js'),openPictures()]);if(selected!==id||plain.get(id)!==r)return;
+ drawBody($('read-body'),r.body,{pictures:ready,copy:text=>navigator.clipboard.writeText(text),openLink:href=>guarded(()=>openLink(href))()});
+}
+// What is being written in the notebook is saved before the vault is closed or backed up.
+const saveNotebook=async()=>{if(notebook?.touched())await notebook.save();};
+function setRail(wide){
+ document.body.classList.toggle('rail-wide',wide);const label=wide?'只显示图标':'显示名称',button=$('rail-toggle');setIcon(button,wide?'panel-left-close':'panel-left-open',label);button.title=label;refreshIcons(button);
+}
+for(const button of document.querySelectorAll('.sidebar>[data-filter]'))button.title=button.textContent.trim();
+$('rail-toggle').addEventListener('click',()=>{const wide=!document.body.classList.contains('rail-wide');setRail(wide);try{localStorage.setItem('tnotes-rail',wide?'1':'0');}catch{}});
+{let wide=false;try{wide=localStorage.getItem('tnotes-rail')==='1';}catch{}setRail(wide);}
 let stockView;
-function openDefaultRecordForStocks(){
+function openLibraryPage(){
  if(!library)setView(true);
  openDefaultRecord();
  rememberPlace();
@@ -572,6 +639,7 @@ function renderList(){
  document.body.classList.toggle('stock-library',stockOpen);
  $('stock-page').hidden=!stockOpen;
  stockView?.setActive(stockOpen);
+ document.body.classList.toggle('notebook-library',inNotebook());$('notebook-page').hidden=!inNotebook();if(inNotebook())drawNotebook();
  const grammarLibrary=library&&filter==='grammar',grammarQuick=!library&&quickFilter==='grammar';
  document.body.classList.toggle('bank-open',inBank());
  document.body.classList.toggle('grammar-library',grammarLibrary);
@@ -1202,6 +1270,7 @@ function showBackup(info){
 async function loadBackup(){try{showBackup(await api('/api/backup'));}catch(e){$('backup-state').textContent=e.message;}}
 function clearUnlocked(){
  stockView?.reset();
+ notebook?.close();pictures?.close();notebook=pictures=null;notebookPlace=undefined;
  if(!library)closeBig();keys=null;token=null;plain.clear();selected=null;dirty=false;editing=false;remembered=false;lastSyncError='';
  $('master').value='';$('master-confirm').value='';$('workspace').hidden=true;$('auth-screen').hidden=false;$('lock-state').textContent='未登录';
  for(const id of [...fields,'prompt-output','view-password','search','quick-search','tag-filter','todo-add-quick','todo-add-library','todo-title-quick','todo-title-library','todo-tag-quick','todo-tag-library'])$(id).value='';
@@ -1287,8 +1356,9 @@ $('restore-file').addEventListener('change',async event=>{
  try{const data=await readBackup(file);if(createMode)authMode();setRestoring(data);}
  catch(e){$('auth-error').textContent=e.message;}
 });
+$('quick-notebook').addEventListener('click',()=>chooseCategory('page'));
 $('view').addEventListener('click',()=>setView(!library));$('open-library').addEventListener('click',()=>setView(true));
-$('lock').addEventListener('click',guarded(()=>exclusive(lockInner)));
+$('lock').addEventListener('click',guarded(async()=>{await saveNotebook();if(!notebook?.touched())await exclusive(lockInner);}));
 $('save').addEventListener('click',guarded(save));$('sync-now').addEventListener('click',guarded(()=>sync(true)));
 for(const id of ['new-record','quick-new','new-from-empty'])$(id).addEventListener('click',()=>{if(mayLeave())resetEditor();});
 $('edit').addEventListener('click',()=>{if(selected)loadEditor(selected,true);});
@@ -1392,11 +1462,13 @@ $('backup-dir-save').addEventListener('click',guarded(async()=>{
  showBackup(await api('/api/backup',{method:'PUT',body:{dir:$('backup-dir').value.trim()}}));notice('备份文件夹已更新');
 }));
 $('backup-now').addEventListener('click',guarded(async()=>{
+ await saveNotebook();
  // Waiting in the queue also lets changes still being saved in the background land first.
  await exclusive(async()=>{if(dirty)await saveInner();});
  const info=await api('/api/backup',{method:'POST'});showBackup(info);notice('已备份到 '+info.dir);
 }));
 $('export').addEventListener('click',guarded(async()=>{
+ await saveNotebook();
  await exclusive(async()=>{if(dirty)await saveInner();});
  const raw=JSON.stringify({format:'tnotes-encrypted-backup-v1',data:cache.data});
  const url=URL.createObjectURL(new Blob([raw],{type:'application/json'}));const a=document.createElement('a');
@@ -1418,13 +1490,15 @@ document.addEventListener('keydown',event=>{
   // its find bar, or a second browser window, which this tool must never have.
   event.preventDefault();
   if(event.shiftKey||!keys||open)return;
+  if(inNotebook()){if(key==='s')void notebook?.save();else if(key==='n')notebook?.create();else if(key==='f')notebook?.find();return;}
   if(key==='s'){if(editing&&!$('save').disabled)$('save').click();}
   else if(key==='n'){if(mayLeave())resetEditor();}
   else if(key==='f')focusSearch();
   return;
  }
  if(event.key==='Escape'&&!event.isComposing&&keys&&!open){
-  if(editing)$('cancel-edit').click();
+  if(inNotebook()){if(notebook?.editing())notebook.cancel();else notebook?.clearSearch();}
+  else if(editing)$('cancel-edit').click();
   else if(!library&&!document.body.classList.contains('quick-list'))showQuickList();
   else{const box=library?$('search'):$('quick-search');if(box.value){box.value='';renderList();}}
  }
@@ -1435,10 +1509,10 @@ setInterval(()=>{if(keys&&inBank()&&!document.hidden)void takeRounds(true);},120
 // Lessons from conversations held since the page opened show up while 语法学习 is open.
 setInterval(()=>{if(keys&&inGrammar()&&!document.hidden)void loadGrammar(true);},120000);
 window.addEventListener('online',()=>{if(keys)void sync();});
-window.addEventListener('beforeunload',event=>{if(dirty||unsaved.size){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(dirty||notebook?.touched()||unsaved.size){event.preventDefault();event.returnValue='';}});
 // The toolbar changes to a new version by itself and closes this window for it. The title tells it what is not saved.
 function showUnsaved(){
- const open=dirty||unsaved.size||['todo-add-quick','todo-add-library'].some(id=>$(id).value.trim());
+ const open=dirty||notebook?.touched()||unsaved.size||['todo-add-quick','todo-add-library'].some(id=>$(id).value.trim());
  const title='T Notes v4'+(open?' · 未保存':'');if(document.title!==title)document.title=title;
 }
 setInterval(showUnsaved,2000);
@@ -1447,7 +1521,7 @@ window.addEventListener('pagehide',rememberPlace);
 for(const [view,{box}] of Object.entries(lists))box.addEventListener('scroll',()=>{listScroll[view]=box.scrollTop;rememberPlaceSoon();});
 channel.onmessage=event=>{
  if(event.data.type==='logout'){
-  void exclusive(async()=>{remembered=false;if(dirty)notice('另一窗口已退出登录。请先保存当前修改，再退出此窗口，避免丢失内容。','error');else clearUnlocked();});return;
+  void exclusive(async()=>{remembered=false;if(dirty||notebook?.touched())notice('另一窗口已退出登录。请先保存当前修改，再退出此窗口，避免丢失内容。','error');else clearUnlocked();});return;
  }
  if(event.data.version>cache.version&&keys)notice('另一窗口更新了记录。为避免覆盖，请退出后重新登录，再继续编辑。','error');
 };

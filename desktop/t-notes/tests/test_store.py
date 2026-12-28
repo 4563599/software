@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import os
 import tempfile
 import threading
 import time
@@ -132,7 +133,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(body, b'<!doctype html><title>t</title>')
         self.assertEqual(headers['Content-Type'], 'text/html; charset=utf-8')
         self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
-        self.assertIn("img-src 'self' data: https://webquoteklinepic.eastmoney.com/GetPic.aspx;", headers['Content-Security-Policy'])
+        self.assertIn("img-src 'self' data: blob: https://webquoteklinepic.eastmoney.com/GetPic.aspx;", headers['Content-Security-Policy'])
         self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
         self.assertIn("frame-ancestors 'none'", headers['Content-Security-Policy'])
         self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
@@ -423,6 +424,27 @@ class FilesTests(ServedTests):
         self.assertEqual(self.ask('GET', f'/v1/files/part?object={thing}&n=0')[0], 404)
         self.assertEqual(self.content(), [])
         self.assertEqual(self.changes()['used'], 5)
+
+    def test_a_picture_travels_over_the_phone_listener(self):
+        # The notebook's pictures: one part each, under the id of their entry, sent from a computer and read on a phone.
+        (self.root / 'page').mkdir()
+        http = server.SyncServer(('127.0.0.1', 0), self.store, str(self.root / 'page'), self.files)
+        threading.Thread(target=http.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        phone = self.connect()
+        phone.port = http.server_address[1]
+        token = self.ask('POST', '/v1/login', {'name': 'test-vault', 'auth': 'a' * 64}, line=phone)[1]['token']
+        phone = self.connect()
+        phone.port = http.server_address[1]
+        picture, sealed = str(uuid.uuid4()), os.urandom(300000)
+        self.put(self.entry('{}', object_id=picture, size=len(sealed), entry_id=picture))
+        self.assertEqual(self.ask('GET', f'/v1/files/part?object={picture}&n=0', token=token, line=phone)[0], 425)
+        self.assertEqual(self.part(picture, 0, sealed)[1], {'have': 1, 'parts': 1})
+        self.assertEqual(self.ask('GET', f'/v1/files/part?object={picture}&n=0', token=token, line=phone), (200, sealed))
+        self.assertEqual(self.ask('GET', f'/v1/files/part?object={picture}&n=0', token='', line=phone)[0], 401)
+        # Sent twice, as after a lost answer: told that it is there.
+        self.assertEqual(self.put({**self.entry('{}', object_id=picture, size=1, entry_id=picture), 'envelope': self.sealed('other')})[0]['error'], 409)
 
     def test_room_is_kept_free(self):
         self.files.limit = 100

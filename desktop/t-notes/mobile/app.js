@@ -5,11 +5,11 @@
 import {derive,encrypt,decrypt,serverRecords,unb64} from './crypto.js';
 import {detectLang,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderRich,renderSite,richPaste,shortTime,tabCells} from './rich.js';
 import {entrySummary,fetchBooks,groupEntries,readBooks,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {catalogKind,catalogOf,codeHint,countOf,countPlaces,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
+import {catalogOf,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
 
 const $=id=>document.getElementById(id);
-const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目'};
-const marks={note:'记',prompt:'词',password:'账',config:'码',todo:'办',question:'题'};
+const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目',page:'笔记'};
+const marks={note:'记',prompt:'词',password:'账',config:'码',todo:'办',question:'题',page:'本'};
 const recordChips=[['all','全部'],['note','备忘录'],['prompt','提示词'],['password','账号'],['config','配置'],['pinned','置顶']];
 
 // Icons: lucide shapes (ISC licence, see LUCIDE-LICENSE.txt on the desktop), drawn as inline SVG.
@@ -39,6 +39,7 @@ const ICONS={
  refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
  'chevron-down':'<path d="m6 9 6 6 6-6"/>',
  library:'<path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>',
+ 'notebook-text':'<path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9.5 8h5"/><path d="M9.5 12H16"/><path d="M9.5 16H14"/>',
  'square-code':'<path d="M10 9.5 8 12l2 2.5"/><path d="m14 9.5 2 2.5-2 2.5"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
  dices:'<rect width="12" height="12" x="2" y="10" rx="2" ry="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/><path d="M6 18h.01"/><path d="M10 14h.01"/><path d="M15 6h.01"/><path d="M18 9h.01"/>',
  link:'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
@@ -181,7 +182,7 @@ async function syncInner(manual=false,retried=false){
     const mine=plain.get(item.id)||{};
     const value={...mine,title:(mine.title||'未命名记录')+'（冲突副本）',deleted:false,updated:Date.now()};
     const id=crypto.randomUUID();candidate={id,rev:0,pending:true,envelope:await encrypt(keys.key,cache.profile.id,id,value)};
-    cache.items.push(candidate);plain.set(id,value);item.pending=false;conflicts++;
+    cache.items.push(candidate);plain.set(id,value);item.pending=false;if(!hiddenKinds.has(value.kind))conflicts++;
     if(other){Object.assign(item,other);plain.set(item.id,await decrypt(keys.key,cache.profile.id,item.id,other.envelope));}
     await saveCache();
    }
@@ -211,6 +212,7 @@ async function syncInner(manual=false,retried=false){
   setSync(pending()?pending()+' 条等待同步':'已同步 · '+shortTime(cache.lastSync));
   if(conflicts)toast('已保留 '+conflicts+' 个冲突副本，请核对');
   if(currentTab==='stocks'){stockLive?.retry();void loadStocks();}
+  void syncPictures();
  }catch(e){
   if(e.status===401&&!retried){token=null;syncing=false;return syncInner(manual,true);}
   setSync(e.offline?(pending()?'离线 · '+pending()+' 条待同步':'离线'):'同步失败','error');
@@ -267,7 +269,7 @@ async function copyText(text,message='已复制'){
   const area=el('textarea',{readonly:true});area.value=text;document.body.append(area);area.select();
   const done=document.execCommand('copy');area.remove();if(!done){logError('浏览器没有允许复制');return;}
  }
- toast(message);
+ if(message)toast(message);
 }
 function copyRecord(r){
  if(r.kind==='password')return copyText(r.password,'已复制密码');
@@ -276,11 +278,11 @@ function copyRecord(r){
 }
 
 // ---- Shared record helpers (the same rules as the desktop)
-const separateKinds=new Set(['todo','config','question']);
+const separateKinds=new Set(['todo','config','question','page']);
 function inCategory(r,category){return category==='trash'||(separateKinds.has(category)?r.kind===category:!separateKinds.has(r.kind));}
 function matches(r,query){return !query||[r.title,r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
-// The bank's list of categories is a record too, but never one to show.
-const ordered=()=>[...plain].filter(([,r])=>r.kind!==catalogKind).sort((a,b)=>Number(!!b[1].pinned)-Number(!!a[1].pinned)||b[1].updated-a[1].updated);
+// The bank's list of categories and the notebook's of folders are records too, but never ones to show.
+const ordered=()=>[...plain].filter(([,r])=>!hiddenKinds.has(r.kind)).sort((a,b)=>Number(!!b[1].pinned)-Number(!!a[1].pinned)||b[1].updated-a[1].updated);
 const isWaiting=id=>!!cache?.items.find(x=>x.id===id)?.pending;
 const firstLine=text=>(text||'').split('\n').find(line=>line.trim())||'';
 function todoTime(r){return r.done?'完成于 '+shortTime(r.doneAt||r.updated):shortTime(r.created||r.updated);}
@@ -368,7 +370,7 @@ let showDone=false;try{showDone=localStorage.getItem('tnotes-mobile-done-open')=
 function showTab(name){
  if(name!=='stocks')closeStockChart();
  currentTab=name;
- for(const tab of ['records','todo','vault','bank','grammar','stocks','me'])$('tab-'+tab).hidden=tab!==name;
+ for(const tab of ['records','todo','notebook','vault','bank','grammar','stocks','me'])$('tab-'+tab).hidden=tab!==name;
  if(name==='grammar'){renderGrammar();void loadGrammar();}
  stockLive?.setActive(name==='stocks'&&!!token);
  if(name==='stocks')void loadStocks();
@@ -383,7 +385,7 @@ function render(){
  if(sliding||openRow){renderQueued=true;renderBadges();return;}
  renderQueued=false;
  // Only what is on the screen: a tab is drawn when it is opened.
- ({records:renderRecords,todo:renderTodos,vault:renderVault,bank:renderBank,me:renderMe})[currentTab]?.();renderBadges();
+ ({records:renderRecords,todo:renderTodos,notebook:renderNotebook,vault:renderVault,bank:renderBank,me:renderMe})[currentTab]?.();renderBadges();
 }
 function renderRecords(){
  const chips=$('record-chips');chips.replaceChildren(...recordChips.map(([value,label])=>button({class:'chip'+(value===recordFilter?' active':''),'aria-pressed':String(value===recordFilter),onClick:()=>{recordFilter=value;renderRecords();}},label)));
@@ -507,14 +509,14 @@ function renderBadges(){
  $('me-error-count').textContent=errors?errors+' 个错误':(errorLog.length?'无未处理的错误':'');$('me-error-count').classList.toggle('alert',!!errors);
 }
 function renderMe(){
- const trash=[...plain.values()].filter(r=>r.deleted&&r.kind!==catalogKind).length;
+ const trash=[...plain.values()].filter(r=>r.deleted&&!hiddenKinds.has(r.kind)).length;
  $('me-trash-count').textContent=trash?trash+' 条':'空';
  if(meView!=='home')renderMeSub();
 }
 function renderMeSub(){
  if(meView==='trash'){
   $('me-sub-title').textContent='回收站';$('me-sub-action').hidden=true;
-  const rows=[...plain].filter(([,r])=>r.deleted&&r.kind!==catalogKind).sort((a,b)=>b[1].updated-a[1].updated);
+  const rows=[...plain].filter(([,r])=>r.deleted&&!hiddenKinds.has(r.kind)).sort((a,b)=>b[1].updated-a[1].updated);
   fillList('me-sub-list','trash',rows,(id,r)=>{
    const row=el('li',{class:'row'});const main=el('div',{class:'row-main'},el('span',{class:'mark '+r.kind,'aria-hidden':'true',text:marks[r.kind]||'记'}),el('div',{class:'row-text'},titleLine(r),el('span',{class:'row-meta',text:names[r.kind]+' · 删除于 '+shortTime(r.updated)})),el('div',{class:'row-quick'},button({'aria-label':'恢复',onClick:()=>restoreRecord(id)},icon('undo'))));
    main.addEventListener('click',event=>{if(!event.target.closest('button'))openSheet(id);});row.append(main);return row;
@@ -534,7 +536,7 @@ $('sync-now').addEventListener('click',()=>sync(true));
 $('me-logout').addEventListener('click',async()=>{
  if(!confirm('退出登录？这台手机记住的登录会被清除，下次要输入主密码。'))return;
  keys=null;token=null;plain.clear();grammarLessons=[];grammarDrawn='';$('grammar-day').replaceChildren();$('todo-list').replaceChildren();for(const list of Object.values(lists))list.clear();
- resetStocks();await kvDel('remember');closeSheet();showLogin();
+ notebook?.close();pictures?.close();notebook=pictures=null;resetStocks();await kvDel('remember');closeSheet();showLogin();
 });
 $('record-search').addEventListener('input',renderRecords);
 $('vault-search').addEventListener('input',renderVault);
@@ -823,6 +825,51 @@ $('grammar-day').addEventListener('touchend',event=>{
  if(Math.abs(dx)>70&&Math.abs(dx)>2*Math.abs(dy))showGrammarEntry(dx>0?1:-1);
 },{passive:true});
 
+// ---- 笔记本 (notebook.js): loaded when its tab is first opened, or when a picture still has to go to the server. Its
+// pictures are kept sealed on the phone beside the records, by vault.
+let notebook=null,notebookLoading=null,pictures=null;
+async function rawApi(path,{method='GET',body}={}){
+ const headers={};if(token)headers.Authorization='Bearer '+token;if(body)headers['Content-Type']='application/octet-stream';
+ const response=await fetch(path,{method,headers,body,cache:'no-store',credentials:'omit'});
+ if(!response.ok)throw Object.assign(Error('图片没有上传（'+response.status+'）'),{status:response.status});return response;
+}
+let waitingSerial=Promise.resolve();
+const waitingPictures=vault=>kvGet('pictures-waiting:'+vault).then(ids=>Array.isArray(ids)?ids:[]);
+function pictureDisk(vault){
+ const change=how=>waitingSerial=waitingSerial.catch(()=>{}).then(async()=>kvSet('pictures-waiting:'+vault,how(await waitingPictures(vault))));
+ return {
+  get:async id=>await kvGet('picture:'+vault+':'+id)||null,
+  async put(id,data,sent){if(!await dbReady)throw Error('这个浏览器不允许网页保存数据，图片存不下');await kvSet('picture:'+vault+':'+id,data);if(!sent)await change(ids=>[...ids.filter(other=>other!==id),id]);},
+  waiting:()=>waitingPictures(vault),sent:id=>change(ids=>ids.filter(other=>other!==id))
+ };
+}
+const pictureServer={
+ async get(id){if(!token)return null;try{return new Uint8Array(await (await rawApi('/v1/files/part?object='+id+'&n=0')).arrayBuffer());}catch{return null;}},
+ enter:item=>rawApi('/v1/files',{method:'PUT',body:JSON.stringify({items:[item]})}).then(response=>response.json()),
+ put:(id,data)=>rawApi('/v1/files/part?object='+id+'&n=0',{method:'PUT',body:data})
+};
+async function openPictures(){
+ const mine=keys,vault=cache.profile.id,{createPictures}=await import('./pictures.js');if(!keys||keys!==mine)throw Error('已退出登录');
+ return pictures||=createPictures({key:mine.key,vault,disk:pictureDisk(vault),server:pictureServer});
+}
+async function syncPictures(){
+ const mine=keys;
+ try{
+  if(!pictures&&!(await waitingPictures(cache.profile.id)).length)return;
+  const ready=await openPictures();for(const root of document.querySelectorAll('.nb-layer,#sheet-body'))ready.retry(root);await ready.send();
+ }catch(e){if(keys&&keys===mine)logError(e.message,'sync');}
+}
+function renderNotebook(){
+ if(notebook){notebook.draw();return;}
+ notebookLoading||=(async()=>{
+  const mine=keys,[{createPhoneNotebook},ready]=await Promise.all([import('./notebook.js'),openPictures()]);if(keys!==mine)return;
+  notebook=createPhoneNotebook($('tab-notebook'),{
+   records:()=>plain,record:id=>plain.get(id),waiting:id=>isWaiting(id)||unsaved.has(id),apply:applyLocal,pictures:ready,copy:text=>copyText(text,null),error:text=>{toast(text);logError(text);},
+   push:pushOverlay,back:(name,close)=>{if(overlays[overlays.length-1]?.name===name)closeOverlay(name);else close();}
+  });notebook.draw();
+ })().catch(e=>{if(keys)logError(e.message);}).finally(()=>{notebookLoading=null;});
+}
+
 // ---- Back button and gestures: the sheet, the editor and the pages in 我的 each add a step to the history, so the
 // phone's back gesture closes them instead of leaving the page.
 const overlays=[];
@@ -890,6 +937,9 @@ function buildSheet(){
    parts.push(el('div',{class:'code-box'},el('div',{class:'code-head'},el('strong',{text:formatNames[format]}),el('span',{text:lines+' 行'}),button({class:'text',onClick:()=>copyText(r.body,'已复制配置')},'复制')),code));
   }
   if(r.note){const rich=el('div',{class:'rich'});renderRich(rich,r.note);parts.push(el('span',{class:'section-label',text:'说明'}),rich);}
+ }else if(r.kind==='page'){
+  const rich=el('div',{class:'nb-body'});parts.push(rich);
+  void Promise.all([import('./notedoc.js'),openPictures()]).then(([{drawBody},ready])=>drawBody(rich,r.body,{pictures:ready,copy:copyText})).catch(e=>logError(e.message));
  }else if(r.body&&r.kind!=='question'){const rich=el('div',{class:'rich note-card'});renderRich(rich,r.body);parts.push(rich);}
  const variables=r.kind==='prompt'?promptVariables(r.body):[];
  let fillResult=null;

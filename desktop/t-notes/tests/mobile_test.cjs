@@ -4,58 +4,8 @@
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),os=require('node:os'),zlib=require('node:zlib');
 const {chromium,devices}=require('playwright');
-const answer=require('./fake_records.cjs');
 const root=path.join(__dirname,'..'),shots=process.env.TNOTES_MOBILE_SHOTS||'';
-// The same headers server.py sends with the page, so the page is tested under the same rules.
-const policy="default-src 'self'; img-src 'self' data: https://webquoteklinepic.eastmoney.com/GetPic.aspx; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
-const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js':'mobile/app.js','/style.css':'mobile/style.css','/manifest.webmanifest':'mobile/manifest.webmanifest','/crypto.js':'client/web/crypto.js','/rich.js':'client/web/rich.js','/grammar.js':'client/web/grammar.js','/bank.js':'client/web/bank.js','/icon.svg':'client/web/icon.svg'};
-files['/stocks.js']='client/web/stocks.js';
-const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
-
-function fakeServer(){
- const state={user:null,records:new Map(),sessions:new Map(),puts:0,blobs:new Map(),blobGets:0,answers:[]};
- const send=(res,code,data)=>{const raw=Buffer.from(JSON.stringify(data));res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Content-Length':raw.length,'Cache-Control':'no-store'});res.end(raw);};
- const server=http.createServer((req,res)=>{
-  const url=new URL(req.url,'http://x');
-  if(req.method==='GET'&&files[url.pathname]){
-   const file=path.join(root,files[url.pathname]),raw=fs.readFileSync(file);
-   res.writeHead(200,{'Content-Type':types[path.extname(file)],'Content-Length':raw.length,'Cache-Control':'no-cache','Content-Security-Policy':policy,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});return res.end(raw);
-  }
-  let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
-   try{
-    const data=body?JSON.parse(body):{};
-    const owner=()=>{const session=state.sessions.get((req.headers.authorization||'').replace('Bearer ',''));if(!session||session<Date.now())throw [401,'Session expired'];return true;};
-    if(req.method==='GET'&&url.pathname==='/v1/profile'){if(!state.user||url.searchParams.get('name')!==state.user.name)throw [404,'Vault not found'];const {id,name,salt,check}=state.user;return send(res,200,{id,name,salt,check,kdf:'pbkdf2-sha256-hkdf-v1'});}
-    if(req.method==='POST'&&url.pathname==='/v1/login'){
-     if(!state.user||data.name!==state.user.name||crypto.createHash('sha256').update(String(data.auth)).digest('hex')!==state.user.authHash)throw [401,'Invalid credentials'];
-     const token=crypto.randomBytes(16).toString('hex');state.sessions.set(token,Date.now()+3600000);return send(res,200,{token});
-    }
-    if(req.method==='GET'&&url.pathname==='/v1/records'){owner();const found=answer(url.searchParams,state.records.values());state.answers.push(found);return send(res,200,found);}
-    if(req.method==='PUT'&&url.pathname==='/v1/records'){
-     owner();const row=state.records.get(data.id);state.puts++;
-     if(row&&JSON.stringify(row.envelope)===JSON.stringify(data.envelope))return send(res,200,{id:data.id,rev:row.rev});
-     if((!row&&data.base!==0)||(row&&row.rev!==data.base))throw [409,'Revision conflict'];
-     const rev=(row?row.rev:0)+1;state.records.set(data.id,{id:data.id,rev,envelope:data.envelope,updated:Date.now()});return send(res,200,{id:data.id,rev});
-    }
-    if(req.method==='GET'&&url.pathname==='/v1/stocks/intraday'){
-     owner();
-     const day=url.searchParams.get('date');
-     if(!day||day===state.market.date)return send(res,200,state.market);
-     if(day===state.history?.date)return send(res,200,state.history);
-     throw [404,'No market snapshot'];
-    }
-    // The blob store (AI records and the grammar books); the page only reads it.
-    if(req.method==='GET'&&url.pathname==='/v1/blobs'){
-     owner();const id=url.searchParams.get('id');
-     if(!id)return send(res,200,{items:[...state.blobs].map(([id,row])=>({id,rev:row.rev,size:JSON.stringify(row.envelope).length,updated:0})),used:0,limit:33554432});
-     state.blobGets++;const row=state.blobs.get(id);if(!row)throw [404,'Not found'];return send(res,200,{id,rev:row.rev,envelope:row.envelope,updated:0});
-    }
-    throw [404,'Not found'];
-   }catch(e){if(Array.isArray(e))return send(res,e[0],{error:e[1]});send(res,500,{error:String(e.message||e)});}
-  });
- });
- return {server,state};
-}
+const {fakeServer}=require('./fake_phone.cjs');
 
 (async()=>{
  const {derive,encrypt,decrypt,randomSalt}=await import('file:///'+path.join(root,'client','web','crypto.js').replace(/\\/g,'/'));

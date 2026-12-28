@@ -2,7 +2,8 @@
 // step into, a note with code and pictures, writing with the toolbar over the keyboard, the back gesture.
 // TNOTES_NOTEBOOK_SHOTS names a folder for screenshots.
 const crypto=require('node:crypto'),path=require('node:path');
-const {chromium,devices}=require('playwright');
+const {devices}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const {fakeServer}=require('./fake_phone.cjs'),{png,assert,same,wait}=require('./notebook_test.cjs');
 const root=path.join(__dirname,'..'),shots=process.env.TNOTES_NOTEBOOK_SHOTS||'';
 
@@ -21,7 +22,7 @@ const root=path.join(__dirname,'..'),shots=process.env.TNOTES_NOTEBOOK_SHOTS||''
  await put('handler',{...base,title:'Handler 消息机制',folder:'f-android',tag:'面试',body:`<h2>流程</h2><p>主线程<span data-s="color: rgb(194, 48, 46);">不能卡住</span></p><pre data-lang="kotlin" data-file="Main.kt">fun main() {\n    println("hi")\n}</pre><p><img data-img="${picture}" alt="流程图" data-s="width: 50%;"></p><table><thead><tr><th>名称</th><th>用途</th></tr></thead><tbody><tr><td>Looper</td><td>取消息</td></tr></tbody></table><ul class="check"><li>看源码</li></ul>`,created:now-9000,updated:now-9000});
  await put('activity',{...base,title:'Activity 启动模式',folder:'f-parts',body:'<p>singleTop 和 singleTask</p>',created:now-8000,updated:now-8000});
  await put('plain',{...base,kind:'note',title:'普通备忘',body:'不在笔记本里',created:now,updated:now});
- const browser=await chromium.launch({headless:true,channel:'chrome'}),errors=[];let page;
+ const browser=await startChrome(),errors=[];let page;
  try{
   const context=await browser.newContext({...devices['Pixel 7'],locale:'zh-CN'});page=await context.newPage();page.setDefaultTimeout(8000);let accept=true;const asked=[];
   page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>{asked.push(dialog.message());return accept?dialog.accept():dialog.dismiss();});

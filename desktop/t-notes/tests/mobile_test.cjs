@@ -3,7 +3,8 @@
 // made with the real crypto.js, so logging in, decrypting, editing and syncing are the real thing.
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),os=require('node:os'),zlib=require('node:zlib');
-const {chromium,devices}=require('playwright');
+const {devices}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const root=path.join(__dirname,'..'),shots=process.env.TNOTES_MOBILE_SHOTS||'';
 const {fakeServer}=require('./fake_phone.cjs');
 
@@ -63,7 +64,7 @@ const {fakeServer}=require('./fake_phone.cjs');
  const weekdayName=d=>(d.getFullYear()===new Date().getFullYear()?'':d.getFullYear()+'年')+(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][d.getDay()];
  const lessonDays=[0,-3].map(offset=>{const d=new Date();d.setDate(d.getDate()+offset);return d;});
 
- const browser=await chromium.launch({headless:true,channel:'chrome'});
+ const browser=await startChrome();
  const errors=[];
  try{
   const context=await browser.newContext({...devices['Pixel 7'],locale:'zh-CN'});

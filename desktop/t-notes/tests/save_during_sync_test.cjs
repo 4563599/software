@@ -1,7 +1,7 @@
 // Saving while a sync is running, on the Rust backend with throwaway data and a stand-in for a slow sync server: Ctrl+S
 // never waits for the server, and nothing typed, saved or changed on another computer gets lost on the way.
 // TNOTES_BACKEND names the backend to test (default: the debug build).
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const {spawn}=require('node:child_process');
 const crypto=require('node:crypto'),fs=require('node:fs'),net=require('node:net'),os=require('node:os'),path=require('node:path');
 const answer=require('./fake_records.cjs');
@@ -66,7 +66,7 @@ const quick=(ms,what)=>assert(ms<1000,what+' waited '+ms+' ms');
  assert(fs.existsSync(backend),'Build the backend first: '+backend);
  let browser;
  try{
-  browser=await chromium.launch({headless:true,channel:'chrome'});
+  browser=await startChrome();
   const one=await computer(browser,'one');await one.add('慢网络','第一版');await one.idle();
 
   // The list is on its way for as long as the server likes: saving is done at once, and goes up afterwards.

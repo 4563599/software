@@ -1,9 +1,9 @@
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const path=require('node:path');
 const [portA,portB,out,phase]=process.argv.slice(2);
 const assert=(condition,message)=>{if(!condition)throw Error(message);};
 (async()=>{
- const browser=await chromium.launch({headless:true,channel:'chrome'});
+ const browser=await startChrome();
  try {
   const contextA=await browser.newContext({viewport:{width:470,height:950}}),contextB=await browser.newContext({viewport:{width:1060,height:950}});
   await contextA.addInitScript(()=>{window.qaClipboard='';Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.qaClipboard=value;},readText:async()=>window.qaClipboard}});});

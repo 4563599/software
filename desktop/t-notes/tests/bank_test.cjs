@@ -1,7 +1,7 @@
 // 题库 in the notes window, on the Rust backend with throwaway data and made-up conversations: finding and naming code,
 // pasting answers, categories with several sub-categories, 待整理, how well a question is known. No sync server.
 // TNOTES_BACKEND names the backend to test (default: the debug build); TNOTES_BANK_SHOTS a folder for screenshots.
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const {spawn}=require('node:child_process');
 const crypto=require('node:crypto'),fs=require('node:fs'),net=require('node:net'),os=require('node:os'),path=require('node:path'),zlib=require('node:zlib');
 const root=path.resolve(__dirname,'..'),repo=path.resolve(root,'..','..'),shots=process.env.TNOTES_BANK_SHOTS||'';
@@ -250,7 +250,7 @@ async function sameQuestion(browser){
  let browser;
  try{
   const port=await start('data');
-  browser=await chromium.launch({headless:true,channel:'chrome'});
+  browser=await startChrome();
   const context=await browser.newContext({viewport:{width:1320,height:880}}),a=await context.newPage(),errors=[];
   await context.addInitScript(()=>{window.qaClipboard='';Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.qaClipboard=value;},readText:async()=>window.qaClipboard}});});
   a.on('pageerror',e=>errors.push(e.message));a.on('console',m=>{if(m.type()==='error'&&!m.text().startsWith('Pattern attribute'))errors.push(m.text());});a.on('dialog',dialog=>dialog.accept());

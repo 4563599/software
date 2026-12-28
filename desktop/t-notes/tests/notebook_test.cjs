@@ -1,7 +1,7 @@
 // 笔记本 in the notes window, on the Rust backend with throwaway data and a stand-in for the sync server: writing with
 // formats, tables and code, pictures pasted and resized, folders and sub-folders, and all of it on a second computer.
 // TNOTES_BACKEND names the backend to test (default: the debug build); TNOTES_NOTEBOOK_SHOTS a folder for screenshots.
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const {spawn}=require('node:child_process');
 const crypto=require('node:crypto'),fs=require('node:fs'),net=require('node:net'),os=require('node:os'),path=require('node:path'),zlib=require('node:zlib');
 const answer=require('./fake_records.cjs');
@@ -318,7 +318,7 @@ if(require.main===module)(async()=>{
  assert(fs.existsSync(backend),'Build the backend first: '+backend);
  const wanted=process.argv.slice(2),run=Object.keys(parts).filter(name=>!wanted.length||wanted.includes(name));let browser;
  try{
-  browser=await chromium.launch({headless:true,channel:'chrome'});
+  browser=await startChrome();
   // Each part has a vault of its own.
   for(const name of run){
    vault.user=null;for(const map of [vault.items,vault.entries,vault.parts])map.clear();const one=await computer(browser,name);

@@ -406,11 +406,15 @@ fn browser_preferences(profile: &Path) -> std::io::Result<()> {
 /// Edge comes with much that this window never uses. Without its background add-ons, the page it keeps ready for the
 /// next address and a process of its own for the network, it needs a quarter less memory. Without updates of its
 /// extra parts it does not load hundreds of megabytes of them into the profile either.
+///
+/// AutofillAiWalletPrivatePasses makes Edge try to sign in to Windows with an empty password whenever a profile is new.
+/// Windows counts that as a wrong password, and locks the account after ten (https://issues.chromium.org/issues/541310282).
+/// Edge only goes by the last switch of this kind, so all features to turn off belong in this one.
 const LEAN: [&str; 5] = [
     "--disable-component-update",
     "--disable-background-networking",
     "--disable-component-extensions-with-background-pages",
-    "--disable-features=SpareRendererForSitePerProcess",
+    "--disable-features=SpareRendererForSitePerProcess,AutofillAiWalletPrivatePasses",
     "--enable-features=NetworkServiceInProcess2",
 ];
 

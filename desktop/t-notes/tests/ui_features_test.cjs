@@ -1,6 +1,6 @@
 // Local-only UI test: no sync server, throwaway data directories, fictional records.
 // Covers layout, messages, shortcuts, search, trash, prompt variables, to-dos, configs, daily backup, import and restore.
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const {spawn,spawnSync}=require('node:child_process');
 const crypto=require('node:crypto');
 const fs=require('node:fs');
@@ -66,7 +66,7 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
  const portA=await freePort(),portB=await freePort(),dataA=path.join(work,'a'),dataB=path.join(work,'b');
  // A reads the made-up AI records; neither syncs them anywhere.
  let backendA=await startBackend(portA,dataA,{TNOTES_AI_RECORDS:grammarRecords(),TNOTES_NO_AI_SYNC:'1'});await startBackend(portB,dataB);
- const browser=await chromium.launch({headless:true,channel:'chrome'});
+ const browser=await startChrome();
  try{
   const errors=[];
   const open=async port=>{

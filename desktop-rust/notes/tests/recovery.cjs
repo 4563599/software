@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { chromium } = require(require.resolve("playwright", { paths: [process.env.DESKTOP_SOURCE_DIR] }));
+const startChrome = require(path.join(process.env.DESKTOP_SOURCE_DIR, "t-notes", "tests", "start_chrome.cjs"));
 const [port, work] = process.argv.slice(2);
 const ready = name => fs.writeFileSync(path.join(work, name), "ready");
 const draft = "QA draft survives a local backend outage";
@@ -16,7 +16,7 @@ async function waitFor(name) {
 }
 
 async function run() {
-    const browser = await chromium.launch({headless: true, channel: "chrome"});
+    const browser = await startChrome();
     try {
         const page = await browser.newPage();
         const synced = () => page.waitForFunction(() => document.querySelector("#sync-label").textContent.startsWith("已同步"));

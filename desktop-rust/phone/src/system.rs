@@ -109,6 +109,10 @@ fn preferences(profile: &Path) -> io::Result<()> {
     fs::write(file, serde_json::to_vec(&settings)?)
 }
 
+/// With a new profile the browser tries to sign in to Windows with an empty password. Windows counts that as a wrong
+/// password, and locks the account after ten (https://issues.chromium.org/issues/541310282).
+const NO_SIGN_IN: &str = "--disable-features=AutofillAiWalletPrivatePasses";
+
 pub fn open_window(data: &Path, address: &str) -> io::Result<()> {
     let browser = browser().ok_or_else(|| io::Error::other("请先安装 Microsoft Edge 或 Chrome"))?;
     let profile = data.join("browser-phone");
@@ -122,6 +126,7 @@ pub fn open_window(data: &Path, address: &str) -> io::Result<()> {
             "--no-default-browser-check",
             "--disable-sync",
             "--disable-component-update",
+            NO_SIGN_IN,
             "--window-size=1180,800",
         ])
         .stdout(Stdio::null())
@@ -142,6 +147,7 @@ pub fn open_inspector(profile: &Path) -> io::Result<()> {
             "--no-default-browser-check",
             "--disable-sync",
             "--disable-component-update",
+            NO_SIGN_IN,
             "--window-size=1200,820",
             "about:blank",
         ])

@@ -1,9 +1,9 @@
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const path=require('node:path'),assert=require('node:assert/strict');
 const web=path.resolve(__dirname,'../client/web');
 
 (async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
+ const browser=await startChrome();
  try{
   const page=await browser.newPage({viewport:{width:1240,height:720}});
   const errors=[];

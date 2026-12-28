@@ -24,7 +24,7 @@ D:\tools\codex\software\interview\run.bat install
 
 2. 打开“开发案例”，点上面的“Java”“Kotlin”“安卓”只看一类，也可以搜编号或者关键字，例如 `J05`、`Handler`。
 3. Java、Kotlin 案例打开就会自动运行，结果显示在下面，点“重新运行”可以再看一次。安卓案例自己点页面上的按钮。
-4. 右上角的“看代码”是这个案例的源码，关键的几行标了黄色。
+4. 结果下面接着是“关键解释”“重点理解”和“完整代码”，点上面的三个小标签直接跳过去，右上角的“看代码”也是跳到完整代码。代码里的 ①②③ 是调用的先后，关键的几行标了黄色。这些讲解和随手记里的是同一份。
 
 连着数据线时，也可以在电脑上输入编号，手机直接打开那个安卓案例，例如 `D:\tools\codex\software\interview\run.bat A05`。
 
@@ -248,7 +248,7 @@ D:\tools\codex\software\interview\run.bat J05
 
 | 编号 | 案例 | 看什么 | 对应的题目 |
 | --- | --- | --- | --- |
-| A36 | 内存泄漏与迷你 LeakCanary | 关掉页面后，坏的写法内存还占着，好的写法被回收了。 | 一般什么情况下会导致内存泄漏问题？如何解决<br>自定义 Handler 时如何有效地避免内存泄漏问题？<br>谈一谈 LeakCanary 的工作原理？<br>MVP 中你是如何处理 Presenter 层以防止内存泄漏的？ |
+| A36 | 内存泄漏与迷你 LeakCanary | 关掉页面后，坏的写法内存还占着，好的写法被回收了。 | 一般什么情况下会导致内存泄漏问题？如何解决<br>自定义 Handler 时如何有效地避免内存泄漏问题？<br>谈一谈 LeakCanary 的工作原理？ |
 | A37 | 大图加载与 Bitmap 内存 | 同一张照片，原图占 46 MB，按控件大小加载不到 3 MB。 | 哪些情况下会导致OOM问题？如何解决？<br>对于 Android 中图片资源的优化方案你知道哪些？<br>如何处理大图的加载？<br>请谈谈如何加载Bitmap并防止内存溢出？<br>如何计算一张图片所占的内存空间大小？ |
 | A38 | WebP、SVG、GIF | 四种格式各多大；放大 8 倍，位图糊了，矢量图还清楚。 | webp 和 svg 格式的图片各自有什么特点？应该如何在 Android 中使用？<br>对于 GIF 格式的图片加载有什么思路和建议？ |
 | A39 | ANR 与崩溃 | 卡住主线程，看门狗会打印卡在哪一行；还能查上次为什么退出。 | ANR 出现的场景以及解决方案？<br>Android Native Crash 问题如何分析定位？ |
@@ -278,7 +278,7 @@ D:\tools\codex\software\interview\run.bat J05
 | A51 | Glide 的四级缓存 | 同一张图加载四次，每次从哪里来，用了多久。 | 谈一谈 Glide 中的缓存机制？ |
 | A52 | ButterKnife 的原理 | 反射绑定和生成代码绑定，效果一样，各要多久。 | 请说说依赖注入框架 ButterKnife 的实现原理？ |
 | A53 | RxJava 背压 | 生产快、处理慢，五种办法各积压多少、丢掉多少。 | 谈一谈 RxJava 背压原理？ |
-| A54 | MVC、MVP、MVVM | 同一个登录页写三遍；登录时转屏，只有 MVVM 还有结果。 | 请谈谈你对 MVC 和 MVP 的理解？<br>什么是 MVVM？你是如何将其应用于具体项目中的？ |
+| A54 | MVC、MVP、MVVM | 同一个登录页写三遍；登录时转屏，只有 MVVM 还有结果。 | 请谈谈你对 MVC 和 MVP 的理解？<br>什么是 MVVM？你是如何将其应用于具体项目中的？<br>MVP 中你是如何处理 Presenter 层以防止内存泄漏的？ |
 | A55 | 屏幕适配 | 同一个按钮在四种屏幕上各占多宽，绿色才是对的。 | 谈谈你是如何适配更多机型的？ |
 | A56 | 埋点与 AOP | 业务代码里没写埋点，点按钮照样有记录。 | 什么是 AOP？在 Android 中它有哪些应用场景？<br>请谈谈你会如何实现数据埋点？ |
 
@@ -306,6 +306,7 @@ D:\tools\codex\software\interview\run.bat J05
 | `tools/questions.txt` | 每个案例对应题库里的哪几道题 |
 | `app/src/main/assets/cases.txt` | 同一份清单，手机 App 用它 |
 | `app/src/main/assets/computer.txt` | 哪些案例只能在电脑上运行，和原因 |
+| `app/src/main/assets/notes` | 每个案例的关键解释、重点理解，一个案例一个文件，手机 App 用它 |
 | `tools/Run.java` | `run.bat` 做的事 |
 | `tools/patch` | 热修复案例 A48 的补丁源码 |
 

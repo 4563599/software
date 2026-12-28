@@ -21,11 +21,11 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.Fragment
 
-/** Java、Kotlin 案例的页面：打开就运行，打印什么就显示什么，和在电脑上运行一样 */
+/** Java、Kotlin 案例的页面：打开就运行，打印什么就显示什么，和在电脑上运行一样。结果下面是讲解和完整代码，可以对着看 */
 class RunPage : Fragment() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var case: Case
@@ -47,17 +47,28 @@ class RunPage : Fragment() {
             setTextIsSelectable(true)
         }
         state = context.label("", 13f, C.soft)
-        return LinearLayout(context).apply {
+        output!!.background = round(Color.parseColor("#111827"))
+        val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            addView(context.label("看什么：" + case.see, 13f, C.soft).apply { background = round(Color.WHITE); setPadding(12.dp, 10.dp, 12.dp, 10.dp) },
-                LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(16.dp, 12.dp, 16.dp, 0) })
-            addView(LinearLayout(context).apply {
+            setPadding(16.dp, 12.dp, 16.dp, 24.dp)
+            fun add(view: View) = addView(view, LinearLayout.LayoutParams(MATCH, WRAP).apply { if (childCount > 0) topMargin = 10.dp })
+            add(context.label("看什么：" + case.see, 13f, C.soft).apply { background = round(Color.WHITE); setPadding(12.dp, 10.dp, 12.dp, 10.dp) })
+            add(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(context.button("重新运行") { start() })
                 addView(state, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = 12.dp })
-            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(16.dp, 10.dp, 16.dp, 10.dp) })
-            addView(ScrollView(context).apply { setBackgroundColor(Color.parseColor("#111827")); isFillViewport = true; addView(output) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        }.also { start() }
+            })
+            add(context.studyLinks())
+            add(output!!)
+            addStudy(case)
+        }
+        val page = NestedScrollView(context).apply { addView(column) }
+        // 正在看下面的讲解和代码时，上面的结果还会变长，跟着往下挪，看到哪里还停在哪里
+        output!!.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (oldBottom > 0 && page.scrollY > oldBottom) page.scrollBy(0, (bottom - top) - (oldBottom - oldTop))
+        }
+        start()
+        return page
     }
 
     override fun onDestroyView() {

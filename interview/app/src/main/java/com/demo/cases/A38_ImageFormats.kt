@@ -27,6 +27,7 @@ class A38_ImageFormats : CasePage() {
                 val ms = (System.nanoTime() - start) / 1_000_000
                 ui { sizes.put(name, size, "%.0f KB（存了 %d 毫秒）".format(size, ms), color) }
             }
+            // ① 同一张照片，存四次，比大小
             save("PNG 无损", Bitmap.CompressFormat.PNG, 100, C.red)
             if (Build.VERSION.SDK_INT >= 30) save("WebP 无损", Bitmap.CompressFormat.WEBP_LOSSLESS, 100, C.orange)
             save("JPG 质量 80", Bitmap.CompressFormat.JPEG, 80, C.blue)
@@ -36,8 +37,11 @@ class A38_ImageFormats : CasePage() {
 
         title("放大 8 倍：位图和矢量图")
         val vector = AppCompatResources.getDrawable(requireContext(), R.drawable.a38_bolt)!!
-        val small = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888).also { vector.setBounds(0, 0, 24, 24); vector.draw(Canvas(it)) }      // 按 24 像素存成位图
+        // 按 24 像素存成位图
+        val small = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888).also { vector.setBounds(0, 0, 24, 24); vector.draw(Canvas(it)) }
+        // ② 放大 8 倍，位图会糊
         compare("24 像素的 PNG", ImageView(context).apply { setImageDrawable(BitmapDrawable(resources, small)); scaleType = ImageView.ScaleType.FIT_CENTER },
+            // ③ 放大 8 倍，矢量图还清楚
             "SVG 转的矢量图", ImageView(context).apply { setImageDrawable(AppCompatResources.getDrawable(context, R.drawable.a38_bolt)) }, 130)
         text("svg 存的是“怎么画”，不是一个个点，所以多大都清楚，一份文件就够。Android 不能直接用 svg，要先转成 VectorDrawable。形状复杂的（照片、插画）不适合，每次画都要算。")
 
@@ -47,7 +51,8 @@ class A38_ImageFormats : CasePage() {
         val data = requireContext().assets.open("a38_loading.gif").readBytes()
         buttons("播放" to {
             if (Build.VERSION.SDK_INT >= 28) {
-                val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data)))      // 关键：Android 9 起系统自带，不会把每一帧都放进内存
+                // ④ 关键：Android 9 起系统自带，不会把每一帧都放进内存
+                val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data)))
                 gif.setImageDrawable(drawable); (drawable as Animatable).start()
                 log("GIF 文件 ${data.size / 1024} KB，${drawable.intrinsicWidth}×${drawable.intrinsicHeight}")
                 log("要是把 24 帧全变成 Bitmap：${drawable.intrinsicWidth * drawable.intrinsicHeight * 4 * 24 / 1024} KB")

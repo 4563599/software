@@ -16,7 +16,8 @@ public class J19_SafeCollections {
         try {
             for (String listener : listeners) {
                 called.append(listener).append(' ');
-                if (listener.equals("页面")) listeners.remove(listener);     // 收到通知后就取消自己
+                // 收到通知后就取消自己
+                if (listener.equals("页面")) listeners.remove(listener);
             }
             System.out.printf("  %-22s 通知到：%s，剩下 %s%n", name, called, listeners);
         } catch (ConcurrentModificationException e) {
@@ -32,12 +33,16 @@ public class J19_SafeCollections {
 
     public static void main(String[] args) throws Exception {
         System.out.println("== 边通知边删 ==");
+        // ① 同样的“一边通知一边删”，换 3 种列表
         notifyAndRemove("ArrayList", new ArrayList<>());
-        notifyAndRemove("synchronizedList", Collections.synchronizedList(new ArrayList<>()));     // 单个方法安全，遍历还得自己加锁
-        notifyAndRemove("CopyOnWriteArrayList", new CopyOnWriteArrayList<>());                    // 关键：遍历的是旧的那一份
+        // ② 单个方法安全，遍历还得自己加锁
+        notifyAndRemove("synchronizedList", Collections.synchronizedList(new ArrayList<>()));
+        // ③ 关键：遍历的是旧的那一份
+        notifyAndRemove("CopyOnWriteArrayList", new CopyOnWriteArrayList<>());
 
         System.out.println("\n== 代价：连续写 2 万次 ==");
         write(new ArrayList<>());
+        // ④ 同样连续写 2 万次，看代价
         System.out.printf("  synchronizedList      %7.1f 毫秒%n", write(Collections.synchronizedList(new ArrayList<>())));
         System.out.printf("  ConcurrentLinkedQueue %7.1f 毫秒%n", write(new ConcurrentLinkedQueue<>()));
         System.out.printf("  CopyOnWriteArrayList  %7.1f 毫秒  ← 每写一次抄一遍%n", write(new CopyOnWriteArrayList<>()));

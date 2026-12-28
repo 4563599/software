@@ -12,8 +12,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class T06_ThreadLocals {
 
     public static void main(String[] args) throws Exception {
+        // ① 每个线程一个日期工具
         formatDates();
+        // ② 一次请求里到处要用的用户名
         handleRequests();
+        // ③ 想算总数，就不能用它
         countTogether();
     }
 
@@ -44,6 +47,7 @@ public class T06_ThreadLocals {
 
     static void formatDates() throws InterruptedException {
         System.out.println("== 2000 个日期，先解析再转回来，应该和原来一样 ==");
+        // 三种写法，用同样的 8 个线程、2000 个日期去试
         test("大家共用一个", T06_ThreadLocals::formatWrong);
         test("加锁，排队用一个", T06_ThreadLocals::formatLocked);
         test("ThreadLocal，每个线程一个", T06_ThreadLocals::format);
@@ -73,7 +77,8 @@ public class T06_ThreadLocals {
     static final ThreadLocal<String> USER = new ThreadLocal<>();
 
     static class Request {
-        final String user;                      // 没登录就是 null
+        // 没登录就是 null
+        final String user;
 
         Request(String user) { this.user = user; }
     }
@@ -87,17 +92,21 @@ public class T06_ThreadLocals {
     static void handle(Request request) {
         if (request.user != null) USER.set(request.user);
         try {
-            service();                          // 里面任何地方都能 USER.get()，不用一层层传参数
+            // 里面任何地方都能 USER.get()，不用一层层传参数
+            service();
         } finally {
-            USER.remove();                      // 关键：线程池会重复用线程，不清掉，下一个请求会读到上一个人的
+            // 关键：线程池会重复用线程，不清掉，下一个请求会读到上一个人的
+            USER.remove();
         }
     }
 
     static void service() { System.out.println("    当前用户：" + USER.get()); }
 
     static void handleRequests() throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(1);     // 只有 1 个线程，会被反复使用
+        // 只有 1 个线程，会被反复使用
+        ExecutorService pool = Executors.newFixedThreadPool(1);
         System.out.println("\n== 用完没有 remove（错误） ==");
+        // 同一个线程先后处理两个请求：小明的，和没登录的
         pool.submit(() -> handleWrong(new Request("小明"))).get();
         pool.submit(() -> handleWrong(new Request(null))).get();
         System.out.println("  × 第二个请求没有登录，却读到了小明");
@@ -117,12 +126,14 @@ public class T06_ThreadLocals {
     /** 错误：想算总数，却各加各的 */
     static void addWrong() { OWN.set(OWN.get() + 1); }
 
-    static synchronized void add() { total++; }     // 要一起改同一个数，还是得排队
+    // 要一起改同一个数，还是得排队
+    static synchronized void add() { total++; }
 
     static void countTogether() throws InterruptedException {
         System.out.println("\n== 三个窗口各加 100 次，要算总数 ==");
         Thread[] windows = new Thread[3];
         for (int i = 0; i < 3; i++) {
+            // 每个窗口两种都加：各加各的，和一起加
             windows[i] = new Thread(() -> { for (int n = 0; n < 100; n++) { addWrong(); add(); } });
             windows[i].start();
         }

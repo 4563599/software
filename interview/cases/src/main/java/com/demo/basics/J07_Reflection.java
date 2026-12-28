@@ -17,8 +17,10 @@ public class J07_Reflection {
     /** 迷你 Gson：不认识 User，也不认识 Charger */
     static String toJson(Object object) throws IllegalAccessException {
         Map<String, Object> values = new LinkedHashMap<>();
-        for (Field field : object.getClass().getDeclaredFields()) {     // 关键：运行时才问“你有哪些字段”
-            field.setAccessible(true);                                  // 关键：私有的也能读
+        // 关键：运行时才问“你有哪些字段”
+        for (Field field : object.getClass().getDeclaredFields()) {
+            // 关键：私有的也能读
+            field.setAccessible(true);
             values.put(field.getName(), field.get(object));
         }
         StringBuilder json = new StringBuilder("{");
@@ -31,26 +33,33 @@ public class J07_Reflection {
 
     public static void main(String[] args) throws Exception {
         System.out.println("== 同一个方法，处理不同的类 ==");
+        // ① 传进去两个不同的类，toJson 里没有写它们的名字
         System.out.println("  " + toJson(new User()));
         System.out.println("  " + toJson(new Charger()));
 
         System.out.println("\n== 只知道名字，也能创建对象、调用方法 ==");
-        Class<?> type = Class.forName(Plugin.class.getName());          // 名字可以来自配置文件
+        // 名字可以来自配置文件
+        Class<?> type = Class.forName(Plugin.class.getName());
         Object plugin = type.getDeclaredConstructor().newInstance();
+        // ② 按名字找到方法，再让 plugin 执行它
         Method add = type.getMethod("add", int.class, int.class);
         System.out.println("  " + type.getSimpleName() + ".add(1, 2) = " + add.invoke(plugin, 1, 2));
 
         System.out.println("\n== 代价：调用 50 万次的用时 ==");
         Plugin direct = new Plugin();
         long sum = 0;
-        for (int round = 0; round < 3; round++) {                       // 前两轮热身，第三轮才计时
+        // 前两轮热身，第三轮才计时
+        for (int round = 0; round < 3; round++) {
             long start = System.nanoTime();
+            // ③ 直接调用
             for (int i = 0; i < 500_000; i++) sum += direct.add(i, 1);
             long plain = System.nanoTime() - start;
             start = System.nanoTime();
+            // ④ 反射，Method 只找一次
             for (int i = 0; i < 500_000; i++) sum += (int) add.invoke(plugin, i, 1);
             long reflect = System.nanoTime() - start;
             start = System.nanoTime();
+            // ⑤ 反射，每次都重新找 Method
             for (int i = 0; i < 500_000; i++) sum += (int) type.getMethod("add", int.class, int.class).invoke(plugin, i, 1);
             long search = System.nanoTime() - start;
             if (round == 2) {

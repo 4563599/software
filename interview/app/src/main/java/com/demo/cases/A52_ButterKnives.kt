@@ -22,13 +22,16 @@ class A52_ButterKnives : CasePage() {
         val view = LayoutInflater.from(context).inflate(R.layout.a52_card, null)
         add(view)
         val card = Card()
+        // ① 用反射：找到带注解的变量，一个个赋值
         buttons("绑定（反射）" to { ReflectKnife.bind(card, view); card.name.text = "反射绑定好了"; good("找到了带注解的变量，逐个赋值") },
+            // ② 用生成的代码：就是普通的赋值
             "绑定（生成的代码）" to { Card_ViewBinding.bind(card, view); card.name.text = "生成的代码绑定好了"; good("就是普通的赋值") })
 
         title("各绑定 2000 次")
         val bars = bars()
         buttons("比一比" to {
             fun ms(work: () -> Unit): Double { repeat(300) { work() }; val start = System.nanoTime(); repeat(2000) { work() }; return (System.nanoTime() - start) / 1e6 }
+            // ③ 各做 2000 次，比用时
             val a = ms { ReflectKnife.bind(card, view) }; val b = ms { Card_ViewBinding.bind(card, view) }
             bars.put("反射", a, "%.1f 毫秒".format(a), C.red); bars.put("编译时生成的代码", b, "%.1f 毫秒".format(b), C.green)
         })
@@ -41,7 +44,8 @@ annotation class Bind(val id: String)
 
 object ReflectKnife {
     fun bind(target: Any, view: View) {
-        for (field in target.javaClass.declaredFields) {                                // 坏：每次绑定都要反射一遍
+        // 错：每次绑定都要反射一遍
+        for (field in target.javaClass.declaredFields) {
             val mark = field.getAnnotation(Bind::class.java) ?: continue
             field.isAccessible = true
             field.set(target, view.findViewById(ids.getValue(mark.id)))
@@ -53,7 +57,8 @@ object ReflectKnife {
 /** 假装是注解处理器自动生成的：名字固定是 类名 + _ViewBinding */
 @Suppress("ClassName")
 object Card_ViewBinding {
-    fun bind(target: A52_ButterKnives.Card, view: View) {                               // 关键：没有反射，就是普通的 findViewById
+    // 关键：没有反射，就是普通的 findViewById
+    fun bind(target: A52_ButterKnives.Card, view: View) {
         target.name = view.findViewById(R.id.a52_name)
         target.button = view.findViewById(R.id.a52_button)
     }

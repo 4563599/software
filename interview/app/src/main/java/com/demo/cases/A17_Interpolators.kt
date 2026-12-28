@@ -19,7 +19,8 @@ class A17_Interpolators : CasePage() {
     private val curves = listOf(
         "Linear 匀速" to LinearInterpolator(), "Accelerate 越来越快" to AccelerateInterpolator(), "Decelerate 越来越慢" to DecelerateInterpolator(),
         "AccelerateDecelerate 两头慢" to AccelerateDecelerateInterpolator(), "Overshoot 冲过头" to OvershootInterpolator(), "Bounce 弹跳" to BounceInterpolator(),
-        "自己写的 分 4 步走" to Interpolator { time -> Math.floor(time * 4.0).toFloat() / 4 })       // 关键：输入 0~1 的时间，输出 0~1 的进度
+        // 关键：输入 0~1 的时间，输出 0~1 的进度
+        "自己写的 分 4 步走" to Interpolator { time -> Math.floor(time * 4.0).toFloat() / 4 })
 
     /** 小球按各自的曲线跑 */
     inner class Race(context: android.content.Context) : View(context) {
@@ -31,6 +32,7 @@ class A17_Interpolators : CasePage() {
                 paint.color = C.soft; canvas.drawText(name, 0f, y - 10f.dp, paint)
                 paint.color = C.line; canvas.drawRect(0f, y, width.toFloat(), y + 1f.dp, paint)
                 paint.color = C.balls[i % C.balls.size]
+                // ① 插值器在这里起作用：时间 → 走了多少
                 canvas.drawCircle(10f.dp + (width - 40f.dp) * curve.getInterpolation(time), y, 7f.dp, paint)
             }
         }
@@ -38,7 +40,8 @@ class A17_Interpolators : CasePage() {
 
     /** 估值器：起点、终点都是点，中间走一条抛物线 */
     class Throw : TypeEvaluator<PointF> {
-        override fun evaluate(percent: Float, from: PointF, to: PointF): PointF {               // 关键：percent 是插值器给的结果
+        // 关键：percent 是插值器给的结果
+        override fun evaluate(percent: Float, from: PointF, to: PointF): PointF {
             val x = from.x + (to.x - from.x) * percent
             val up = 4 * 90f.dp * percent * (1 - percent)
             return PointF(x, from.y + (to.y - from.y) * percent - up)
@@ -49,6 +52,7 @@ class A17_Interpolators : CasePage() {
         val race = Race(requireContext())
         add(race, 250)
         buttons("一起出发" to {
+            // ② 点“一起出发”：时间从 0 走到 1
             ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 1500; interpolator = LinearInterpolator()
                 addUpdateListener { race.time = it.animatedValue as Float; race.invalidate() }
@@ -62,9 +66,11 @@ class A17_Interpolators : CasePage() {
         val box = android.widget.FrameLayout(requireContext()).apply { addView(ball, android.widget.FrameLayout.LayoutParams(24.dp, 24.dp)) }
         add(box, 130)
         ball.translationY = 100f.dp
+        // ③ 两种估值器：走抛物线、走直线
         buttons("走抛物线" to { fly(ball, box.width, Throw()) }, "走直线" to { fly(ball, box.width) { percent, a, b -> PointF(a.x + (b.x - a.x) * percent, a.y + (b.y - a.y) * percent) } })
     }
 
+    // ④ 把估值器交给动画，每一帧给出一个点
     private fun fly(ball: View, width: Int, how: TypeEvaluator<PointF>) = ValueAnimator.ofObject(how, PointF(0f, 100f.dp), PointF(width - 24f.dp, 100f.dp)).apply {
         duration = 700
         addUpdateListener { val at = it.animatedValue as PointF; ball.translationX = at.x; ball.translationY = at.y }

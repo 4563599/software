@@ -34,8 +34,11 @@ class A31_Refresh : CasePage() {
     override fun build() {
         val view = add(Watch(requireContext()).apply { text = "0"; gravity = 17; setBackgroundColor(Color.WHITE) }, 40)
         title("改完不会马上画，等下一帧一起画")
+        // ① 改 100 次，看画了几次
         buttons("一口气改 100 次文字" to { view.reset(); for (i in 1..100) view.text = "$i"; log("刚改完：$view"); main.postDelayed({ good("过一会：$view") }, 200) },
+            // ② 只重画
             "invalidate" to { view.reset(); view.invalidate(); main.postDelayed({ log("invalidate：$view（只重画）") }, 200) },
+            // ③ 重新量、重新摆
             "requestLayout" to { view.reset(); view.requestLayout(); main.postDelayed({ log("requestLayout：$view（重新量、摆，需要时再画）") }, 200) })
         text("改界面只是“登记一下”。屏幕每 16.6 毫秒（60Hz）发一次信号 VSYNC，收到信号才统一做：处理触摸 → 动画 → 测量 → 布局 → 画。")
 
@@ -43,11 +46,14 @@ class A31_Refresh : CasePage() {
         val chart = add(FrameChart(requireContext()).apply { background = round(Color.WHITE) }, 80)
         var last = 0L; var busy = false; var closed = false
         val callback = object : Choreographer.FrameCallback {
-            override fun doFrame(time: Long) {                                              // 关键：每次 VSYNC 都会来，两次之间的间隔就是一帧的时间
-                if (closed || chart.times.size >= 80) return                                // 画满 80 帧就停下
+            // 关键：每次 VSYNC 都会来，两次之间的间隔就是一帧的时间
+            override fun doFrame(time: Long) {
+                // 画满 80 帧就停下
+                if (closed || chart.times.size >= 80) return
                 if (last > 0) { chart.times.addLast((time - last) / 1e6f); chart.invalidate() }
                 last = time
-                if (busy && chart.times.size in 30..40) Thread.sleep(60)                    // 坏：主线程干活太久，错过了几次信号
+                // ④ 错：主线程干活太久，错过了几次信号
+                if (busy && chart.times.size in 30..40) Thread.sleep(60)
                 Choreographer.getInstance().postFrameCallback(this)
             }
         }
@@ -60,6 +66,7 @@ class A31_Refresh : CasePage() {
         }
         onClose { closed = true }
         main.postDelayed({ record("平时", false) }, 1000)
+        // ⑤ 两种情况各录 80 帧
         buttons("录 80 帧" to { record("平时", false) }, "录 80 帧，中间 10 帧让主线程多忙 60 毫秒" to { record("主线程忙", true) })
         text("还有两个帮手：同步屏障让画界面插队（案例 A15）；双缓冲、三缓冲让屏幕不会显示画了一半的画面。")
     }

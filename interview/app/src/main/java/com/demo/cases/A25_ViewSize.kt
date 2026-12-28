@@ -18,17 +18,23 @@ class A25_ViewSize : CasePage() {
             box.removeAllViews()
             val view = requireContext().box("我", C.blue)
 
-            view.post { good("view.post：${size(view)}（加进界面之前就 post 了，也能等到）") }        // 关键：先存着，等加进窗口、量完再执行
+            // ① view.post：先存着，等加进窗口、量完再执行（关键）
+            view.post { good("view.post：${size(view)}（加进界面之前就 post 了，也能等到）") }
 
             box.addView(view, LinearLayout.LayoutParams(120.dp, 50.dp))
-            bad("加完马上问：${size(view)}")                                                        // 只是请求了布局，还没真的量
+            // ② 马上问：只是请求了布局，还没真的量，所以是 0
+            bad("加完马上问：${size(view)}")
 
+            // ③ 布局完了通知我
             view.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
-                override fun onGlobalLayout() { view.viewTreeObserver.removeOnGlobalLayoutListener(this); good("OnGlobalLayoutListener：${size(view)}") }   // 用完要移除
+                // 用完要移除
+                override fun onGlobalLayout() { view.viewTreeObserver.removeOnGlobalLayoutListener(this); good("OnGlobalLayoutListener：${size(view)}") }
             })
+            // ④ 马上要画之前通知我
             view.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean { view.viewTreeObserver.removeOnPreDrawListener(this); good("OnPreDrawListener：${size(view)}（马上要画了）"); return true }
             })
+            // ⑤ 自己量：只有 getMeasuredWidth，getWidth 还是 0
             view.measure(View.MeasureSpec.makeMeasureSpec(120.dp, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(50.dp, View.MeasureSpec.EXACTLY))
             good("自己 measure 之后：getMeasuredWidth=${view.measuredWidth}，但 getWidth 还是 ${view.width}")
             log("---- 这个方法结束，下面是系统布局之后 ----")
@@ -40,8 +46,10 @@ class A25_ViewSize : CasePage() {
             box.removeAllViews()
             val view = requireContext().box("我", C.green)
             box.addView(view, LinearLayout.LayoutParams(120.dp, 50.dp))
+            // ⑥ handler.post：马上去排队，不等布局
             main.post { log("handler.post：${size(view)}（赶不赶得上布局，看运气）") }
             view.post { good("view.post：${size(view)}") }
+            // ⑦ 没加进界面的：一直不会执行
             View(context).post { bad("没加进界面的 View.post：不应该执行") }
             main.postDelayed({ log("没加进界面的 View，它的 post 一直没执行。它只是存着，等加进窗口才拿出来做") }, 500)
         })

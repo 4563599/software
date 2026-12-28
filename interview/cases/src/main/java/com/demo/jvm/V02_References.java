@@ -15,26 +15,31 @@ public class V02_References {
 
     public static void main(String[] args) throws Exception {
         ReferenceQueue<Picture> queue = new ReferenceQueue<>();
+        // ① 四张图片，用四种引用拿着
         Picture strong = new Picture();
         SoftReference<Picture> soft = new SoftReference<>(new Picture());
-        WeakReference<Picture> weak = new WeakReference<>(new Picture(), queue);         // 被回收时，会进入 queue
+        // 被回收时，会进入 queue
+        WeakReference<Picture> weak = new WeakReference<>(new Picture(), queue);
         PhantomReference<Picture> phantom = new PhantomReference<>(new Picture(), queue);
 
         System.out.println("== 刚创建 ==");
         System.out.println("  强 " + state(strong) + "  软 " + state(soft.get()) + "  弱 " + state(weak.get()) + "  虚 " + (phantom.get() == null ? "永远取不到" : ""));
 
+        // ② 内存还够用，回收一次
         Runtime.getRuntime().gc();
         Thread.sleep(200);
         System.out.println("\n== 内存够用时，回收一次 ==");
         System.out.println("  强 " + state(strong) + "  软 " + state(soft.get()) + "  弱 " + state(weak.get()) + "   ← 弱引用见到回收就没了");
 
         System.out.println("\n== 从队列里得知谁被回收了 ==");
+        // ③ 去队列里看，谁被回收了
         for (Reference<?> gone; (gone = queue.remove(300)) != null; )
             System.out.println("  收到通知：" + (gone == weak ? "弱引用的图片没了" : "虚引用的图片没了，可以去清理它占的文件等资源"));
         System.out.println("  LeakCanary 就是这样判断页面有没有泄漏：该没的却没进队列，就是泄漏");
 
         System.out.println("\n== 内存快满时 ==");
         List<byte[]> fill = new ArrayList<>();
+        // ④ 不停地占内存，直到软引用也被清掉
         try { while (true) { fill.add(new byte[4 * 1024 * 1024]); if (soft.get() == null) break; } }
         catch (OutOfMemoryError e) { /* 抛出内存不足之前，一定会先清掉所有软引用 */ }
         int used = fill.size() * 4;

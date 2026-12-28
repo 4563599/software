@@ -13,14 +13,20 @@ class A15_SyncBarrier : CasePage() {
     override fun build() {
         if (Build.VERSION.SDK_INT < 28) { text("这个案例要 Android 9 以上"); return }
         val normal = Handler(Looper.getMainLooper())
-        val urgent = Handler.createAsync(Looper.getMainLooper())            // 关键：它发的都是“异步消息”，屏障拦不住
+        // 关键：它发的都是“异步消息”，屏障拦不住
+        val urgent = Handler.createAsync(Looper.getMainLooper())
         val box = add(requireContext().box("被刷新的 View", C.blue), 48)
-        val order = ArrayList<String>()                                     // 先记下来，最后一起显示：改界面上的字也会请求刷新，会有屏障
+        // 先记下来，最后一起显示：改界面上的字也会请求刷新，会有屏障
+        val order = ArrayList<String>()
 
         fun send() {
             order.clear()
-            for (i in 1..3) normal.post { order += "普通消息 $i" }           // 先发的
-            urgent.post { order += "异步消息（最后发的）" }                    // 后发的
+            // 先发的
+            // ① 先发 3 条普通的
+            for (i in 1..3) normal.post { order += "普通消息 $i" }
+            // 后发的
+            // ② 最后才发 1 条异步的
+            urgent.post { order += "异步消息（最后发的）" }
             normal.postDelayed({ order.forEachIndexed { i, name -> log("    第 ${i + 1} 个执行：$name") } }, 200)
         }
 
@@ -28,7 +34,9 @@ class A15_SyncBarrier : CasePage() {
         buttons("先发 3 条普通的，再发 1 条异步的" to {
             clearLog()
             log("没有屏障")
-            normal.postDelayed({ send() }, 300)                             // 等界面安静下来，这时队伍里没有屏障
+            // 等界面安静下来，这时队伍里没有屏障
+            // ③ 点第一个按钮：没有屏障，按先后来
+            normal.postDelayed({ send() }, 300)
         })
 
         title("有屏障：异步的插队")
@@ -36,7 +44,9 @@ class A15_SyncBarrier : CasePage() {
             clearLog()
             log("requestLayout：系统会往队伍里放一个屏障")
             normal.postDelayed({
-                box.requestLayout()                                         // 关键：ViewRootImpl.scheduleTraversals 会放屏障，等画完再拿掉
+                // 关键：ViewRootImpl.scheduleTraversals 会放屏障，等画完再拿掉
+                // ④ 点第二个按钮：先请求刷新，这时系统会放屏障
+                box.requestLayout()
                 send()
             }, 300)
         })

@@ -13,23 +13,29 @@ public class T04_Deadlock {
 
     public static void main(String[] args) throws Exception {
         System.out.println("== 先锁自己，再锁对方（错误） ==");
+        // ① 两个人同时互相转账，用错误的写法
         finish(T04_Deadlock::transferWrong);
         ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-        long[] ids = threads.findDeadlockedThreads();       // 让 Java 自己找死锁，jstack 用的也是它
+        // 让 Java 自己找死锁，jstack 用的也是它
+        long[] ids = threads.findDeadlockedThreads();
         if (ids != null) for (ThreadInfo info : threads.getThreadInfo(ids))
             System.out.println("  发现死锁：「" + info.getThreadName() + "」在等「" + info.getLockOwnerName() + "」手里的锁");
 
         System.out.println("\n== 办法 1：都先锁 id 小的 ==");
+        // ② 同样转账，换成办法 1
         finish(T04_Deadlock::transfer);
 
         System.out.println("\n== 办法 2：tryLock，等不到就先放手 ==");
+        // ③ 同样转账，换成办法 2
         finish(T04_Deadlock::transferTry);
     }
 
     static class Account {
-        final int id;                           // 每个账户唯一
+        // 每个账户唯一
+        final int id;
         final String name;
-        final ReentrantLock lock = new ReentrantLock();     // 办法 2 用
+        // 办法 2 用
+        final ReentrantLock lock = new ReentrantLock();
         int balance = 1000;
 
         Account(int id, String name) { this.id = id; this.name = name; }
@@ -40,7 +46,8 @@ public class T04_Deadlock {
     /** 错误：先锁转出方，再锁转入方。两个人互相转，就各拿一把锁等对方 */
     static void transferWrong(Account from, Account to, int amount) {
         synchronized (from) {
-            pause(200);                         // 查余额要一点时间
+            // 查余额要一点时间
+            pause(200);
             synchronized (to) {
                 from.balance -= amount;
                 to.balance += amount;
@@ -71,7 +78,8 @@ public class T04_Deadlock {
                 System.out.println("  " + from.name + " 第 " + times + " 次转成功");
                 return;
             }
-            pause(50);                          // 让开一会儿，再重来
+            // 让开一会儿，再重来
+            pause(50);
         }
     }
 
@@ -79,7 +87,8 @@ public class T04_Deadlock {
         from.lock.lock();
         try {
             pause(50);
-            if (!to.lock.tryLock(10L * from.id, TimeUnit.MILLISECONDS)) return false;   // 等不到，不等了
+            // 等不到，不等了
+            if (!to.lock.tryLock(10L * from.id, TimeUnit.MILLISECONDS)) return false;
             try {
                 from.balance -= amount;
                 to.balance += amount;
@@ -90,7 +99,8 @@ public class T04_Deadlock {
         } catch (InterruptedException e) {
             return false;
         } finally {
-            from.lock.unlock();                 // 关键：没拿到第二把，第一把也放开
+            // 关键：没拿到第二把，第一把也放开
+            from.lock.unlock();
         }
     }
 
@@ -100,9 +110,11 @@ public class T04_Deadlock {
 
     static void finish(Transfer transfer) throws InterruptedException {
         Account ming = new Account(1, "小明"), hong = new Account(2, "小红");
+        // 关键：两个线程同时调 transfer，方向正好相反
         Thread one = new Thread(() -> transfer.run(ming, hong, 100), "小明转给小红");
         Thread two = new Thread(() -> transfer.run(hong, ming, 30), "小红转给小明");
-        one.setDaemon(true); two.setDaemon(true);           // 死锁的线程永远不会结束，不要拖住整个程序
+        // 死锁的线程永远不会结束，不要拖住整个程序
+        one.setDaemon(true); two.setDaemon(true);
         one.start(); two.start();
         one.join(1000); two.join(1000);
         boolean done = !one.isAlive() && !two.isAlive();

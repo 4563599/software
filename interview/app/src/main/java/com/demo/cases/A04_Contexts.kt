@@ -22,10 +22,14 @@ class A04_Contexts : CasePage() {
         compare("Application 的", Button(app).apply { text = "按钮" }, "Activity 的", Button(activity).apply { text = "按钮" }, 60)
 
         title("用 Application 的会怎样")
+        // ① 用 Application 的弹对话框：崩
         buttons("弹对话框" to { test("用 Application 弹对话框") { AlertDialog.Builder(app).setMessage("你好").show() } },
+            // ② 用 Application 的打开页面：崩
             "打开页面" to { test("用 Application 打开页面") { app.startActivity(Intent(app, FilterTargetActivity::class.java)) } },
+            // ③ 加上 NEW_TASK 再打开：可以
             "打开页面，加 NEW_TASK" to { test("加了 FLAG_ACTIVITY_NEW_TASK") { app.startActivity(Intent(app, FilterTargetActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } })
         title("用 Activity 的")
+        // ④ 用 Activity 的弹对话框：可以
         buttons("弹对话框 " to { test("用 Activity 弹对话框") { AlertDialog.Builder(activity).setMessage("你好").setPositiveButton("关闭", null).show() } })
 
         text("怎么选：和界面有关（对话框、创建 View、打开页面）用 Activity；存活时间长的（单例、数据库）用 Application，不然 Activity 关不掉，会泄漏（案例 A36）。")

@@ -11,28 +11,36 @@ import java.util.concurrent.*;
 public class T07_SleepWaitNotify {
 
     public static void main(String[] args) throws Exception {
-        String.format("%4d", 1);                // 先热身，免得第一行的时间不准
+        // 先热身，免得第一行的时间不准
+        String.format("%4d", 1);
         begin("sleep：锁着门，在试衣间里睡觉");
+        // ① 小明拿着锁 sleep，小红在门外等
         tryRoom(T07_SleepWaitNotify::sleepInside);
         begin("wait：走出来在旁边等，别人可以先用");
+        // ② 小明 wait，把锁让出来，小红先用
         tryRoom(T07_SleepWaitNotify::waitOutside);
         begin("wait 没写在 synchronized 里（错误）");
+        // ③ 没拿到锁就 wait，会报错
         try { lock.wait(); } catch (IllegalMonitorStateException e) { System.out.println("  × 报错 " + e.getClass().getSimpleName()); }
 
         begin("notify：只叫醒一个（错误）");
+        // ④ 只叫醒一个，可能叫错人
         serveDishes(new WrongTable());
         begin("notifyAll：全部叫醒");
+        // ⑤ 全部叫醒，各自再看一眼
         serveDishes(new Table());
     }
 
     // ---------- sleep 与 wait：小明占着试衣间 ----------
 
-    static final Object lock = new Object();    // 试衣间的钥匙
+    // 试衣间的钥匙
+    static final Object lock = new Object();
 
     static void sleepInside() throws InterruptedException {
         synchronized (lock) {
             say("小明进了试衣间，sleep(500)");
-            Thread.sleep(500);                  // 关键：不放锁，这段时间别人进不来
+            // 关键：不放锁，这段时间别人进不来
+            Thread.sleep(500);
             say("小明醒了，出来");
         }
     }
@@ -40,7 +48,8 @@ public class T07_SleepWaitNotify {
     static void waitOutside() throws InterruptedException {
         synchronized (lock) {
             say("小明进了试衣间，wait()");
-            lock.wait();                        // 关键：放开锁，在旁边等别人叫
+            // 关键：放开锁，在旁边等别人叫
+            lock.wait();
             say("小明被叫醒，又拿到了锁，接着试");
         }
     }
@@ -50,13 +59,15 @@ public class T07_SleepWaitNotify {
             say("小红进了试衣间");
             Thread.sleep(100);
             say("小红用完了，叫一声小明");
-            lock.notifyAll();                   // 叫醒了也要等小红放开锁，小明才能往下走
+            // 叫醒了也要等小红放开锁，小明才能往下走
+            lock.notifyAll();
         }
     }
 
     static void tryRoom(Step ming) throws InterruptedException {
         Thread first = start("小明", ming);
-        Thread.sleep(50);                       // 小红晚来 50 毫秒
+        // 小红晚来 50 毫秒
+        Thread.sleep(50);
         Thread second = start("小红", T07_SleepWaitNotify::useRoom);
         first.join();
         second.join();
@@ -68,15 +79,18 @@ public class T07_SleepWaitNotify {
         private final Queue<String> dishes = new LinkedList<>();
 
         synchronized void put(String dish) throws InterruptedException {
-            while (dishes.size() == 1) wait();  // 台子只放得下 1 份，满了就等
+            // 台子只放得下 1 份，满了就等
+            while (dishes.size() == 1) wait();
             dishes.offer(dish);
             say("厨师放上 " + dish);
             wake();
         }
 
         synchronized String take() throws InterruptedException {
-            while (dishes.isEmpty()) {          // 关键：用 while，不要用 if，醒来要再看一眼
-                wait();                         // 等的时候会放开锁
+            // 关键：用 while，不要用 if，醒来要再看一眼
+            while (dishes.isEmpty()) {
+                // 等的时候会放开锁
+                wait();
                 if (dishes.isEmpty()) say(name() + "被叫醒：台子是空的，接着等");
             }
             String dish = dishes.poll();
@@ -85,7 +99,8 @@ public class T07_SleepWaitNotify {
             return dish;
         }
 
-        void wake() { notifyAll(); }            // 关键：全部叫醒，各自再看一眼
+        // 关键：全部叫醒，各自再看一眼
+        void wake() { notifyAll(); }
     }
 
     /** 错误：只叫醒一个，可能叫错人 */
@@ -99,11 +114,13 @@ public class T07_SleepWaitNotify {
         List<Thread> people = new ArrayList<>();
         for (int i = 1; i <= 2; i++) {
             Thread waiter = start("服务员" + i, () -> { table.take(); served.countDown(); });
-            while (waiter.getState() != Thread.State.WAITING) Thread.sleep(1);     // 等他排上队，再叫下一个
+            // 等他排上队，再叫下一个
+            while (waiter.getState() != Thread.State.WAITING) Thread.sleep(1);
             people.add(waiter);
         }
         people.add(start("厨师", () -> {
-            synchronized (table) { table.put("菜1"); table.put("菜2"); }            // 连着放两份，第二份放不下，就等着
+            // 连着放两份，第二份放不下，就等着
+            synchronized (table) { table.put("菜1"); table.put("菜2"); }
         }));
         boolean all = served.await(1, TimeUnit.SECONDS);
         System.out.println(all ? "  √ 2 份都端走了" : "  × 等了 1 秒，还有 " + served.getCount() + " 份没端走，厨师和服务员都在等");

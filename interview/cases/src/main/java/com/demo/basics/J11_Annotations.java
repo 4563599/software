@@ -12,11 +12,14 @@ import java.util.List;
  */
 public class J11_Annotations {
 
-    @Retention(RetentionPolicy.RUNTIME)     // 关键：留到运行时，反射才读得到
-    @Target(ElementType.FIELD)              // 只能写在字段上
+    // 关键：留到运行时，反射才读得到
+    @Retention(RetentionPolicy.RUNTIME)
+    // 只能写在字段上
+    @Target(ElementType.FIELD)
     @interface Range { int min(); int max(); String name(); }
 
-    @Retention(RetentionPolicy.SOURCE)      // 编译完就没了，只给编译器或工具看
+    // 编译完就没了，只给编译器或工具看
+    @Retention(RetentionPolicy.SOURCE)
     @Target(ElementType.FIELD)
     @interface JustNote { }
 
@@ -39,7 +42,8 @@ public class J11_Annotations {
     static List<String> check(Object object) throws IllegalAccessException {
         List<String> errors = new ArrayList<>();
         for (Field field : object.getClass().getDeclaredFields()) {
-            Range range = field.getAnnotation(Range.class);         // 关键：读出注解里写的规则
+            // 关键：读出注解里写的规则
+            Range range = field.getAnnotation(Range.class);
             if (range == null) continue;
             field.setAccessible(true);
             int value = field.getInt(object);
@@ -50,14 +54,18 @@ public class J11_Annotations {
     }
 
     public static void main(String[] args) throws Exception {
+        // ① 两份设置，一份合格，一份不合格
         Settings good = new Settings(16, 80), bad = new Settings(64, 0);
         System.out.println("== 手写检查 ==");
+        // ② 手写：每个字段写一个 if
         System.out.println("  " + checkByHand(bad));
         System.out.println("\n== 注解检查 ==");
         System.out.println("  电流 16、电量 80 → " + check(good));
+        // ③ 注解：读标签，再检查
         System.out.println("  电流 64、电量 0  → " + check(bad));
 
         System.out.println("\n== 运行时还看得到哪些注解 ==");
+        // ④ 用反射看字段上还剩哪些标签
         for (Annotation annotation : Settings.class.getDeclaredField("current").getAnnotations())
             System.out.println("  " + annotation.annotationType().getSimpleName());
         System.out.println("  @JustNote 不见了，因为它是 SOURCE，编译后就丢掉了");

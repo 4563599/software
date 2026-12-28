@@ -20,30 +20,39 @@ class A24_LayoutManagers : CasePage() {
     class StackManager : RecyclerView.LayoutManager() {
         private var offset = 0
         override fun generateDefaultLayoutParams() = RecyclerView.LayoutParams(110.dp, MATCH)
-        override fun canScrollHorizontally() = true                                         // 关键 1：说明自己能横着滑
+        // 关键 1：说明自己能横着滑
+        override fun canScrollHorizontally() = true
 
-        override fun onLayoutChildren(recycler: RecyclerView.Recycler, state: RecyclerView.State) = fill(recycler)     // 关键 2：第一次摆放
+        // 关键 2：第一次摆放
+        override fun onLayoutChildren(recycler: RecyclerView.Recycler, state: RecyclerView.State) = fill(recycler)
 
-        override fun scrollHorizontallyBy(dx: Int, recycler: RecyclerView.Recycler, state: RecyclerView.State): Int {  // 关键 3：滑动时重新摆
+        // 关键 3：滑动时重新摆
+        override fun scrollHorizontallyBy(dx: Int, recycler: RecyclerView.Recycler, state: RecyclerView.State): Int {
             val old = offset
             offset = (offset + dx).coerceIn(0, 70.dp * (itemCount - 3))
             fill(recycler)
-            return offset - old                                                              // 真正滑了多少，滑到头返回 0
+            // 真正滑了多少，滑到头返回 0
+            return offset - old
         }
 
         private fun fill(recycler: RecyclerView.Recycler) {
-            detachAndScrapAttachedViews(recycler)                                            // 关键 4：先全部拿下来，放进缓存
+            // 关键 4：先全部拿下来，放进缓存
+            detachAndScrapAttachedViews(recycler)
             for (i in 0 until itemCount) {
                 val x = i * 70.dp - offset
-                if (x < -260.dp || x > width) continue                                       // 看不见的不摆
-                val view = recycler.getViewForPosition(i)                                    // 关键 5：从缓存里拿，没有才创建
+                // 看不见的不摆
+                if (x < -260.dp || x > width) continue
+                // 关键 5：从缓存里拿，没有才创建
+                val view = recycler.getViewForPosition(i)
                 addView(view)
                 measureChildWithMargins(view, 0, 0)
-                val left = if (x > 0) x else x / 12                                          // 左边的压紧，看起来叠在一起
+                // 左边的压紧，看起来叠在一起
+                val left = if (x > 0) x else x / 12
                 layoutDecorated(view, left + 20.dp, 0, left + 20.dp + getDecoratedMeasuredWidth(view), getDecoratedMeasuredHeight(view))
                 view.scaleY = if (x > 0) 1f else (1f + x / 1500f.dp).coerceAtLeast(0.8f)
             }
-            recycler.scrapList.toList().forEach { recycler.recycleView(it.itemView) }        // 关键 6：没用上的还回去，不然越滑越多
+            // 关键 6：没用上的还回去，不然越滑越多
+            recycler.scrapList.toList().forEach { recycler.recycleView(it.itemView) }
         }
     }
 
@@ -75,7 +84,9 @@ class A24_LayoutManagers : CasePage() {
             list.layoutManager = manager; list.adapter = cards
             main.postDelayed({ log("$name：30 个，只创建了 ${cards.made} 个 View") }, 300)
         }
+        // ① 系统自带的三种
         buttons("一列" to { use("Linear", LinearLayoutManager(context)) }, "四列" to { use("Grid", GridLayoutManager(context, 4)) },
+            // ② 自己写的：叠卡片，可以左右滑
             "瀑布流" to { use("Staggered", StaggeredGridLayoutManager(3, StaggeredGridLayoutManager.VERTICAL)) }, "自己写的：叠卡片" to { use("自己写的", StackManager()) })
         text("叠卡片可以左右滑。这就是“策略模式”：RecyclerView 只管缓存和滑动，怎么摆交给 LayoutManager。")
         use("自己写的", StackManager())

@@ -20,7 +20,8 @@ public class J14_ArrayListVsLinkedList {
     }
 
     static void compare(String name, Work work) {
-        time(new ArrayList<>(), work);          // 先跑一遍预热，再计时
+        // 先跑一遍预热，再计时
+        time(new ArrayList<>(), work);
         time(new LinkedList<>(), work);
         double array = time(new ArrayList<>(), work), linked = time(new LinkedList<>(), work);
         double max = Math.max(array, linked);
@@ -34,17 +35,21 @@ public class J14_ArrayListVsLinkedList {
         compare("1. 随机按位置取 3000 次：数组直接算出地址；链表要一个个数过去", list -> {
             Random random = new Random(1);
             long sum = 0;
+            // ① 按位置取：get(随机位置)
             for (int i = 0; i < 3000; i++) sum += list.get(random.nextInt(SIZE));
             if (sum < 0) System.out.println();
         });
         compare("2. 在最前面插入 3000 次：数组每次要把后面的全部挪一格；链表只改两个指向", list -> {
+            // ② 插到最前面：add(0, …)
             for (int i = 0; i < 3000; i++) list.add(0, i);
         });
         compare("3. 在正中间插入 3000 次：链表要先走到中间，反而更慢", list -> {
+            // ③ 插到正中间：add(一半的位置, …)
             for (int i = 0; i < 3000; i++) list.add(list.size() / 2, i);
         });
         compare("4. 从头遍历一遍：两个都要走完，数组在内存里挨着放，读得更快", list -> {
             long sum = 0;
+            // ④ 从头到尾读一遍
             for (int round = 0; round < 20; round++) for (int value : list) sum += value;
             if (sum < 0) System.out.println();
         });

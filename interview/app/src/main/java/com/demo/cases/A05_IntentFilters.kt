@@ -21,12 +21,15 @@ class A05_IntentFilters : CasePage() {
         val tests = listOf(
             "动作对" to Intent("com.demo.CHARGE"),
             "动作写错" to Intent("com.demo.CHARGING"),
-            "多带了一个类别" to wrongCategory,                                    // 关键：Intent 带的每个类别，过滤条件里都得有
+            // 关键：Intent 带的每个类别，过滤条件里都得有
+            "多带了一个类别" to wrongCategory,
             "网址对" to Intent(Intent.ACTION_VIEW, Uri.parse("demo://charger/123")),
             "网址的主机不对" to Intent(Intent.ACTION_VIEW, Uri.parse("demo://user/123")),
             "分享文字" to Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "桩很好用"),
             "分享图片" to Intent(Intent.ACTION_SEND).setType("image/png"))
+        // ① 点“逐个试一遍”：7 个 Intent 依次去匹配
         buttons("逐个试一遍" to { for ((name, intent) in tests) check(name, intent) },
+            // ② 点这两个：真的打开匹配到的页面
             "真的打开网址" to { startActivity(tests[3].second) }, "真的分享文字" to { startActivity(tests[5].second.setPackage(requireContext().packageName)) })
         text("也可以在电脑上试，效果和扫码一样：\nadb shell am start -a android.intent.action.VIEW -d demo://charger/123")
         text("没有匹配的就直接 startActivity，会抛 ActivityNotFoundException，所以要先查一下或者 try-catch。")

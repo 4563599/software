@@ -22,25 +22,32 @@ public class J08_TypeErasure {
         List<String> words = new ArrayList<>();
 
         System.out.println("== 运行时，它们是同一个类 ==");
+        // ① 比两个列表的类：是同一个
         System.out.println("  List<Integer> 和 List<String> 的 class 相同吗？" + (numbers.getClass() == words.getClass()));
 
         System.out.println("\n== 绕过编译检查，把字符串放进 List<Integer> ==");
+        // ② 先正常放一个数字
         numbers.add(1);
         // numbers.add("二");                                        // 编译器会拦住
-        List.class.getMethod("add", Object.class).invoke(numbers, "二");  // 关键：运行时方法的参数只是 Object，拦不住
+        // 关键：运行时方法的参数只是 Object，拦不住
+        List.class.getMethod("add", Object.class).invoke(numbers, "二");
         System.out.println("  现在里面是 " + numbers);
         try {
-            int second = numbers.get(1);                            // 编译器在这里悄悄加了强转 (Integer)
+            // 编译器在这里悄悄加了强转 (Integer)
+            int second = numbers.get(1);
             System.out.println(second);
         } catch (ClassCastException e) {
             System.out.println("  取出来才崩：" + e.getMessage().replaceAll(" \\(.*", ""));
         }
 
         System.out.println("\n== 局限：运行时不知道 T 是什么 ==");
+        // ③ 这几种写法编译就过不去，所以只能写成文字
         System.out.println("  new T()、T.class、x instanceof List<String> 都编译不过");
 
         System.out.println("\n== 办法：写成子类，类型就记在类的声明里 ==");
+        // ④ 直接 new：只知道有个类型参数叫 E，不知道是 String
         System.out.println("  直接 new 列表：    " + words.getClass().getTypeParameters()[0] + "（只剩一个字母 E）");
+        // ⑤ 后面多写了 {}，就能读出 List<String>
         System.out.println("  TypeToken 加 {}： " + new TypeToken<List<String>>() { }.type);
     }
 }

@@ -25,22 +25,30 @@ class A39_Anr : CasePage() {
             val main = Handler(Looper.getMainLooper())
             while (!closed) {
                 var answered = false
-                main.post { answered = true }                       // 关键：主线程要是忙着，这条就没人执行
+                // ① 关键：请主线程报个到；它要是忙着，这条就没人执行
+                main.post { answered = true }
                 Thread.sleep(2000)
                 if (!answered && !closed) {
+                    // ② 没报到：看它现在停在哪一行
                     val stack = Looper.getMainLooper().thread.stackTrace.filter { it.className.startsWith("com.demo") && "$" !in it.className && "$" !in it.methodName.substringBefore("\$lambda") }.take(3)
                     bad("主线程 2 秒没反应，它正在：\n" + stack.joinToString("\n") { "          ${it.className.substringAfterLast('.')}.${it.methodName}（第 ${it.lineNumber} 行）" })
                 }
             }
         }.start()
+        // ③ 自己做太久
         buttons("主线程算 4 秒" to { slowWork(4000) },
+            // ④ 在等别人手里的锁
             "主线程等一把锁" to { waitForLock() },
+            // ⑤ 真的触发“没有响应”
             "卡 20 秒，这期间多点几下" to { slowWork(20_000) })
         text("第三个会真的触发 ANR：5 秒内没处理完触摸，系统就弹“没有响应”。其他的时限：前台广播 10 秒，前台服务的生命周期 20 秒。")
 
         title("2. 上次是怎么退出的")
+        // ⑥ 两种崩溃，App 会闪退
         buttons("Java 崩溃" to { throw IllegalStateException("案例：故意崩溃") },
-            "Native 崩溃" to { Process.sendSignal(Process.myPid(), 11) },     // 11 是 SIGSEGV，就是 C++ 里访问了不该访问的内存
+            // 11 是 SIGSEGV，就是 C++ 里访问了不该访问的内存
+            "Native 崩溃" to { Process.sendSignal(Process.myPid(), 11) },
+            // ⑦ 再进来查：上次为什么退出
             "查看退出记录" to { showExits() })
         text("App 会闪退，再打开这个案例，点“查看退出记录”。Native 崩溃要看 tombstone：里面有信号（SIGSEGV）、出错地址、调用栈，再用带符号的 so 和 ndk-stack 换成代码行号。")
     }
@@ -49,16 +57,19 @@ class A39_Anr : CasePage() {
 
     private fun waitForLock() {
         val lock = Object()
-        Thread { synchronized(lock) { Thread.sleep(4000) } }.start()     // 子线程拿着锁写数据库
+        // 子线程拿着锁写数据库
+        Thread { synchronized(lock) { Thread.sleep(4000) } }.start()
         Thread.sleep(50)
         log("主线程要这把锁")
-        synchronized(lock) { log("等到了") }                              // 坏：主线程只能干等
+        // 坏：主线程只能干等
+        synchronized(lock) { log("等到了") }
     }
 
     private fun showExits() {
         if (Build.VERSION.SDK_INT < 30) return log("要 Android 11 以上")
         val manager = requireContext().getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val list = manager.getHistoricalProcessExitReasons(null, 0, 6)              // 关键：系统帮你记着每次退出的原因，可以上报到服务器
+        // 关键：系统帮你记着每次退出的原因，可以上报到服务器
+        val list = manager.getHistoricalProcessExitReasons(null, 0, 6)
         if (list.isEmpty()) log("还没有记录")
         for (exit in list) {
             val why = when (exit.reason) {

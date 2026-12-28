@@ -18,7 +18,8 @@ public class D08_Chain {
         private final List<Interceptor> all; private final int index; final Request request;
         Chain(List<Interceptor> all, int index, Request request) { this.all = all; this.index = index; this.request = request; }
 
-        String proceed(Request next) {                              // 关键：交给下一个人，等他的结果
+        // 关键：交给下一个人，等他的结果
+        String proceed(Request next) {
             return all.get(index).intercept(new Chain(all, index + 1, next));
         }
     }
@@ -37,13 +38,15 @@ public class D08_Chain {
         };
         Interceptor token = chain -> {
             say(1, "→ 登录信息：加上 token");
-            String result = chain.proceed(chain.request.with("token", "abc"));     // 改一改请求，再往下传
+            // 改一改请求，再往下传
+            String result = chain.proceed(chain.request.with("token", "abc"));
             say(1, "← 登录信息：什么都不用做");
             return result;
         };
         Interceptor cache = chain -> {
             String old = saved.get(chain.request.url());
-            if (old != null) { say(2, "→ 缓存：有！直接返回，后面的不用执行了"); return old; }   // 关键：可以在这里截住
+            // 关键：可以在这里截住
+            if (old != null) { say(2, "→ 缓存：有！直接返回，后面的不用执行了"); return old; }
             say(2, "→ 缓存：没有，继续");
             String result = chain.proceed(chain.request);
             saved.put(chain.request.url(), result);
@@ -56,13 +59,16 @@ public class D08_Chain {
             return "桩列表";
         };
 
+        // ① 把四个人排成一队，顺序就是列表的顺序
         List<Interceptor> all = List.of(log, token, cache, network);
         System.out.println("== 第一次请求 ==");
         System.out.println("  结果：" + new Chain(all, 0, null).proceed(new Request("/chargers", Map.of())));
         System.out.println("\n== 第二次请求同一个地址 ==");
+        // ② 再请求一次，看走到哪一层就回来了
         System.out.println("  结果：" + new Chain(all, 0, null).proceed(new Request("/chargers", Map.of())));
 
         System.out.println("\n== 换顺序，结果就不同：缓存放在日志前面，第二次就没有日志了 ==");
+        // ③ 只换了顺序
         System.out.println("  结果：" + new Chain(List.of(cache, log, token, network), 0, null).proceed(new Request("/chargers", Map.of())));
         System.out.println("\n其他例子：View 的事件分发（案例 A19）、请假一级级审批。真正的 OkHttp 看案例 A41。");
     }

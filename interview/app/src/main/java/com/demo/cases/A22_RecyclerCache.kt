@@ -21,8 +21,12 @@ class A22_RecyclerCache : CasePage() {
     inner class Rows : RecyclerView.Adapter<Rows.Holder>() {
         inner class Holder(val text: TextView) : RecyclerView.ViewHolder(text)
         override fun getItemCount() = 1000
-        override fun onCreateViewHolder(parent: ViewGroup, type: Int) = Holder(row()).also { created++ }      // 贵：创建 View
-        override fun onBindViewHolder(holder: Holder, position: Int) { bound++; holder.text.text = "桩 $position"; holder.text.setBackgroundColor(if (position % 2 == 0) 0xFFEFF6FF.toInt() else -1) }     // 便宜：只换内容
+        // 贵：创建 View
+        // ① 贵：创建 View
+        override fun onCreateViewHolder(parent: ViewGroup, type: Int) = Holder(row()).also { created++ }
+        // 便宜：只换内容
+        // ② 便宜：只换内容
+        override fun onBindViewHolder(holder: Holder, position: Int) { bound++; holder.text.text = "桩 $position"; holder.text.setBackgroundColor(if (position % 2 == 0) 0xFFEFF6FF.toInt() else -1) }
     }
 
     inner class OldRows : BaseAdapter() {
@@ -30,7 +34,9 @@ class A22_RecyclerCache : CasePage() {
         override fun getItem(position: Int) = position
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, old: View?, parent: ViewGroup): View {
-            val view = (if (reuse) old else null) ?: row().also { listCreated++ }      // 关键：old 就是滑出去的那个，不用就每次都新建
+            // 关键：old 就是滑出去的那个，不用就每次都新建
+            // ③ ListView 要自己决定用不用旧的
+            val view = (if (reuse) old else null) ?: row().also { listCreated++ }
             listFound++
             return (view as TextView).apply { text = "桩 $position" }
         }
@@ -55,9 +61,11 @@ class A22_RecyclerCache : CasePage() {
             val move = object : Runnable { override fun run() { rows.scrollBy(0, 40.dp); list.scrollListBy(40.dp); if (++step < 100) main.postDelayed(this, 8) else { show(); log("$name：滑过 $listFound 行，RecyclerView 新建 $created 个，ListView 新建 $listCreated 个") } } }
             move.run()
         }
+        // ④ 两个按钮：都复用、ListView 故意不复用
         buttons("往下滑（都复用）" to { reuse = true; scroll("都复用") }, "ListView 不用 convertView" to { reuse = false; scroll("ListView 不复用") },
             "往回滑一点点" to {
                 val before = bound
+                // ⑤ 往回滑一行：刚滑出去的，内容不用换
                 rows.scrollBy(0, -48.dp); main.postDelayed({ log("往回一行，重新换内容 ${bound - before} 次：刚滑出去的 2 个原样留着（mCachedViews），直接拿来用"); show() }, 100)
             })
         text("RecyclerView 找 View 的顺序：\n1. 还在屏幕上的（mAttachedScrap）\n2. 刚滑出去的，默认留 2 个，内容都不用换（mCachedViews）\n3. 你自己加的缓存（ViewCacheExtension，基本不用）\n4. 缓存池，每种类型留 5 个，要重新换内容（RecycledViewPool）\n都没有，才创建新的。")

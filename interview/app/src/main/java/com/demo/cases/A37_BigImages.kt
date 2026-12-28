@@ -26,7 +26,8 @@ class A37_BigImages : CasePage() {
             val scale = decoder.width / width.toFloat()
             top = top.coerceIn(0, decoder.height - (height * scale).toInt())
             area.set(0, top, decoder.width, top + (height * scale).toInt())
-            bitmap = decoder.decodeRegion(area, BitmapFactory.Options().apply { inMutable = true; inBitmap = bitmap })        // 关键：只要这一块；inBitmap 重复用上一次的内存
+            // ⑤ 关键：只解码看得见的这一块；inBitmap 重复用上一次的内存
+            bitmap = decoder.decodeRegion(area, BitmapFactory.Options().apply { inMutable = true; inBitmap = bitmap })
             canvas.drawBitmap(bitmap!!, null, Rect(0, 0, width, height), null)
         }
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -51,21 +52,26 @@ class A37_BigImages : CasePage() {
             log("$name：${bitmap.width} × ${bitmap.height} × ${if (bitmap.config == Bitmap.Config.RGB_565) 2 else 4} 字节 = %.1f MB，解码 $ms 毫秒".format(mb))
         }
 
+        // ① 直接加载原图：占得最多
         buttons("直接加载原图" to { load("原图", C.red, BitmapFactory.Options()) },
             "按控件大小加载" to {
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }            // 关键 1：先只看尺寸，不占内存
+                // ② 关键 1：先只看尺寸，不占内存
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(photo.path, options)
                 var sample = 1
                 while (options.outWidth / (sample * 2) >= image.width && options.outHeight / (sample * 2) >= image.height) sample *= 2
                 log("原图 ${options.outWidth}×${options.outHeight}，控件 ${image.width}×${image.height}，所以缩小 $sample 倍")
-                load("缩小 $sample 倍", C.green, BitmapFactory.Options().apply { inSampleSize = sample })     // 关键 2：宽高各缩小几倍，内存就小几的平方倍
+                // ③ 关键 2：宽高各缩小几倍，内存就小几的平方倍
+                load("缩小 $sample 倍", C.green, BitmapFactory.Options().apply { inSampleSize = sample })
             },
-            "RGB_565" to { load("RGB_565", C.orange, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }) })     // 每个点 2 个字节，不能透明
+            // ④ 换一种颜色格式：每个点 2 个字节，不能透明
+            "RGB_565" to { load("RGB_565", C.orange, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }) })
         text("占多少内存 = 宽 × 高 × 每个点几个字节，和文件大小没关系。放进 drawable 文件夹的图，还要乘上（手机密度 ÷ 文件夹密度）的平方，放错文件夹就会变大。")
 
         title("压缩文件 ≠ 省内存")
         buttons("质量 100、50、10 各存一次" to { work {
             val bitmap = BitmapFactory.decodeFile(photo.path, BitmapFactory.Options().apply { inSampleSize = 4 })!!
+            // ⑥ 文件压得越小，加载进来占的内存还是一样
             for (quality in listOf(100, 50, 10)) {
                 val file = File(requireContext().cacheDir, "q$quality.jpg")
                 file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it) }

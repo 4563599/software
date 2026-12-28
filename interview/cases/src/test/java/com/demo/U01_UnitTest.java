@@ -17,7 +17,8 @@ import org.junit.Test;
  */
 public class U01_UnitTest {
     // ---------- 算钱：最值得测，尤其是边界 ----------
-    @Test public void 正好60分钟_不收停车费() { assertEquals(15.0, Price.total(10, 60), 0.001); }       // 关键：边界最容易错
+    // 关键：边界最容易错
+    @Test public void 正好60分钟_不收停车费() { assertEquals(15.0, Price.total(10, 60), 0.001); }
     @Test public void 多1分钟_按1小时收() { assertEquals(20.0, Price.total(10, 61), 0.001); }
     @Test public void 多60分钟_还是1小时() { assertEquals(20.0, Price.total(10, 120), 0.001); }
     @Test public void 负数_要报错() { assertThrows(IllegalArgumentException.class, () -> Price.total(-1, 10)); }
@@ -28,7 +29,8 @@ public class U01_UnitTest {
     private Login login;
 
     @Before public void 每个测试之前都会执行() {
-        login = new Login(screen::add, (name, password) -> { calls++; return password.equals("ok"); });    // 关键：假的界面、假的服务器，几行就够
+        // 关键：假的界面、假的服务器，几行就够
+        login = new Login(screen::add, (name, password) -> { calls++; return password.equals("ok"); });
     }
 
     @Test public void 密码对_打招呼() { login.click("小明", "ok"); assertEquals(List.of("你好，小明"), screen); }

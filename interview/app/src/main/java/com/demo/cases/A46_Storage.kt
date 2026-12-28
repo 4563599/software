@@ -24,9 +24,12 @@ class A46_Storage : CasePage() {
         title("1. commit 和 apply")
         val bars = bars()
         buttons("各存 50 次" to {
-            settings.edit().putString("big", "x".repeat(200_000)).commit()             // 文件越大，每次存就越慢，因为每次都整个重写
-            val commit = ms { for (i in 1..50) settings.edit().putInt("n", i).commit() }          // 坏：等写完文件才返回
-            val apply = ms { for (i in 1..50) settings.edit().putInt("n", i).apply() }            // 关键：先改内存，马上返回，子线程再写文件
+            // 文件越大，每次存就越慢，因为每次都整个重写
+            settings.edit().putString("big", "x".repeat(200_000)).commit()
+            // ① 错：等写完文件才返回，主线程一直等着
+            val commit = ms { for (i in 1..50) settings.edit().putInt("n", i).commit() }
+            // ② 对：先改内存，马上返回，子线程再写文件（关键）
+            val apply = ms { for (i in 1..50) settings.edit().putInt("n", i).apply() }
             bars.put("commit", commit, "主线程卡了 %.0f 毫秒".format(commit), C.red); bars.put("apply", apply, "主线程只花 %.1f 毫秒".format(apply), C.green)
             log("commit 有返回值，知道存没存成功；apply 没有。apply 也不是没代价：页面 onStop 时会等它写完，太多也会卡")
         })
@@ -38,7 +41,9 @@ class A46_Storage : CasePage() {
                 val wait = CountDownLatch(10); val lock = Any()
                 repeat(10) { Thread {
                     repeat(100) {
-                        val add = { val old = settings.getInt("count", 0); settings.edit().putInt("count", old + 1).apply() }    // 坏：读和写是两步，中间可能被别人插进来
+                        // ③ 错：读和写是两步，中间可能被别人插进来
+                        val add = { val old = settings.getInt("count", 0); settings.edit().putInt("count", old + 1).apply() }
+                        // ④ 对：把两步锁在一起
                         if (locked) synchronized(lock) { add() } else add()
                     }
                     wait.countDown()
@@ -60,9 +65,12 @@ class A46_Storage : CasePage() {
             fun put(name: String, time: Double, color: Int) = ui { store.put(name, time, "%.0f 毫秒".format(time), color) }
             put("文件，一次写完", ms { File(context.filesDir, "a46.txt").writeText((1..count).joinToString("\n") { "$it,订单,10" }) }, C.blue)
             put("SharedPreferences", ms { settings.edit().apply { for (i in 1..count) putString("o$i", "订单,10") }.commit() }, C.blue)
+            // ⑤ 一条条存，每条都写一次文件
             put("数据库，一条条存", ms { repeat(count) { insert() } }, C.red)
             db.delete("orders", null, null)
-            put("数据库，放进一个事务", ms { db.beginTransaction(); try { repeat(count) { insert() }; db.setTransactionSuccessful() } finally { db.endTransaction() } }, C.green)      // 关键：只在最后写一次文件
+            // ⑥ 放进一个事务：只在最后写一次文件（关键）
+            put("数据库，放进一个事务", ms { db.beginTransaction(); try { repeat(count) { insert() }; db.setTransactionSuccessful() } finally { db.endTransaction() } }, C.green)
+            // ⑦ 数据库能直接算总数
             val found = db.rawQuery("select count(*), sum(price) from orders", null).use { it.moveToFirst(); "${it.getInt(0)} 条，一共 ${it.getInt(1)} 元" }
             log("数据库能直接统计：$found。文件和 SharedPreferences 要自己一条条算")
             db.close(); settings.edit().clear().commit()

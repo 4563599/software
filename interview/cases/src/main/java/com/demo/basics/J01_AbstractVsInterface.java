@@ -9,14 +9,18 @@ public class J01_AbstractVsInterface {
 
     // 抽象类 = “是什么”：放共同的数据和流程，子类只补上不同的那一步
     static abstract class Charger {
-        private final String name;      // 抽象类能有自己的变量，接口不行
+        // 抽象类能有自己的变量，接口不行
+        private final String name;
         private double used;
 
-        Charger(String name) { this.name = name; }      // 抽象类有构造方法，接口没有
+        // 抽象类有构造方法，接口没有
+        Charger(String name) { this.name = name; }
 
-        abstract double power();        // 关键：只有这一步不同，留给子类写
+        // 关键：只有这一步不同，留给子类写
+        abstract double power();
 
-        final void charge(int hours) {  // 关键：流程写死在父类，所有子类共用
+        // 关键：流程写死在父类，所有子类共用
+        final void charge(int hours) {
             used += power() * hours;
             System.out.printf("  %s 充 %d 小时：%.0f 度，累计 %.0f 度%n", name, hours, power() * hours, used);
         }
@@ -51,16 +55,20 @@ public class J01_AbstractVsInterface {
 
     public static void main(String[] args) {
         System.out.println("== 抽象类：同一套流程，功率不同 ==");
+        // ① 两种桩走同一个 charge()，只有功率各算各的
         for (Charger charger : new Charger[]{new SlowCharger(), new FastCharger()}) {
             charger.charge(1);
             charger.charge(2);
         }
 
         System.out.println("\n== 接口：不管是什么，能预约就行 ==");
+        // ② 一个是桩，一个是车位，都能放进 Bookable 数组里一起预约
         for (Bookable item : new Bookable[]{new FastCharger(), new ParkingLot()}) item.book("18:00");
+        // ③ 停车位没有写 cancel()，用的是接口里的默认方法
         new ParkingLot().cancel();
 
         System.out.println("\n== 判断有没有这个能力 ==");
+        // ④ 问一问：这个对象有没有“能预约”这个能力
         System.out.println("  慢充桩能预约吗？" + (new SlowCharger() instanceof Bookable));
         System.out.println("  快充桩能预约吗？" + ((Charger) new FastCharger() instanceof Bookable));
     }

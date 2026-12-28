@@ -26,7 +26,8 @@ public class D03_Factories {
     interface ChargerFactory { Charger create(); }
     static class SuperFactory implements ChargerFactory { @Override public Charger create() { return new Super(); } }
 
-    static void install(ChargerFactory factory) { System.out.println("  安装 " + factory.create().name()); }     // 完全不知道具体是哪种
+    // 完全不知道具体是哪种
+    static void install(ChargerFactory factory) { System.out.println("  安装 " + factory.create().name()); }
 
     /** 3. 抽象工厂：一次创建一整套，保证互相配得上 */
     interface BrandFactory { String charger(); String card(); String app(); }
@@ -45,15 +46,18 @@ public class D03_Factories {
 
         System.out.println("\n== 1. 简单工厂：告诉它类型 ==");
         for (String type : new String[]{"AC", "DC", "SUPER"}) {
+            // ① 告诉它类型，它给你造；“SUPER”它不认识
             try { System.out.println("  " + type + " → " + SimpleFactory.create(type).name()); }
             catch (IllegalArgumentException e) { System.out.println("  " + type + " → " + e.getMessage() + "，要去改工厂里的 switch"); }
         }
 
         System.out.println("\n== 2. 工厂方法：来了超充，只加两个新类 ==");
-        install(Ac::new);                                   // 只有一个方法的工厂，用 lambda 就行
+        // ② 传进去的是“怎么造”，install 不知道是哪种桩
+        install(Ac::new);
         install(new SuperFactory());
 
         System.out.println("\n== 3. 抽象工厂：换品牌只换一个对象，不会甲牌桩配乙牌卡 ==");
+        // ③ 换品牌只换这一个对象，桩、卡、App 跟着一起换
         sell(new BrandA());
         sell(new BrandB());
 

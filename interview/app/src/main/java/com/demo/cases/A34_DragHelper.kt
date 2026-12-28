@@ -16,13 +16,17 @@ import kotlin.math.abs
 class A34_DragHelper : CasePage() {
     /** 左滑出现删除 */
     inner class SwipeRow(context: Context) : FrameLayout(context) {
+        // ① 上面这一层盖住“删除”，能被拖开
         private val front = context.label("往左滑我，出现删除", 15f).apply { setBackgroundColor(Color.WHITE); setPadding(14.dp, 14.dp, 0, 14.dp) }
         private val open get() = 80.dp
         private val helper: ViewDragHelper = ViewDragHelper.create(this, object : ViewDragHelper.Callback() {
-            override fun tryCaptureView(child: View, pointer: Int) = child === front                       // 关键 1：哪个能拖
-            override fun clampViewPositionHorizontal(child: View, left: Int, dx: Int) = left.coerceIn(-open, 0)      // 关键 2：最多拖到哪
+            // 关键 1：哪个能拖
+            override fun tryCaptureView(child: View, pointer: Int) = child === front
+            // 关键 2：最多拖到哪
+            override fun clampViewPositionHorizontal(child: View, left: Int, dx: Int) = left.coerceIn(-open, 0)
             override fun getViewHorizontalDragRange(child: View) = open
-            override fun onViewReleased(child: View, vx: Float, vy: Float) {                               // 关键 3：松手去哪
+            // 关键 3：松手去哪
+            override fun onViewReleased(child: View, vx: Float, vy: Float) {
                 val to = if (child.left < -open / 2 || vx < -800) -open else 0
                 helper.settleCapturedViewAt(to, 0)
                 postInvalidateOnAnimation()
@@ -34,14 +38,17 @@ class A34_DragHelper : CasePage() {
             addView(front, LayoutParams(MATCH, MATCH))
         }
         override fun onInterceptTouchEvent(event: MotionEvent) = helper.shouldInterceptTouchEvent(event)
-        override fun onTouchEvent(event: MotionEvent): Boolean { helper.processTouchEvent(event); if (abs(front.left) > 5) parent.requestDisallowInterceptTouchEvent(true); return true }      // 关键 4：把触摸交给它
-        override fun computeScroll() { if (helper.continueSettling(true)) postInvalidateOnAnimation() }    // 关键 5：松手后的动画
+        // 关键 4：把触摸交给它
+        override fun onTouchEvent(event: MotionEvent): Boolean { helper.processTouchEvent(event); if (abs(front.left) > 5) parent.requestDisallowInterceptTouchEvent(true); return true }
+        // 关键 5：松手后的动画
+        override fun computeScroll() { if (helper.continueSettling(true)) postInvalidateOnAnimation() }
     }
 
     /** 拖动的球，松手贴边 */
     inner class DragArea(context: Context) : FrameLayout(context) {
         private val ball = context.box("拖", C.blue).apply { background = round(C.blue, 28) }
         private val helper: ViewDragHelper = ViewDragHelper.create(this, object : ViewDragHelper.Callback() {
+            // ② 小球也是这几个回答：谁能拖、拖到哪、松手去哪
             override fun tryCaptureView(child: View, pointer: Int) = child === ball
             override fun clampViewPositionHorizontal(child: View, left: Int, dx: Int) = left.coerceIn(0, width - child.width)
             override fun clampViewPositionVertical(child: View, top: Int, dy: Int) = top.coerceIn(0, height - child.height)

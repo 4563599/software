@@ -22,7 +22,8 @@ class A51_GlideCache : CasePage() {
         add(image, 130)
         val bars = bars()
         val url = LocalServer.start() + "/image"
-        val glide = Glide.with(this)                                    // 关键：传 Fragment，页面关了会自动取消加载
+        // 关键：传 Fragment，页面关了会自动取消加载
+        val glide = Glide.with(this)
 
         fun load(name: String, size: Int = 600) {
             startedAt = System.nanoTime()
@@ -39,9 +40,13 @@ class A51_GlideCache : CasePage() {
                 }).into(image)
         }
 
+        // ① 什么都没有：去网上下载
         buttons("1. 全部清空，再加载" to { glide.clear(image); Glide.get(requireContext()).clearMemory(); work { Glide.get(requireContext()).clearDiskCache(); ui { load("什么都没有") } } },
+            // ② 内存里有：几乎不用时间
             "2. 再加载一次" to { load("内存里有") },
+            // ③ 内存清掉了：从磁盘里拿
             "3. 清掉内存，再加载" to { glide.clear(image); Glide.get(requireContext()).clearMemory(); load("只剩磁盘") },
+            // ④ 换了大小：内存里那张用不上，要重新裁
             "4. 换个大小加载" to { glide.clear(image); load("换了大小", (200..590).random()) })
         text("按 1、2、3、4 的顺序点。\n\n找的顺序：正在显示的图（弱引用）→ 内存 LruCache → 磁盘里裁好的 → 磁盘里的原图 → 网络。\n缓存的 key 不只是网址，还有宽高、变换这些，所以换了大小，内存里那张就用不上了。\n\n服务器在 App 里，每次故意等 300 毫秒，模拟网络。")
         load("刚打开")

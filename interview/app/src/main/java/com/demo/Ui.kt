@@ -101,7 +101,7 @@ class Bars(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         paint.textSize = 12f.dp
-        if (bars.isEmpty()) { paint.color = C.soft; canvas.drawText("点上面的按钮，结果会显示在这里", 0f, 16f.dp, paint); return }
+        if (bars.isEmpty()) { paint.color = C.soft; canvas.drawText("点按钮，结果会显示在这里", 0f, 16f.dp, paint); return }
         val most = max(bars.maxOf { it.value }, 1e-9)
         bars.forEachIndexed { i, bar ->
             val top = (i * 40).dp.toFloat()

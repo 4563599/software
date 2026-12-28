@@ -20,6 +20,7 @@ class A29_Insets : CasePage() {
         val bars = bars()
 
         fun show() {
+            // ① 问系统：上下左右各被占了多少
             val insets = ViewCompat.getRootWindowInsets(root) ?: return
             val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top; val bottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom; val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             bars.put("状态栏", top.toDouble(), "$top 像素"); bars.put("导航条", bottom.toDouble(), "$bottom 像素"); bars.put("键盘", keyboard.toDouble(), "$keyboard 像素", C.orange)
@@ -27,10 +28,14 @@ class A29_Insets : CasePage() {
         root.post { show() }
 
         title("要不要让开")
+        // ② 不让开：标题和时间叠在一起
         buttons("不处理（被挡住）" to { root.setPadding(0, 0, 0, 0); bad("看最上面：标题和时间叠在一起了") },
-            "让开" to { ViewCompat.requestApplyInsets(root); good("onApplyWindowInsets 里加 padding，就让开了") })       // 关键：监听写在 CaseActivity 里
+            // 关键：监听写在 CaseActivity 里
+            // ③ 让开：再要一次通知，那边会加上 padding
+            "让开" to { ViewCompat.requestApplyInsets(root); good("onApplyWindowInsets 里加 padding，就让开了") })
 
         title("隐藏系统栏：看视频、玩游戏")
+        // ④ 隐藏系统栏
         buttons("隐藏" to { controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; controller.hide(WindowInsetsCompat.Type.systemBars()); main.postDelayed(::show, 400) },
             "显示" to { controller.show(WindowInsetsCompat.Type.systemBars()); main.postDelayed(::show, 400) })
 
@@ -38,7 +43,8 @@ class A29_Insets : CasePage() {
         val input = add(EditText(requireContext()).apply { hint = "点我弹出键盘" })
         var last = 0
         ViewCompat.setOnApplyWindowInsetsListener(input) { _, insets ->
-            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom                                              // 关键：键盘有多高，系统会告诉你
+            // ⑤ 关键：键盘有多高，系统会告诉你
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             if (keyboard != last) { last = keyboard; log("键盘高 $keyboard"); view?.translationY = -keyboard * 0.6f; show() }
             insets
         }

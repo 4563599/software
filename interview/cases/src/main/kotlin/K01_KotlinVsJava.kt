@@ -31,10 +31,12 @@ fun javaStyle(list: List<JavaStyleCharger>): String {
 }
 
 // ---------- Kotlin 的写法 ----------
-data class Charger(val name: String?, val power: Int, val online: Boolean = true)      // 一行顶上面 9 行；还有默认值
+// 一行顶上面 9 行；还有默认值
+data class Charger(val name: String?, val power: Int, val online: Boolean = true)
 
 fun kotlinStyle(list: List<Charger>) =
-    list.filter { it.online }.sortedByDescending { it.power }.joinToString("、") { it.name ?: "未命名" }   // 空安全：不处理 null 就编译不过
+    // 空安全：不处理 null 就编译不过
+    list.filter { it.online }.sortedByDescending { it.power }.joinToString("、") { it.name ?: "未命名" }
 
 // 扩展函数：给已有的类加方法，不用写 Utils
 fun Int.toKw() = "$this kW"
@@ -42,7 +44,8 @@ fun Int.toKw() = "$this kW"
 // when 加智能转换：判断完类型，直接就能用
 fun describe(x: Any?): String = when (x) {
     null -> "空"
-    is Charger -> "桩，${x.power.toKw()}"        // 不用再写 (Charger) x
+    // 不用再写 (Charger) x
+    is Charger -> "桩，${x.power.toKw()}"
     is List<*> -> "列表，${x.size} 个"
     in 1..9 -> "一位数"
     else -> x.toString()
@@ -50,12 +53,15 @@ fun describe(x: Any?): String = when (x) {
 
 fun main() {
     println("== 同一个需求，两种写法 ==")
+    // ① 同样的四个桩，用 Java 的习惯写
     println("  Java 的写法   ${javaStyle(listOf(JavaStyleCharger("甲", 7, true), JavaStyleCharger("乙", 60, true), JavaStyleCharger(null, 120, true), JavaStyleCharger("丁", 7, false)))}")
     val list = listOf(Charger("甲", 7), Charger("乙", 60), Charger(null, 120), Charger("丁", 7, online = false))
+    // ② 用 Kotlin 写，结果一样
     println("  Kotlin 的写法 ${kotlinStyle(list)}")
     println("  前者 20 多行，后者 2 行")
 
     println("\n== 智能转换和扩展函数 ==")
+    // ③ 传进去的类型不一样，when 自己分得清
     for (x in listOf(null, list[1], list, 5, "你好")) println("  ${describe(x)}")
 
     println("\n== 其他特性在哪看 ==")

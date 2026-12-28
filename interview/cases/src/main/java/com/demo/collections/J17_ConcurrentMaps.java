@@ -29,7 +29,8 @@ public class J17_ConcurrentMaps {
     static void fill(String name, Map<Integer, Integer> map) throws InterruptedException {
         Thread[] threads = new Thread[THREADS];
         for (int i = 0; i < THREADS; i++) {
-            int from = i * EACH;                                    // 每个线程放不同的 key，理论上互不影响
+            // 每个线程放不同的 key，理论上互不影响
+            int from = i * EACH;
             threads[i] = new Thread(() -> {
                 try { for (int n = 0; n < EACH; n++) map.put(from + n, n); }
                 catch (RuntimeException e) { System.out.println("    " + name + " 里有线程直接报错：" + e.getClass().getSimpleName()); }
@@ -51,12 +52,16 @@ public class J17_ConcurrentMaps {
 
     public static void main(String[] args) throws Exception {
         System.out.println("== " + THREADS + " 个线程同时放 ==");
+        // ① 三种表，用同样的办法让很多线程一起放
         fill("HashMap", new HashMap<>());
-        fill("Hashtable", new Hashtable<>());                       // 每个方法都锁住整张表
-        fill("ConcurrentHashMap", new ConcurrentHashMap<>());       // 关键：放的时候只锁那一格，查的时候不用锁
+        // 每个方法都锁住整张表
+        fill("Hashtable", new Hashtable<>());
+        // 关键：放的时候只锁那一格，查的时候不用锁
+        fill("ConcurrentHashMap", new ConcurrentHashMap<>());
 
         System.out.println("\n== " + THREADS + " 个线程同时查，每个查 10 万次 ==");
-        read(new Hashtable<>()); read(new ConcurrentHashMap<>());   // 先跑一遍预热
+        // ② 先跑一遍预热，再让很多线程一起查
+        read(new Hashtable<>()); read(new ConcurrentHashMap<>());
         System.out.printf("  Hashtable          %6.1f 毫秒，查也要排队%n", read(new Hashtable<>()));
         System.out.printf("  ConcurrentHashMap  %6.1f 毫秒，查不用排队%n", read(new ConcurrentHashMap<>()));
 
@@ -64,6 +69,7 @@ public class J17_ConcurrentMaps {
         List<Map<String, String>> maps = List.of(new HashMap<>(), new Hashtable<>(), new ConcurrentHashMap<>());
         for (Map<String, String> map : maps) {
             String result;
+            // ③ 试着放一个 null 的 key
             try { map.put(null, "x"); result = "可以"; } catch (NullPointerException e) { result = "空指针异常"; }
             System.out.printf("  %-18s %s%n", map.getClass().getSimpleName(), result);
         }
@@ -72,8 +78,10 @@ public class J17_ConcurrentMaps {
         Map<String, Integer> wrong = new ConcurrentHashMap<>(Map.of("次数", 0)), right = new ConcurrentHashMap<>(Map.of("次数", 0));
         together(() -> {
             for (int i = 0; i < 10_000; i++) {
-                wrong.put("次数", wrong.get("次数") + 1);           // 错：查和放是两步，中间会被插队
-                right.merge("次数", 1, Integer::sum);               // 关键：一步完成
+                // ④ 错：查和放是两步，中间会被插队
+                wrong.put("次数", wrong.get("次数") + 1);
+                // ⑤ 关键：一步完成
+                right.merge("次数", 1, Integer::sum);
             }
         });
         System.out.println("  get 再 put：" + wrong.get("次数"));

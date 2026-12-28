@@ -17,10 +17,12 @@ public class N01_HttpByHand {
             try (Socket socket = server.accept()) {
                 InputStream in = socket.getInputStream();
                 StringBuilder head = new StringBuilder();
-                while (head.indexOf("\r\n\r\n") < 0) { int b = in.read(); if (b < 0) break; head.append((char) b); }     // 读到空行，头就结束了
+                // 读到空行，头就结束了
+                while (head.indexOf("\r\n\r\n") < 0) { int b = in.read(); if (b < 0) break; head.append((char) b); }
                 int length = 0;
                 for (String line : head.toString().split("\r\n")) if (line.toLowerCase().startsWith("content-length:")) length = Integer.parseInt(line.substring(15).trim());
-                String body = new String(in.readNBytes(length), StandardCharsets.UTF_8);     // 关键：靠 Content-Length 知道请求体有多长
+                // 关键：靠 Content-Length 知道请求体有多长
+                String body = new String(in.readNBytes(length), StandardCharsets.UTF_8);
                 seen.setLength(0);
                 seen.append(head).append(body);
                 String answer = "{\"ok\":true}";
@@ -39,15 +41,20 @@ public class N01_HttpByHand {
 
     static String byHand(int port, String request) throws IOException {
         long start = System.nanoTime();
-        InetAddress address = InetAddress.getByName("localhost");                           // 1. 把名字变成 IP（DNS）
+        // 1. 把名字变成 IP（DNS）
+        InetAddress address = InetAddress.getByName("localhost");
         long dns = System.nanoTime();
-        try (Socket socket = new Socket(address, port)) {                                    // 2. 建立 TCP 连接（三次握手）
+        // 2. 建立 TCP 连接（三次握手）
+        try (Socket socket = new Socket(address, port)) {
             long connected = System.nanoTime();
-            socket.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));        // 3. 发送请求
-            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);  // 4. 5. 服务器处理，返回结果
+            // 3. 发送请求
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));
+            // 4. 5. 服务器处理，返回结果
+            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             System.out.printf("  域名解析 %.1f 毫秒，建立连接 %.1f 毫秒，发送并收到结果 %.1f 毫秒%n",
                     (dns - start) / 1e6, (connected - dns) / 1e6, (System.nanoTime() - connected) / 1e6);
-            return response;                                                                 // 6. 关闭连接（四次挥手）
+            // 6. 关闭连接（四次挥手）
+            return response;
         }
     }
 
@@ -59,12 +66,14 @@ public class N01_HttpByHand {
         int port = server.getLocalPort();
 
         System.out.println("== 自己拼一段文字发出去 ==");
+        // ① 自己拼一段文字发出去，这就是一次 GET 请求
         String response = byHand(port, "GET /chargers?city=shenzhen HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         print("服务器收到的请求（GET，参数在第一行的地址里）", seen.toString());
         print("浏览器收到的响应", response);
 
         System.out.println("\n== 用系统自带的 HttpURLConnection 发 POST ==");
         HttpURLConnection connection = (HttpURLConnection) new URL("http://localhost:" + port + "/login").openConnection();
+        // ② 换成现成的工具发 POST，参数写进请求体
         connection.setRequestMethod("POST");
         connection.setDoOutput(true);
         connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");

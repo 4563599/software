@@ -12,9 +12,12 @@ class A57_Reflection : CasePage() {
     override fun build() {
         title("1. 用反射找系统的方法")
         buttons("都试一遍" to {
+            // ① 公开的：没问题
             attempt("公开的 Activity.finish") { Activity::class.java.getDeclaredMethod("finish") }
+            // ② 灰名单：现在还能用
             attempt("灰名单 ActivityThread.currentActivityThread") { Class.forName("android.app.ActivityThread").getDeclaredMethod("currentActivityThread").invoke(null)!!.javaClass.simpleName }
             attempt("灰名单 Activity 的变量 mCalled") { Activity::class.java.getDeclaredField("mCalled") }
+            // ③ 黑名单：假装没有这个方法
             attempt("黑名单 VMRuntime.setHiddenApiExemptions") { Class.forName("dalvik.system.VMRuntime").getDeclaredMethod("setHiddenApiExemptions", Array<String>::class.java) }
             attempt("黑名单 Activity 的变量 mIsInPictureInPictureMode") { Activity::class.java.getDeclaredField("mIsInPictureInPictureMode") }
             log("被限制的会说“找不到”（NoSuchMethod、NoSuchField），其实就在那里")
@@ -30,7 +33,8 @@ class A57_Reflection : CasePage() {
         buttons("试试还行不行" to {
             attempt("元反射") {
                 val find = Class::class.java.getDeclaredMethod("getDeclaredMethod", String::class.java, arrayOf<Class<*>>()::class.java)
-                find.invoke(Class.forName("dalvik.system.VMRuntime"), "setHiddenApiExemptions", arrayOf<Class<*>>(Array<String>::class.java))       // 让系统类 Class 替我去找，系统以为是自己人
+                // ④ 让系统的类 Class 替我去找，系统以为是自己人
+                find.invoke(Class.forName("dalvik.system.VMRuntime"), "setHiddenApiExemptions", arrayOf<Class<*>>(Array<String>::class.java))
             }
             log(if (Build.VERSION.SDK_INT >= 30) "这台是 Android ${Build.VERSION.RELEASE}：Android 11 起，这个办法也被堵上了" else "这台是 Android ${Build.VERSION.RELEASE}：9 和 10 上还能用，11 起就不行了")
         })

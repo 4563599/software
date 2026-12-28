@@ -1,6 +1,5 @@
 package com.demo
 
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
@@ -14,7 +13,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
 
-/** 装案例的页面：上面是标题和“看代码”，下面是案例自己的 Fragment */
+/** 装案例的页面：上面是标题和“看代码”（跳到页面下面的完整代码），下面是案例自己的 Fragment */
 class CaseActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -29,7 +28,7 @@ class CaseActivity : AppCompatActivity() {
 
             addView(label("看代码", 14f, C.blue, true).apply {
                 setPadding(10.dp, 8.dp, 4.dp, 8.dp)
-                setOnClickListener { startActivity(Intent(context, CodeActivity::class.java).putExtra("file", case.file)) }
+                setOnClickListener { it.rootView.jumpTo(CODE) }
             })
         }
         val content = FrameLayout(this).apply { id = R.id.case_content }

@@ -27,7 +27,6 @@
             </intent-filter>
         </activity>
         <activity android:name=".CaseActivity" android:windowSoftInputMode="adjustNothing" />
-        <activity android:name=".CodeActivity" />
 
         <!-- 运行 Java、Kotlin 案例，单独一个进程 -->
         <service android:name=".RunService" android:process=":run" />

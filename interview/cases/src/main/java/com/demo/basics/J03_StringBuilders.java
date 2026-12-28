@@ -11,18 +11,23 @@ public class J03_StringBuilders {
     public static void main(String[] args) throws Exception {
         System.out.println("== 拼 " + LINES + " 次，看用时 ==");
         long start = System.nanoTime();
+        // ① String：循环里用 +=
         String text = "";
-        for (int i = 0; i < LINES; i++) text += "x";    // 每次都新建一个字符串，把前面的全抄一遍
+        // 每次都新建一个字符串，把前面的全抄一遍
+        for (int i = 0; i < LINES; i++) text += "x";
         show("String +=", start);
 
         start = System.nanoTime();
+        // ② StringBuffer：在同一个对象后面接着写，每次写都加锁
         StringBuffer buffer = new StringBuffer();
-        for (int i = 0; i < LINES; i++) buffer.append("x");     // 每次加锁，但只在后面接着写
+        for (int i = 0; i < LINES; i++) buffer.append("x");
         show("StringBuffer", start);
 
         start = System.nanoTime();
+        // ③ StringBuilder：也是接着写，不加锁
         StringBuilder builder = new StringBuilder();
-        for (int i = 0; i < LINES; i++) builder.append("x");    // 关键：不加锁，也不抄前面的
+        // 关键：不加锁，也不抄前面的
+        for (int i = 0; i < LINES; i++) builder.append("x");
         show("StringBuilder", start);
 
         System.out.println("\n== 4 个线程往同一个里面写，每个写 5000 个字，应该是 20000 ==");
@@ -32,8 +37,10 @@ public class J03_StringBuilders {
         for (int i = 0; i < threads.length; i++) {
             threads[i] = new Thread(() -> {
                 for (int n = 0; n < 5000; n++) {
+                    // ④ 同一个循环里，两个都写一个字，最后比谁丢了字
                     safe.append('x');
-                    try { unsafe.append('x'); } catch (IndexOutOfBoundsException ignored) { }  // 还可能直接报错
+                    // 还可能直接报错
+                    try { unsafe.append('x'); } catch (IndexOutOfBoundsException ignored) { }
                 }
             });
             threads[i].start();

@@ -23,7 +23,8 @@ public class V03_ClassLoading {
     }
 
     static class Settings {
-        static final int VERSION = 3;                       // 编译时就算好了，直接抄到用的地方
+        // 编译时就算好了，直接抄到用的地方
+        static final int VERSION = 3;
         static int count = 0;
         static { say("Settings 被初始化了"); }
     }
@@ -33,7 +34,8 @@ public class V03_ClassLoading {
         MyLoader() { super(V03_ClassLoading.class.getClassLoader()); }
 
         @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            if (!name.equals(Child.class.getName()) && !name.equals(Parent.class.getName())) return super.loadClass(name, resolve);   // 其他的交给上级
+            // 其他的交给上级
+            if (!name.equals(Child.class.getName()) && !name.equals(Parent.class.getName())) return super.loadClass(name, resolve);
             Class<?> loaded = findLoadedClass(name);
             if (loaded != null) return loaded;
             try (InputStream in = getParent().getResourceAsStream(name.replace('.', '/') + ".class")) {
@@ -45,23 +47,29 @@ public class V03_ClassLoading {
 
     public static void main(String[] args) throws Exception {
         System.out.println("== 哪些动作会触发初始化 ==");
+        // ① 只读常量、只建数组，都不会初始化
         System.out.println("  读常量 VERSION = " + Settings.VERSION + "       （没有初始化）");
         Settings[] array = new Settings[2];
         System.out.println("  创建数组，长度 " + array.length + "       （没有初始化）");
         System.out.println("  读普通静态变量：");
+        // ② 读普通静态变量，才真的初始化
         System.out.println("  count = " + Settings.count);
 
         System.out.println("\n== 第一次 new 子类 ==");
+        // ③ 第一次 new 子类，看先后顺序
         new Child();
         System.out.println("  第二次 new（static 只执行一次）");
+        // ④ 再 new 一次，static 不再执行
         new Child();
 
         System.out.println("\n== 谁加载的（双亲委派：先问上级，上级没有才自己来） ==");
         System.out.println("  String   → " + (String.class.getClassLoader() == null ? "启动类加载器（最上级）" : ""));
+        // ⑤ 一级一级往上找加载器
         for (ClassLoader loader = V03_ClassLoading.class.getClassLoader(); loader != null; loader = loader.getParent())
             System.out.println("  案例的类 → " + loader.getClass().getSimpleName());
 
         System.out.println("\n== 同一个类，换个加载器，就不是同一个类了 ==");
+        // ⑥ 换一个加载器，加载同一个类
         Class<?> other = new MyLoader().loadClass(Child.class.getName());
         System.out.println("  名字一样吗？" + other.getName().equals(Child.class.getName()) + "，是同一个类吗？" + (other == Child.class));
         System.out.println("  热修复、插件化就是利用类加载的顺序和加载器来换代码（案例 A48）");

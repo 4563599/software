@@ -34,9 +34,11 @@ public class N03_Handshake {
         ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         port = server.getLocalPort();
         System.out.println("== 建立连接 ==");
+        // ① 还没有人连，只有服务器在等
         show("服务器打开端口");
 
-        Socket phone = new Socket(server.getInetAddress(), port);           // 关键：这一行返回时，三次握手已经完成
+        // ② 关键：这一行返回时，三次握手已经完成
+        Socket phone = new Socket(server.getInetAddress(), port);
         Socket desk = server.accept();
         System.out.println("  手机 → 服务器：SYN      我想连你");
         System.out.println("  服务器 → 手机：SYN+ACK  收到，我也想连你");
@@ -45,13 +47,15 @@ public class N03_Handshake {
 
         System.out.println("\n== 断开连接 ==");
         phone.getOutputStream().write("最后一句".getBytes("UTF-8"));
-        phone.shutdownOutput();                                             // 关键：只关“我要说的”，还能继续听
+        // ③ 关键：只关“我要说的”，还能继续听
+        phone.shutdownOutput();
         System.out.println("  手机 → 服务器：FIN      我说完了");
         System.out.println("  服务器 → 手机：ACK      知道了，但我还没说完");
         System.out.println("  服务器读到：" + new String(desk.getInputStream().readAllBytes(), "UTF-8") + "，然后读到结尾");
         show("前两次挥手之后，一边关了，另一边还开着");
 
-        desk.getOutputStream().write("我还有话说".getBytes("UTF-8"));         // 所以挥手要四次：中间可能还有话没说完
+        // ④ 服务器还能接着说，所以挥手不能合成三次
+        desk.getOutputStream().write("我还有话说".getBytes("UTF-8"));
         desk.close();
         System.out.println("  手机还能收到：" + new String(phone.getInputStream().readAllBytes(), "UTF-8"));
         System.out.println("  服务器 → 手机：FIN      我也说完了");

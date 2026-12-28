@@ -17,18 +17,22 @@ public class D05_BuilderAndChoice {
         }
 
         static class Builder {
-            private final String title;                     // 必须有的，放在构造方法里
-            private String message, ok = "确定", cancel;     // 可有可无的，给默认值
+            // 必须有的，放在构造方法里
+            private final String title;
+            // 可有可无的，给默认值
+            private String message, ok = "确定", cancel;
             private boolean cancelable = true;
 
             Builder(String title) { this.title = title; }
-            Builder message(String value) { message = value; return this; }        // 关键：返回自己，才能一直点下去
+            // 关键：返回自己，才能一直点下去
+            Builder message(String value) { message = value; return this; }
             Builder cancel(String value) { cancel = value; return this; }
             Builder cancelable(boolean value) { cancelable = value; return this; }
 
             Dialog build() {
                 if (!cancelable && ok == null && cancel == null) throw new IllegalStateException("没有按钮又不能关闭，用户就出不去了");
-                return new Dialog(title, message, ok, cancel, cancelable);           // 造好之后不能再改
+                // 造好之后不能再改
+                return new Dialog(title, message, ok, cancel, cancelable);
             }
         }
 
@@ -43,10 +47,13 @@ public class D05_BuilderAndChoice {
 
     /** 三种放在一起用：单例管唯一，工厂管选哪种，建造者管怎么拼 */
     enum Dialogs {
-        INSTANCE;                                                                   // 单例
-        Dialog create(String kind, String text) {                                   // 工厂
+        // 单例
+        INSTANCE;
+        // 工厂
+        Dialog create(String kind, String text) {
             switch (kind) {
-                case "提示": return new Dialog.Builder("提示").message(text).build();  // 建造者
+                // 建造者
+                case "提示": return new Dialog.Builder("提示").message(text).build();
                 case "危险": return new Dialog.Builder("注意").message(text).cancel("取消").cancelable(false).build();
                 default: throw new IllegalArgumentException(kind);
             }
@@ -55,12 +62,15 @@ public class D05_BuilderAndChoice {
 
     public static void main(String[] args) {
         System.out.println("== 坏写法：按钮文字写反了，编译不报错 ==");
+        // ① 四个文字挨在一起，“取消”和“删除”写反了
         new Dialog("删除设备", "删除后不能恢复", "取消", "删除", false).show();
 
         System.out.println("\n== 建造者：写的是什么一眼就知道，不需要的不写 ==");
+        // ② 每个值前面都有名字，不需要的不写
         new Dialog.Builder("删除设备").message("删除后不能恢复").cancel("取消").cancelable(false).build().show();
 
         System.out.println("\n== 三种一起用 ==");
+        // ③ 只说要“提示”，里面怎么拼不用管
         Dialogs.INSTANCE.create("提示", "充电完成").show();
 
         System.out.println("\n== 怎么选 ==");

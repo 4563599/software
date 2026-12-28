@@ -23,7 +23,8 @@ public class N02_TcpVsUdp {
             sender.start();
             int got = 0; boolean ordered = true;
             try (Socket socket = server.accept(); DataInputStream in = new DataInputStream(socket.getInputStream())) {
-                Thread.sleep(300);                                          // 对方先忙别的，没有马上收
+                // 对方先忙别的，没有马上收
+                Thread.sleep(300);
                 while (true) { int n = in.readInt(); in.readFully(new byte[996]); if (n != got) ordered = false; got++; }
             } catch (EOFException end) { /* 对方发完了 */ }
             System.out.printf("  TCP：发 %d 条，收到 %d 条，顺序对吗？%s%n", COUNT, got, ordered);
@@ -32,10 +33,13 @@ public class N02_TcpVsUdp {
 
     static void udp() throws Exception {
         try (DatagramSocket receiver = new DatagramSocket(0, HOME); DatagramSocket sender = new DatagramSocket()) {
-            receiver.setReceiveBufferSize(64 * 1024);                       // 接收的缓冲区只有 64KB
+            // 接收的缓冲区只有 64KB
+            receiver.setReceiveBufferSize(64 * 1024);
             byte[] data = new byte[1000];
-            for (int i = 0; i < COUNT; i++) sender.send(new DatagramPacket(data, data.length, HOME, receiver.getLocalPort()));   // 关键：不用先连接，直接发
-            Thread.sleep(300);                                              // 对方先忙别的，没有马上收
+            // 关键：不用先连接，直接发
+            for (int i = 0; i < COUNT; i++) sender.send(new DatagramPacket(data, data.length, HOME, receiver.getLocalPort()));
+            // 对方先忙别的，没有马上收
+            Thread.sleep(300);
             receiver.setSoTimeout(300);
             int got = 0;
             try { while (true) { receiver.receive(new DatagramPacket(new byte[1000], 1000)); got++; } } catch (SocketTimeoutException end) { /* 没有了 */ }
@@ -62,13 +66,18 @@ public class N02_TcpVsUdp {
 
     public static void main(String[] args) throws Exception {
         System.out.println("== 每条 1000 字节，发 " + COUNT + " 条，对方 0.3 秒后才开始收 ==");
+        // ① 同样发 3000 条，走 TCP
         tcp();
+        // ② 同样发 3000 条，走 UDP
         udp();
         System.out.println("\n== 消息之间有没有界限 ==");
+        // ③ 分三次发，看对方收到几条
         sticky();
         System.out.println("\n== 没人在听的时候 ==");
         int nobody; try (ServerSocket temp = new ServerSocket(0)) { nobody = temp.getLocalPort(); }
+        // ④ 没人在听，TCP 马上知道
         try (Socket socket = new Socket(HOME, nobody)) { System.out.println(socket); } catch (ConnectException e) { System.out.println("  TCP：马上报错，连不上"); }
+        // ⑤ 没人在听，UDP 不知道
         try (DatagramSocket sender = new DatagramSocket()) { sender.send(new DatagramPacket(new byte[1], 1, HOME, nobody)); System.out.println("  UDP：照样“发送成功”，其实没人收到"); }
         System.out.println("\nSocket 不是协议，是系统给的一组方法，用它可以走 TCP，也可以走 UDP。HTTPS 走在 TCP 上面。");
     }

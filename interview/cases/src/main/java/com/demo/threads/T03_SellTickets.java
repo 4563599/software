@@ -15,13 +15,17 @@ public class T03_SellTickets {
 
     public static void main(String[] args) throws Exception {
         System.out.println("== 三个窗口卖 100 张票，重复 50 天 ==");
+        // ① 同一个 test()，换五种窗口来卖
         test("不加锁", WrongTicketOffice::new);
         test("synchronized", SyncOffice::new);
         test("ReentrantLock", LockOffice::new);
         test("AtomicInteger", AtomicOffice::new);
         test("用两把不同的锁", WrongTwoLocksOffice::new);
+        // ② 不共享：各记各的账
         keepOwnCount();
+        // ③ 不修改：换一个新的价格
         replacePrice();
+        // ④ 一步完成：配置只读一次
         loadConfig();
     }
 
@@ -36,7 +40,8 @@ public class T03_SellTickets {
         @Override
         public boolean sell() {
             if (tickets <= 0) return false;
-            Thread.yield();                     // 刚看完还有票，就轮到别的窗口了
+            // 刚看完还有票，就轮到别的窗口了
+            Thread.yield();
             tickets--;
             return true;
         }
@@ -47,7 +52,8 @@ public class T03_SellTickets {
         private int tickets = 100;
 
         @Override
-        public synchronized boolean sell() {    // 关键：“看”和“卖”放进同一把锁
+        // 关键：“看”和“卖”放进同一把锁
+        public synchronized boolean sell() {
             if (tickets <= 0) return false;
             Thread.yield();
             tickets--;
@@ -69,7 +75,8 @@ public class T03_SellTickets {
                 tickets--;
                 return true;
             } finally {
-                lock.unlock();                  // 关键：写在 finally，不然出错就永远锁住了
+                // 关键：写在 finally，不然出错就永远锁住了
+                lock.unlock();
             }
         }
     }
@@ -84,7 +91,8 @@ public class T03_SellTickets {
                 int now = tickets.get();
                 if (now <= 0) return false;
                 Thread.yield();
-                if (tickets.compareAndSet(now, now - 1)) return true;   // 关键：没人改过才改，改过就重来
+                // 关键：没人改过才改，改过就重来
+                if (tickets.compareAndSet(now, now - 1)) return true;
             }
         }
     }
@@ -108,6 +116,7 @@ public class T03_SellTickets {
         for (int day = 0; day < 50; day++) {
             Office office = open.get();
             AtomicInteger sold = new AtomicInteger();
+            // 关键：三个窗口同时调 office.sell()，卖出一张就记一张
             together(3, "窗口", () -> { while (office.sell()) sold.incrementAndGet(); });
             if (sold.get() != 100) wrong++;
             most = Math.max(most, sold.get());
@@ -123,19 +132,23 @@ public class T03_SellTickets {
     static void countWrong() {
         for (int i = 0; i < 10_000; i++) {
             int now = total;
-            Thread.yield();                     // 刚读完，就轮到别的窗口了
-            total = now + 1;                    // 别人刚加的，被这一句盖掉
+            // 刚读完，就轮到别的窗口了
+            Thread.yield();
+            // 别人刚加的，被这一句盖掉
+            total = now + 1;
         }
     }
 
     static void count(AtomicInteger sum) {
-        int mine = 0;                           // 关键：局部变量，别的线程碰不到
+        // 关键：局部变量，别的线程碰不到
+        int mine = 0;
         for (int i = 0; i < 10_000; i++) {
             int now = mine;
             Thread.yield();
             mine = now + 1;
         }
-        sum.addAndGet(mine);                    // 最后才加到一起
+        // 最后才加到一起
+        sum.addAndGet(mine);
     }
 
     static void keepOwnCount() throws InterruptedException {
@@ -161,7 +174,8 @@ public class T03_SellTickets {
     }
 
     static final class Price {
-        final int price, half;                  // 关键：final，造好以后谁也改不了
+        // 关键：final，造好以后谁也改不了
+        final int price, half;
 
         Price(int price) {
             this.price = price;
@@ -177,7 +191,8 @@ public class T03_SellTickets {
         int bad = watch(i -> wrong.change(i % 2 == 0 ? 100 : 200), () -> wrong.half * 2 == wrong.price);
         System.out.println("  × 改旧的：" + (bad > 0 ? "有 " + bad + " 次，半价和原价对不上" : "这次没看到对不上的，再运行一次试试"));
         bad = watch(i -> current = new Price(i % 2 == 0 ? 100 : 200), () -> {
-            Price seen = current;               // 拿到的这一个，里面的数永远是配好的
+            // 拿到的这一个，里面的数永远是配好的
+            Price seen = current;
             return seen.half * 2 == seen.price;
         });
         System.out.println("  √ 换新的：有 " + bad + " 次对不上");
@@ -193,7 +208,8 @@ public class T03_SellTickets {
         changer.start();
         while (changer.isAlive()) {
             boolean now = right.get();
-            if (!now && last) bad++;            // 同一次没改完的，只算一次
+            // 同一次没改完的，只算一次
+            if (!now && last) bad++;
             last = now;
         }
         return bad;
@@ -204,7 +220,8 @@ public class T03_SellTickets {
     static final AtomicInteger created = new AtomicInteger();
 
     static String create() {
-        pause(20);                              // 读文件要一点时间
+        // 读文件要一点时间
+        pause(20);
         return "第 " + created.incrementAndGet() + " 份";
     }
 
@@ -214,14 +231,17 @@ public class T03_SellTickets {
     }
 
     static void load(Map<String, String> map) {
-        map.computeIfAbsent("配置", key -> create());     // 关键：查和放一步完成
+        // 关键：查和放一步完成
+        map.computeIfAbsent("配置", key -> create());
     }
 
     static void loadConfig() throws InterruptedException {
         System.out.println("\n== 一步完成：八个线程都要用配置，只该读一次文件 ==");
         Map<String, String> one = new ConcurrentHashMap<>(), two = new ConcurrentHashMap<>();
+        // 错：八个线程都去查，都看到“还没有”
         together(8, "线程", () -> loadWrong(one));
         System.out.println("  × 先 containsKey 再 put：读了 " + created.getAndSet(0) + " 次文件");
+        // 对：查和放一步完成
         together(8, "线程", () -> load(two));
         System.out.println("  √ computeIfAbsent：读了 " + created + " 次文件");
     }

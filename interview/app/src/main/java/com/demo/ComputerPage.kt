@@ -23,7 +23,8 @@ class ComputerPage : Fragment() {
         add(context.label("在电脑上怎么运行", 16f, C.text, true), 18)
         add(context.label("1. 打开电脑上放案例的文件夹，里面有一个 run.bat。\n2. 点一下窗口上面的地址栏，输入 powershell，按回车。\n3. 在打开的窗口里输入下面这一句，按回车。", 14f, C.text), 6)
         add(context.label(".\\run.bat ${case.id}", 15f, Color.parseColor("#E5E7EB")).apply { typeface = Typeface.MONOSPACE; background = round(Color.parseColor("#111827")); setPadding(14.dp, 12.dp, 14.dp, 12.dp) }, 8)
-        add(context.label("几秒后，结果就打印在那个窗口里。代码在手机上也能看，点右上角“看代码”。", 13f, C.soft), 8)
+        add(context.label("几秒后，结果就打印在那个窗口里。讲解和完整代码在下面，手机上也能看。", 13f, C.soft), 8)
+        column.addStudy(case)
         return NestedScrollView(context).apply { addView(column) }
     }
 }

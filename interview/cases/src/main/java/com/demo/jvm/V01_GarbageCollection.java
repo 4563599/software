@@ -29,24 +29,29 @@ public class V01_GarbageCollection {
         System.out.println("== 不停创建 1MB 的临时对象，最多能用 " + Runtime.getRuntime().maxMemory() / 1024 / 1024 + " MB ==");
         long before = times();
         for (int i = 1; i <= 1000; i++) {
-            byte[] picture = new byte[1024 * 1024];         // 用完就没人要了
+            // ① 用完就没人要了，下一圈又建新的
+            byte[] picture = new byte[1024 * 1024];
             if (i % 125 == 0) bar("已经创建 " + i + " MB");
         }
         System.out.println("  一共创建了 1000 MB，没有崩，因为中间自动回收了 " + (times() - before) + " 次");
 
         System.out.println("\n== 两个对象互相拿着对方，能回收吗 ==");
         Node a = new Node(), b = new Node();
+        // ② 让它们互相拿着对方
         a.friend = b; b.friend = a;
         WeakReference<Node> watch = new WeakReference<>(a);
-        a = null; b = null;                                 // 关键：从外面再也走不到它们了
+        // ③ 关键：从外面再也走不到它们了
+        a = null; b = null;
         System.out.println("  回收了吗？" + gone(watch) + "。Java 看的是“从根能不能走到”，不是数有几个人拿着");
 
         System.out.println("\n== 一直被列表拿着，就回收不了 ==");
         List<byte[]> keep = new ArrayList<>();
         System.gc(); bar("开始");
+        // ④ 都放进列表，列表还在，就都收不回来
         for (int i = 0; i < 240; i++) keep.add(new byte[256 * 1024]);
         System.gc(); bar("放进列表 60MB，主动回收之后");
-        keep.clear();                                       // 关键：不用了就清掉
+        // ⑤ 关键：不用了就清掉
+        keep.clear();
         System.gc(); bar("清空列表，再回收之后");
 
         System.out.println("\n== 新对象和老对象分开放（分代） ==");

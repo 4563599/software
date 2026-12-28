@@ -13,7 +13,8 @@ import javax.net.ssl.*;
  */
 public class N04_HttpVsHttps {
     static final InetAddress HOME = InetAddress.getLoopbackAddress();
-    static final char[] STORE = "only-for-this-case".toCharArray();         // 临时证书用的，运行完就删掉
+    // 临时证书用的，运行完就删掉
+    static final char[] STORE = "only-for-this-case".toCharArray();
 
     /** 咖啡店里的路由器：把数据原样转给服务器，顺便偷看手机发出去的内容 */
     static class Wifi implements Closeable {
@@ -74,6 +75,7 @@ public class N04_HttpVsHttps {
         ServerSocket plain = new ServerSocket(0, 50, HOME);
         serve(plain);
         try (Wifi wifi = new Wifi(plain.getLocalPort()); Socket phone = new Socket(HOME, wifi.door.getLocalPort())) {
+            // ① 手机发密码，中间的路由器在偷看
             send(phone);
             report("HTTP", wifi.stolen.toByteArray());
         }
@@ -88,7 +90,8 @@ public class N04_HttpVsHttps {
             KeyManagerFactory own = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
             own.init(keys, STORE);
             TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            trust.init(keys);                                                   // 手机信任这张证书
+            // 手机信任这张证书
+            trust.init(keys);
             SSLContext context = SSLContext.getInstance("TLS");
             context.init(own.getKeyManagers(), trust.getTrustManagers(), null);
             ServerSocket secure = context.getServerSocketFactory().createServerSocket(0, 50, HOME);
@@ -98,14 +101,17 @@ public class N04_HttpVsHttps {
             try (Wifi wifi = new Wifi(secure.getLocalPort());
                  SSLSocket phone = (SSLSocket) context.getSocketFactory().createSocket(HOME, wifi.door.getLocalPort())) {
                 long start = System.nanoTime();
-                phone.startHandshake();                                         // 关键：先核对证书，再商量出一把只有两个人知道的钥匙
+                // 关键：先核对证书，再商量出一把只有两个人知道的钥匙
+                phone.startHandshake();
                 System.out.printf("  握手 %.0f 毫秒，用的是 %s，加密方法 %s%n", (System.nanoTime() - start) / 1e6, phone.getSession().getProtocol(), phone.getSession().getCipherSuite());
+                // ② 同样的内容再发一次，这次外面套了一层加密
                 send(phone);
                 report("HTTPS", wifi.stolen.toByteArray());
             }
 
             System.out.println("\n== 证书不被信任（比如有人冒充服务器） ==");
             try (SSLSocket phone = (SSLSocket) SSLSocketFactory.getDefault().createSocket(HOME, secure.getLocalPort())) {
+                // ③ 换一个不信任这张证书的手机去连
                 phone.startHandshake();
                 System.out.println("  连上了");
             } catch (SSLException e) { System.out.println("  拒绝连接：证书不是可信的机构发的（" + e.getClass().getSimpleName() + "）"); }

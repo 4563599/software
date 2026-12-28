@@ -45,12 +45,15 @@ class A27_LayoutCost : CasePage() {
         val cost = bars()
         buttons("量一次，数次数" to {
             val exact = View.MeasureSpec.makeMeasureSpec(360.dp, View.MeasureSpec.EXACTLY); val most = View.MeasureSpec.makeMeasureSpec(600.dp, View.MeasureSpec.AT_MOST)
+            // ① 五种写法，8 个 View 都一样
             for ((name, make, color) in listOf(Triple("嵌套 3 层，用 weight", { linear(3, true) }, C.red), Triple("嵌套 3 层，不用 weight", { linear(3, false) }, C.blue), Triple("RelativeLayout 一层", { relative() }, C.orange), Triple("ConstraintLayout 一层", { constraint() }, C.green))) {
                 val view = make()
                 measures = 0
                 view.measure(exact, most)
                 bars.put(name, measures / 8.0, "8 个 View，共量 $measures 次", color)
-                repeat(200) { force(view); view.measure(exact, most) }            // 预热
+                // 预热
+                repeat(200) { force(view); view.measure(exact, most) }
+                // ② 量一量用了多久
                 val start = System.nanoTime()
                 repeat(500) { force(view); view.measure(exact, most) }
                 val us = (System.nanoTime() - start) / 500 / 1000.0
@@ -62,15 +65,18 @@ class A27_LayoutCost : CasePage() {
 
         title("ViewStub：用到时才创建")
         val holder = FrameLayout(requireContext())
+        // ③ ViewStub：先占个位置，还没有创建
         val stub = android.view.ViewStub(context, R.layout.a26_card)
         holder.addView(stub, FrameLayout.LayoutParams(WRAP, WRAP))
         add(holder)
+        // ④ 用到时才创建
         buttons("显示错误提示" to {
             if (stub.parent == null) bad("已经展开过了，只能用一次") else { log("展开前：${holder.getChildAt(0).javaClass.simpleName}，不占地方也不画"); stub.inflate(); log("展开后：换成了 ${holder.getChildAt(0).javaClass.simpleName}") }
         })
 
         title("过度绘制：同一块地方画了好几遍")
         fun layers(count: Int): View { var view: View = requireContext().label("$count 层背景", 13f).apply { setBackgroundColor(Color.WHITE); setPadding(10.dp, 14.dp, 0, 14.dp) }; repeat(count - 1) { view = FrameLayout(requireContext()).apply { setBackgroundColor(Color.WHITE); addView(view) } }; return view }
+        // ⑤ 同一块地方画 5 遍和 1 遍
         compare("5 层白背景", layers(5), "1 层", layers(1), 50)
         text("看起来一样，但左边每个点画了 5 遍。打开 开发者选项 → 调试 GPU 过度绘制，左边会变红，右边是蓝色。")
     }

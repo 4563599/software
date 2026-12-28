@@ -13,7 +13,8 @@ public class S04_BinaryTree {
     static class Tree {
         Node root; int size;
 
-        void add(int value) {                                       // 小的放左边，大的放右边
+        // 小的放左边，大的放右边
+        void add(int value) {
             if (root == null) { root = new Node(value); return; }
             for (Node now = root; ; ) {
                 if (value == now.value) return;
@@ -23,7 +24,8 @@ public class S04_BinaryTree {
             }
         }
 
-        int steps(int value) {                                      // 找一个数要看几个节点
+        // 找一个数要看几个节点
+        int steps(int value) {
             int steps = 1;
             for (Node now = root; now != null && now.value != value; now = value < now.value ? now.left : now.right) steps++;
             return steps;
@@ -36,7 +38,8 @@ public class S04_BinaryTree {
 
     static List<Integer> level(Node root) {
         List<Integer> out = new ArrayList<>();
-        Queue<Node> queue = new ArrayDeque<>(List.of(root));        // 关键：一层层来，要用队列
+        // 关键：一层层来，要用队列
+        Queue<Node> queue = new ArrayDeque<>(List.of(root));
         while (!queue.isEmpty()) {
             Node now = queue.poll();
             out.add(now.value);
@@ -46,7 +49,8 @@ public class S04_BinaryTree {
         return out;
     }
 
-    static void draw(Node node, String space) {                     // 横着画：右边在上，左边在下
+    // 横着画：右边在上，左边在下
+    static void draw(Node node, String space) {
         if (node == null) return;
         draw(node.right, space + "      ");
         System.out.println(space + node.value);
@@ -58,27 +62,34 @@ public class S04_BinaryTree {
 
     public static void main(String[] args) throws Exception {
         Tree tree = new Tree();
+        // ① 依次放进去，小的在左，大的在右
         for (int value : new int[]{50, 30, 70, 20, 40, 60, 80}) tree.add(value);
         System.out.println("== 依次放入 50 30 70 20 40 60 80（横着看，最左边是根） ==");
         draw(tree.root, "    ");
+        // ② 三种遍历，只差 out.add 写在哪里
         System.out.println("  先序（根左右） " + list(tree.root, S04_BinaryTree::pre));
         System.out.println("  中序（左根右） " + list(tree.root, S04_BinaryTree::in) + "  ← 正好从小到大");
         System.out.println("  后序（左右根） " + list(tree.root, S04_BinaryTree::post));
+        // ③ 一层一层看，用队列
         System.out.println("  层序（一层层） " + level(tree.root));
 
         System.out.println("\n== 按顺序放入 1 2 3 4 5，普通的树歪了 ==");
         Tree bad = new Tree();
+        // ④ 按顺序放，每个都比前面大，只能一直往右
         for (int i = 1; i <= 5; i++) bad.add(i);
         draw(bad.root, "    ");
 
         System.out.println("\n== 按顺序放入 1 到 10000，找 10000 要看几个 ==");
         Tree line = new Tree();
         for (int i = 1; i <= 10_000; i++) line.add(i);
+        // ⑤ 在歪掉的树里找最后一个
         System.out.println("  普通的树  " + line.steps(10_000) + " 个，和一个个找没有区别");
         int[] asked = {0};
-        TreeMap<Integer, Integer> red = new TreeMap<>((x, y) -> { asked[0]++; return Integer.compare(x, y); });     // TreeMap 就是红黑树
+        // TreeMap 就是红黑树
+        TreeMap<Integer, Integer> red = new TreeMap<>((x, y) -> { asked[0]++; return Integer.compare(x, y); });
         for (int i = 1; i <= 10_000; i++) red.put(i, i);
         asked[0] = 0;
+        // ⑥ 在红黑树里找同一个
         red.get(10_000);
         System.out.println("  红黑树    " + asked[0] + " 个，因为它一歪就自己转正");
         System.out.println("  （最理想的情况是 " + (int) Math.ceil(Math.log(10_000) / Math.log(2)) + " 个）");

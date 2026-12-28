@@ -26,12 +26,16 @@ class A01_FragmentTalk : CasePage(), OnPick {
 
 
     class ListFragment : Fragment() {
-        private val shared: Shared by viewModels({ requireParentFragment() })       // 关键：用父级的，两个 Fragment 拿到的才是同一个
+        // 关键：用父级的，两个 Fragment 拿到的才是同一个
+        private val shared: Shared by viewModels({ requireParentFragment() })
         override fun onCreateView(inflater: LayoutInflater, box: ViewGroup?, state: Bundle?) = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
             fun row(text: String, action: () -> Unit) = addView(context.button(text) { action() }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = 6.dp })
+            // ① 点“ViewModel 发‘甲桩’”：改共用的数据
             row("ViewModel 发“甲桩”") { shared.picked.value = "甲桩" }
-            row("Result 发“乙桩”") { setFragmentResult("pick", bundleOf("name" to "乙桩")) }     // 办法 2：不用认识对方，按名字送
+            // ② 点“Result 发‘乙桩’”：不用认识对方，按名字送
+            row("Result 发“乙桩”") { setFragmentResult("pick", bundleOf("name" to "乙桩")) }
+            // ③ 点“接口 发‘丙桩’”：告诉父级，由它转告
             row("接口 发“丙桩”") { (parentFragment as OnPick).onPick("丙桩") }
         }
     }
@@ -43,8 +47,12 @@ class A01_FragmentTalk : CasePage(), OnPick {
             background = round(C.green)
             setPadding(10.dp, 10.dp, 10.dp, 10.dp)
             view = this
-            show(arguments?.getString("first") ?: "")                                 // 办法 4：创建时用 arguments 带进来
-            shared.picked.observe(viewLifecycleOwner) { show("$it\n（ViewModel 送来的）") }     // 关键：用 viewLifecycleOwner，页面不在了自动不收
+            // ④ 刚打开时：用 arguments 带进来
+            show(arguments?.getString("first") ?: "")
+            // 关键：用 viewLifecycleOwner，页面不在了自动不收
+            // ① 送到这里
+            shared.picked.observe(viewLifecycleOwner) { show("$it\n（ViewModel 送来的）") }
+            // ② 送到这里
             parentFragmentManager.setFragmentResultListener("pick", viewLifecycleOwner) { _, bundle -> show("${bundle.getString("name")}\n（Result 送来的）") }
         }
         fun show(text: String) { view.text = "详情\n\n$text" }
@@ -62,7 +70,9 @@ class A01_FragmentTalk : CasePage(), OnPick {
         log("点左边的按钮，看右边")
     }
 
-    override fun onPick(name: String) {                                              // 接口的办法：中间人转一手
+    // 接口的办法：中间人转一手
+    override fun onPick(name: String) {
+        // ③ 送到这里，再转给右边
         log("父级收到接口回调：$name，再转给详情")
         (childFragmentManager.findFragmentById(1002) as DetailFragment).show("$name\n（接口回调送来的）")
     }

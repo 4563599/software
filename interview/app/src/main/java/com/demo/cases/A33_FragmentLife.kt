@@ -22,7 +22,8 @@ class A33_FragmentLife : CasePage() {
         override fun onAttach(context: android.content.Context) { super.onAttach(context); say("onAttach") }
         override fun onCreate(state: Bundle?) { super.onCreate(state); say("onCreate") }
         override fun onCreateView(inflater: LayoutInflater, box: ViewGroup?, state: Bundle?) = requireContext().box(name, C.balls[name.hashCode().mod(C.balls.size)]).apply { say("onCreateView"); layoutParams = ViewGroup.LayoutParams(MATCH, MATCH) }
-        override fun onResume() {                                                       // 关键：真正看得见才会走到这里，懒加载写在这
+        // 关键：真正看得见才会走到这里，懒加载写在这
+        override fun onResume() {
             super.onResume()
             say("onResume" + if (!loaded) "  ← 第一次看见，现在才去请求数据" else "  ← 又看见了，不再请求")
             loaded = true
@@ -41,16 +42,21 @@ class A33_FragmentLife : CasePage() {
         add(box, 60)
         val manager = childFragmentManager
         title("replace：旧的整个销毁；hide：只是藏起来")
+        // ① replace：旧的整个销毁
         buttons("replace 甲" to { log("→ replace 甲"); manager.beginTransaction().replace(1101, child("甲")).commit() },
             "replace 乙" to { log("→ replace 乙"); manager.beginTransaction().replace(1101, child("乙")).commit() },
+            // ② 放进返回栈：只销毁界面，对象还在
             "replace 丙，放进返回栈" to { log("→ replace 丙 + addToBackStack：旧的只销毁界面，对象还在"); manager.beginTransaction().replace(1101, child("丙")).addToBackStack(null).commit() },
             "返回" to { log("→ popBackStack"); manager.popBackStack() },
+            // ③ hide / show：只是藏起来，生命周期不走
             "hide / show" to { val now = manager.findFragmentById(1101); if (now == null) bad("先 replace 一个") else { val move = manager.beginTransaction(); (if (now.isHidden) move.show(now) else move.hide(now)).commit() } })
 
         title("懒加载：左右滑动看日志")
         val pager = ViewPager2(requireContext()).apply {
             id = 1102
-            offscreenPageLimit = 1                                                      // 旁边的一页会提前创建好
+            // 旁边的一页会提前创建好
+            // ④ 旁边的一页会提前创建，但不会走 onResume
+            offscreenPageLimit = 1
             adapter = object : FragmentStateAdapter(manager, viewLifecycleOwner.lifecycle) { override fun getItemCount() = 4; override fun createFragment(position: Int) = child("第${position + 1}页") }
         }
         add(pager, 90)

@@ -36,15 +36,19 @@ public class N05_Layers {
         System.out.println("== 发送：从上往下，一层层包起来 ==");
         byte[] http = text.getBytes(StandardCharsets.UTF_8);
         System.out.println("  应用层 HTTP：要说什么\n      " + http.length + " 字节：" + text.replace("\r\n", "\\r\\n"));
+        // ① 传输层：加上端口和序号
         byte[] tcp = tcp(http, 50000, 80, 1001);
         show("传输层 TCP：交给哪个程序，第几段", tcp, 20, "C3 50 = 端口 50000，00 50 = 端口 80，00 00 03 E9 = 序号 1001");
+        // ② 网络层：加上两边的 IP
         byte[] ip = ip(tcp, "192.168.1.5", "93.184.216.34");
         show("网络层 IP：送到哪台电脑", ip, 20, "C0 A8 01 05 = 192.168.1.5，5D B8 D8 22 = 93.184.216.34，06 = 里面是 TCP");
+        // ③ 网络接口层：加上网卡地址
         byte[] frame = ethernet(ip);
         show("网络接口层：下一站交给谁", frame, 14, "前 12 个字节是两块网卡的地址，08 00 = 里面是 IP");
 
         System.out.println("\n== 收到：从下往上，一层层拆开 ==");
         ByteBuffer in = ByteBuffer.wrap(frame);
+        // ④ 收到以后反过来，一层一层拆开
         in.position(12);
         System.out.println("  网卡：类型 " + String.format("%04X", in.getShort()) + "，是 IP，去掉 14 字节往上交");
         in.position(14 + 9);

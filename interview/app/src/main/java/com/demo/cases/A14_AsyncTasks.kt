@@ -20,22 +20,31 @@ class A14_AsyncTasks : CasePage() {
     private val running = ArrayList<AsyncTask<*, *, *>>()
 
     inner class Download(private val index: Int, private val startedAt: Long) : AsyncTask<Void, Int, String>() {
-        override fun onPreExecute() { progress[index].progress = 0 }                                   // 主线程
-        override fun doInBackground(vararg none: Void): String {                                        // 子线程
-            for (i in 1..10) { if (isCancelled) return "取消"; Thread.sleep(60); publishProgress(i * 10) }     // 关键：cancel 只是打个招呼，要自己检查
+        // 主线程
+        override fun onPreExecute() { progress[index].progress = 0 }
+        // 子线程
+        override fun doInBackground(vararg none: Void): String {
+            // 关键：cancel 只是打个招呼，要自己检查
+            for (i in 1..10) { if (isCancelled) return "取消"; Thread.sleep(60); publishProgress(i * 10) }
             return Thread.currentThread().name
         }
-        override fun onProgressUpdate(vararg value: Int?) { progress[index].progress = value[0]!! }     // 主线程
+        // 主线程
+        override fun onProgressUpdate(vararg value: Int?) { progress[index].progress = value[0]!! }
         override fun onPostExecute(thread: String) = log("文件 ${index + 1} 完成，第 ${now() - startedAt} 毫秒，$thread")
         override fun onCancelled() = bad("文件 ${index + 1} 被取消")
     }
 
     override fun build() {
         progress = List(4) { add(ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal), 18) }
-        onClose { running.forEach { it.cancel(true) } }                 // 关键：页面关了要取消，不然它还拿着页面，会泄漏
+        // 关键：页面关了要取消，不然它还拿着页面，会泄漏
+        onClose { running.forEach { it.cancel(true) } }
+        // ① 默认：一个接一个做
         buttons("execute()" to { start("一个接一个做") { it.execute() } },
-            "放进线程池" to { start("4 个一起做") { it.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR) } },   // 关键：默认是排队的，要一起做得自己指定
+            // ② 关键：默认是排队的，要一起做得自己指定
+            "放进线程池" to { start("4 个一起做") { it.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR) } },
+            // ③ 只是打个招呼，doInBackground 里要自己检查
             "全部取消" to { running.forEach { it.cancel(true) } },
+            // ④ 现在的写法
             "换成协程" to { coroutine() })
         text("内部是：一个排队用的 SerialExecutor + 一个线程池 + 一个主线程的 Handler。\n缺点：默认排队、容易泄漏、转屏后结果丢掉。Android 11 起已经不推荐，用协程。")
     }

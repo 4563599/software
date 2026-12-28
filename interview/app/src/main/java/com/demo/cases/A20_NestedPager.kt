@@ -19,6 +19,7 @@ class A20_NestedPager : CasePage() {
     /** 坏：外层什么都抢。真正的 ViewPager 自己处理了这种情况，这里故意关掉，好看出冲突 */
     class GreedyPager(context: Context) : ViewPager(context) {
         var greedy = true
+        // ① 有冲突：总是回答“里面不能滑”，外层就全抢走
         override fun canScroll(view: View, checkV: Boolean, dx: Int, x: Int, y: Int) = if (greedy) false else super.canScroll(view, checkV, dx, x, y)
     }
 
@@ -28,11 +29,13 @@ class A20_NestedPager : CasePage() {
         private var downX = 0f
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (polite) when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downX = event.x; parent.requestDisallowInterceptTouchEvent(true) }        // 关键：告诉上层，先别拦
+                // ② 解决：按下时告诉上层，先别拦（关键）
+                MotionEvent.ACTION_DOWN -> { downX = event.x; parent.requestDisallowInterceptTouchEvent(true) }
                 MotionEvent.ACTION_MOVE -> {
                     val toLeft = event.x < downX
                     val end = if (toLeft) currentItem == adapter!!.count - 1 else currentItem == 0
-                    parent.requestDisallowInterceptTouchEvent(!end)                                                    // 关键：到头了，还给上层
+                    // ③ 滑到头了，还给上层（关键）
+                    parent.requestDisallowInterceptTouchEvent(!end)
                 }
             }
             return super.dispatchTouchEvent(event)
@@ -61,6 +64,7 @@ class A20_NestedPager : CasePage() {
         val state = add(TextView(context).apply { textSize = 14f; setTextColor(C.red) })
         fun mode(on: Boolean) { inner.polite = on; state.text = if (on) "现在：轮播图先滑，滑到最后一张才轮到大页面" else "现在：外层全抢走，轮播图滑不动"; state.setTextColor(if (on) C.green else C.red); outer.setCurrentItem(0, false); inner.setCurrentItem(0, false) }
         add(outer, 190)
+        // ④ 两个按钮：切换有冲突、解决了，再去轮播图上滑
         buttons("有冲突" to { mode(false) }, "解决了" to { mode(true) })
         text("另一种办法是外层自己判断：重写 onInterceptTouchEvent，手指在轮播图上就不拦。新项目用 ViewPager2 + NestedScrollableHost，道理一样。")
         mode(false)

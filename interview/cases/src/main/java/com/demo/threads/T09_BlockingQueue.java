@@ -12,9 +12,13 @@ import java.util.concurrent.locks.*;
 public class T09_BlockingQueue {
 
     public static void main(String[] args) throws Exception {
-        String.format("%4d", 1);                // 先热身，免得第一行的时间不准
+        // 先热身，免得第一行的时间不准
+        String.format("%4d", 1);
+        // ① 厨师做得快，服务员端得慢
         busyKitchen();
+        // ② 把台子换成自己写的队列
         ownQueue();
+        // ③ 满了、空了以后，四种方法各试一次
         fourWays();
     }
 
@@ -25,7 +29,8 @@ public class T09_BlockingQueue {
         for (int i = 1; i <= 7; i++) {
             Thread.sleep(50);
             if (table.remainingCapacity() == 0) say("厨师：满了，等位置", table);
-            table.put("包子" + i);              // 关键：满了就停在这一行，有空位自动继续
+            // 关键：满了就停在这一行，有空位自动继续
+            table.put("包子" + i);
             say("厨师放上 包子" + i, table);
         }
     }
@@ -34,7 +39,8 @@ public class T09_BlockingQueue {
     static void serve(BlockingQueue<String> table) throws InterruptedException {
         for (int i = 1; i <= 7; i++) {
             if (table.isEmpty()) say("服务员：空的，等包子", table);
-            String food = table.take();         // 关键：空了就停在这一行，有东西自动继续
+            // 关键：空了就停在这一行，有东西自动继续
+            String food = table.take();
             say("服务员端走 " + food, table);
             Thread.sleep(150);
         }
@@ -42,7 +48,8 @@ public class T09_BlockingQueue {
 
     static void busyKitchen() throws InterruptedException {
         begin("做得快，端得慢");
-        BlockingQueue<String> table = new ArrayBlockingQueue<>(3);      // 台子最多放 3 个
+        // 台子最多放 3 个
+        BlockingQueue<String> table = new ArrayBlockingQueue<>(3);
         Thread waiter = start(() -> serve(table));
         Thread cook = start(() -> cook(table));
         cook.join();
@@ -55,17 +62,21 @@ public class T09_BlockingQueue {
         private final Queue<String> items = new LinkedList<>();
         private final int capacity;
         private final ReentrantLock lock = new ReentrantLock();
-        private final Condition notFull = lock.newCondition();      // 放的人在这里等
-        private final Condition notEmpty = lock.newCondition();     // 取的人在这里等
+        // 放的人在这里等
+        private final Condition notFull = lock.newCondition();
+        // 取的人在这里等
+        private final Condition notEmpty = lock.newCondition();
 
         MyQueue(int capacity) { this.capacity = capacity; }
 
         void put(String item) throws InterruptedException {
             lock.lockInterruptibly();
             try {
-                while (items.size() == capacity) notFull.await();   // 满了，等“不满”
+                // 满了，等“不满”
+                while (items.size() == capacity) notFull.await();
                 items.offer(item);
-                notEmpty.signal();                                  // 告诉取的人：有东西了
+                // 告诉取的人：有东西了
+                notEmpty.signal();
             } finally {
                 lock.unlock();
             }
@@ -74,9 +85,11 @@ public class T09_BlockingQueue {
         String take() throws InterruptedException {
             lock.lockInterruptibly();
             try {
-                while (items.isEmpty()) notEmpty.await();           // 空了，等“不空”
+                // 空了，等“不空”
+                while (items.isEmpty()) notEmpty.await();
                 String item = items.poll();
-                notFull.signal();                                   // 告诉放的人：有空位了
+                // 告诉放的人：有空位了
+                notFull.signal();
                 return item;
             } finally {
                 lock.unlock();
@@ -88,6 +101,7 @@ public class T09_BlockingQueue {
         begin("自己写的队列，最多放 2 个");
         MyQueue table = new MyQueue(2);
         Thread cook = start(() -> {
+            // 关键：厨师一口气做 4 个，放到第 3 个就要等
             for (int i = 1; i <= 4; i++) { table.put("包子" + i); say("厨师放上 包子" + i); }
         });
         for (int i = 1; i <= 4; i++) { Thread.sleep(100); say("服务员端走 " + table.take()); }
@@ -103,7 +117,8 @@ public class T09_BlockingQueue {
         try { table.add("包子2"); } catch (IllegalStateException e) { say("add：报错 " + e.getMessage()); }
         say("offer：返回 " + table.offer("包子2"));
         say("offer 等 200 毫秒：返回 " + table.offer("包子2", 200, TimeUnit.MILLISECONDS));
-        Thread waiter = start(() -> { Thread.sleep(300); table.take(); });      // 300 毫秒后才有人端走
+        // 300 毫秒后才有人端走
+        Thread waiter = start(() -> { Thread.sleep(300); table.take(); });
         table.put("包子2");
         say("put：一直等，等到有空位才放进去");
         waiter.join();
@@ -113,7 +128,8 @@ public class T09_BlockingQueue {
         try { table.remove(); } catch (NoSuchElementException e) { say("remove：报错 " + e.getClass().getSimpleName()); }
         say("poll：返回 " + table.poll());
         say("poll 等 200 毫秒：返回 " + table.poll(200, TimeUnit.MILLISECONDS));
-        Thread cook = start(() -> { Thread.sleep(300); table.put("包子3"); });  // 300 毫秒后才做好
+        // 300 毫秒后才做好
+        Thread cook = start(() -> { Thread.sleep(300); table.put("包子3"); });
         say("take：一直等，等到了 " + table.take());
         cook.join();
     }

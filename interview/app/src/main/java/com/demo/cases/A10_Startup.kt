@@ -20,19 +20,23 @@ class A10_Startup : CasePage() {
         title("这次启动，每一步在第几毫秒")
         val steps = bars()
         fun show() { for ((name, at) in Startup.marks) steps.put(name, at.toDouble(), "$at 毫秒") }
+        // ① 打开页面时，把记下来的时间画成一条条
         show()
-        main.postDelayed(::show, 1500)                      // 第一帧画得晚一点，过会儿再看一次
+        // 第一帧画得晚一点，过会儿再看一次
+        main.postDelayed(::show, 1500)
         text("从点图标到这里，系统做的事：桌面告诉系统要打开谁 → 系统让 Zygote 复制出一个新进程 → 进程里创建主线程和 Application → 创建 Activity → 测量、布局、画出第一帧。")
 
         title("四种初始化方式，看到首页要多久")
         val result = bars()
         val saved = context.getSharedPreferences("startup", Context.MODE_PRIVATE)
         for ((key, name) in Startup.modes) saved.getInt(key, 0).let { if (it > 0) result.put(name, it.toDouble(), "$it 毫秒", if (key == "sync") C.red else C.green) }
+        // ② 四个按钮：换一种初始化方式，再重启
         buttons(*Startup.modes.map { (key, name) -> "重启：$name" to {
             saved.edit().putString("mode", key).commit()
             val restart = Intent.makeRestartActivityTask(context.packageManager.getLaunchIntentForPackage(context.packageName)!!.component).putExtra("id", "A10").putExtra("measure", true)
             context.startActivity(restart)
-            Runtime.getRuntime().exit(0)                    // 杀掉自己，重新冷启动
+            // 杀掉自己，重新冷启动
+            Runtime.getRuntime().exit(0)
         } }.toTypedArray())
         text("四个都点一次，就能对比。电脑上也能测：\nadb shell am start -W com.demo.cases/com.demo.MainActivity")
     }
@@ -45,7 +49,8 @@ object Startup {
 
     fun mark(name: String) {
         val born = if (Build.VERSION.SDK_INT >= 24) Process.getStartElapsedRealtime() else SystemClock.elapsedRealtime()
-        if (marks.none { it.first == name }) marks += name to SystemClock.elapsedRealtime() - born     // 从进程创建算起
+        // 从进程创建算起
+        if (marks.none { it.first == name }) marks += name to SystemClock.elapsedRealtime() - born
     }
 
     private fun work() { val end = SystemClock.elapsedRealtime() + 800; while (SystemClock.elapsedRealtime() < end) { /* 假装在初始化各种 SDK */ } }
@@ -53,16 +58,20 @@ object Startup {
     fun initSdk(context: Context) {
         mode = context.getSharedPreferences("startup", Context.MODE_PRIVATE).getString("mode", "none")!!
         when (mode) {
-            "sync" -> work()                                // 坏：用户一直看着白屏
-            "async" -> Thread { work() }.start()            // 关键：不影响首页的，放到子线程
+            // 坏：用户一直看着白屏
+            "sync" -> work()
+            // 关键：不影响首页的，放到子线程
+            "async" -> Thread { work() }.start()
         }
     }
 
     fun firstFrame(activity: Activity) {
         if (marks.any { it.first == "第一帧画出来" }) return
         mark("第一帧画出来")
-        if (activity.intent.getBooleanExtra("measure", false))                                                 // 只记用按钮重启的，记完就恢复原样
+        // 只记用按钮重启的，记完就恢复原样
+        if (activity.intent.getBooleanExtra("measure", false))
             activity.getSharedPreferences("startup", Context.MODE_PRIVATE).edit().putInt(mode, marks.last().second.toInt()).putString("mode", "none").apply()
-        if (mode == "lazy") android.os.Looper.myQueue().addIdleHandler { Thread { work() }.start(); false }    // 关键：等主线程闲下来再做
+        // 关键：等主线程闲下来再做
+        if (mode == "lazy") android.os.Looper.myQueue().addIdleHandler { Thread { work() }.start(); false }
     }
 }

@@ -14,12 +14,14 @@ public class D09_PatternsInProject {
     static class State {
         private final List<Consumer<String>> watchers = new ArrayList<>();
         void observe(Consumer<String> watcher) { watchers.add(watcher); }
-        void set(String value) { for (Consumer<String> watcher : watchers) watcher.accept(value); }     // 不用知道是谁在看
+        // 不用知道是谁在看
+        void set(String value) { for (Consumer<String> watcher : watchers) watcher.accept(value); }
     }
 
     // 2. 适配器：把对不上的接口接起来，像转换插头。RecyclerView.Adapter 就是
     interface Battery { int percent(); }
-    static class OldDevice { String getSoc() { return "SOC=0.8"; } }                                    // 老设备返回的格式，不能改
+    // 老设备返回的格式，不能改
+    static class OldDevice { String getSoc() { return "SOC=0.8"; } }
     static class OldDeviceAdapter implements Battery {
         private final OldDevice device;
         OldDeviceAdapter(OldDevice device) { this.device = device; }
@@ -49,18 +51,22 @@ public class D09_PatternsInProject {
         state.observe(value -> System.out.println("    页面显示：" + value));
         state.observe(value -> System.out.println("    通知栏显示：" + value));
         System.out.println("  只改一次状态：");
+        // ① 只改一次，两个地方都收到
         state.set("充电中");
 
         System.out.println("\n== 2. 适配器 ==");
         Battery battery = new OldDeviceAdapter(new OldDevice());
+        // ② 中间加一个转换插头，两边都不用改
         System.out.println("  老设备返回 SOC=0.8，页面要的是整数 → " + battery.percent() + "%");
 
         System.out.println("\n== 3. 装饰者 ==");
         int[] times = {0};
         Api unstable = () -> { if (++times[0] < 3) throw new java.io.IOException("网络断开"); return "拿到了"; };
+        // ③ 外面包一层，多了“失败了重试”
         System.out.println("  结果：" + retry(unstable, 3).get());
 
         System.out.println("\n== 4. 模板方法 ==");
+        // ④ 流程在父类里，这里只写“内容是什么”
         new BasePage() { @Override String load() { return "订单列表"; } }.open();
 
         System.out.println("\n回答时挑两三个自己真的用过的，说清楚：原来有什么问题，用了之后好在哪。");

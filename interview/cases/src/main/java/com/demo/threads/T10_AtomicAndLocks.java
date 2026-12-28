@@ -12,12 +12,18 @@ import java.util.concurrent.locks.*;
 public class T10_AtomicAndLocks {
 
     public static void main(String[] args) throws Exception {
+        // ① 点赞：同样加 160 万次，五种写法比一比
         likeTogether();
+        // ② 版本号：两个人同时改库存
         changeStock();
+        // ③ ABA：变过又变回来，能不能发现
         changeMoney();
         System.out.println("\n== 可重入锁：拿着锁，还能再进一次 ==");
+        // ④ 可重入：拿着锁再进一次
         a();
+        // ⑤ 公平不公平：看用锁的顺序
         waitInLine();
+        // ⑥ 读写锁：看的人能不能一起看
         readTogether();
     }
 
@@ -50,9 +56,12 @@ public class T10_AtomicAndLocks {
 
         public void add() {
             while (true) {
-                int old = count.get();                          // 我刚才看到的数
-                if (count.compareAndSet(old, old + 1)) return;  // 关键：还是 old，才改成 old + 1
-                again.increment();                              // 被别人抢先了，转一圈再来（自旋）
+                // 我刚才看到的数
+                int old = count.get();
+                // 关键：还是 old，才改成 old + 1
+                if (count.compareAndSet(old, old + 1)) return;
+                // 被别人抢先了，转一圈再来（自旋）
+                again.increment();
             }
         }
 
@@ -89,6 +98,7 @@ public class T10_AtomicAndLocks {
     }
 
     static void test(String name, Likes likes) throws InterruptedException {
+        // 关键：八个线程同时调 add()，每个调 20 万次
         double time = time(8, () -> { for (int i = 0; i < 200_000; i++) likes.add(); });
         System.out.printf("  %s %s：%d，%.0f 毫秒%n", likes.get() == 1_600_000 ? "√" : "×", name, likes.get(), time);
     }
@@ -100,7 +110,8 @@ public class T10_AtomicAndLocks {
 
         /** 版本没变才改，返回改了几行，和数据库的 UPDATE 一样 */
         synchronized int update(int seenVersion) {
-            if (version != seenVersion) return 0;       // 被别人抢先改了
+            // 被别人抢先改了
+            if (version != seenVersion) return 0;
             stock--;
             version++;
             return 1;
@@ -111,9 +122,11 @@ public class T10_AtomicAndLocks {
         System.out.println("\n== 版本号：小明和小红都看到 version = 5 ==");
         Goods goods = new Goods();
         int ming = goods.version, hong = goods.version;
+        // 小明先改，版本还是 5，改成功
         System.out.println("  小明改库存：改了 " + goods.update(ming) + " 行，库存 " + goods.stock);
         System.out.println("  小红改库存：改了 " + goods.update(hong) + " 行，被小明抢先了");
-        hong = goods.version;                           // 重新看一眼，再来一次
+        // 重新看一眼，再来一次
+        hong = goods.version;
         System.out.println("  小红再来一次：改了 " + goods.update(hong) + " 行，库存 " + goods.stock);
     }
 
@@ -124,12 +137,14 @@ public class T10_AtomicAndLocks {
         AtomicReference<String> money = new AtomicReference<>("100 元");
         String seen = money.get();
         money.set("0 元");
-        money.set("100 元");                            // 中间变过，又变回来了
+        // 中间变过，又变回来了
+        money.set("100 元");
         boolean changed = money.compareAndSet(seen, "50 元");
         System.out.println("  × 普通 CAS：" + (changed ? "改成功了，没发现中间变过" : "没改成"));
 
         AtomicStampedReference<String> stamped = new AtomicStampedReference<>("100 元", 1);
-        int version = stamped.getStamp();               // 关键：连版本号一起记下来
+        // 关键：连版本号一起记下来
+        int version = stamped.getStamp();
         stamped.set("0 元", 2);
         stamped.set("100 元", 3);
         changed = stamped.compareAndSet("100 元", "50 元", version, version + 1);
@@ -140,7 +155,8 @@ public class T10_AtomicAndLocks {
 
     static synchronized void a() {
         System.out.println("  a() 拿到了锁，再调 b()");
-        b();                                    // 关键：b() 要的是同一把锁，自己拿着，可以直接进
+        // 关键：b() 要的是同一把锁，自己拿着，可以直接进
+        b();
     }
 
     static synchronized void b() { System.out.println("  √ b() 也进来了，没有把自己锁死"); }
@@ -165,7 +181,8 @@ public class T10_AtomicAndLocks {
                 }
             });
             people[i].start();
-            pause(5);                           // 按甲、乙、丙的顺序来
+            // 按甲、乙、丙的顺序来
+            pause(5);
         }
         for (Thread person : people) person.join();
         return order.toString();
@@ -178,12 +195,14 @@ public class T10_AtomicAndLocks {
         private String value = "旧价格";
 
         String read() {
-            lock.readLock().lock();             // 关键：大家可以一起读
+            // 关键：大家可以一起读
+            lock.readLock().lock();
             try { pause(10); return value; } finally { lock.readLock().unlock(); }
         }
 
         void write(String newValue) {
-            lock.writeLock().lock();            // 写的时候，读和写都要等
+            // 写的时候，读和写都要等
+            lock.writeLock().lock();
             try { pause(10); value = newValue; } finally { lock.writeLock().unlock(); }
         }
     }

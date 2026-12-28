@@ -21,7 +21,7 @@ import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.Fragment
 
 /**
- * 所有 Android 案例的父类。上面是操作区，下面是日志区。
+ * 所有 Android 案例的父类。上面是操作区，往下拉是讲解和完整代码；最下面是日志区。
  * 子类只要写 build()，用 text、buttons、compare、log 这几个方法拼出页面，这样案例文件里剩下的都是关键代码。
  */
 abstract class CasePage : Fragment() {
@@ -41,14 +41,22 @@ abstract class CasePage : Fragment() {
         val case = Case.all(context).first { it.type == javaClass.simpleName }
         column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(16.dp, 12.dp, 16.dp, 16.dp) }
         val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(NestedScrollView(context).apply { addView(column); isFillViewport = true }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        val page = NestedScrollView(context).apply { addView(column); isFillViewport = true }
+        root.addView(page, LinearLayout.LayoutParams(MATCH, 0, 1f))
         if (logHeight > 0) {
             logText = context.label("", 12f, Color.parseColor("#E5E7EB")).apply { typeface = Typeface.MONOSPACE; setPadding(12.dp, 8.dp, 12.dp, 12.dp) }
             logScroll = ScrollView(context).apply { setBackgroundColor(Color.parseColor("#111827")); addView(logText) }
             root.addView(logScroll, LinearLayout.LayoutParams(MATCH, minOf(logHeight.dp, resources.displayMetrics.heightPixels * 2 / 5)))
         }
         add(context.label("看什么：" + case.see, 13f, C.soft).apply { background = round(Color.WHITE); setPadding(12.dp, 10.dp, 12.dp, 10.dp) })
+        add(context.studyLinks())
         build()
+        column.addStudy(case)
+        // 往下看讲解和代码时，把日志区收起来，地方更大；回到上面再显示
+        val explain = column.findViewWithTag<View>(EXPLAIN)
+        page.setOnScrollChangeListener(NestedScrollView.OnScrollChangeListener { _, _, y, _, _ ->
+            logScroll?.visibility = if (explain != null && y > explain.top - 20.dp) View.GONE else View.VISIBLE
+        })
         return root
     }
 

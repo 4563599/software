@@ -23,7 +23,8 @@ class A55_Screens : CasePage() {
         override fun onDraw(canvas: Canvas) {
             phones.forEachIndexed { i, phone ->
                 val top = (i * 46).dp.toFloat(); val screen = getWidth().toFloat()
-                val button = screen * width(phone) / phone.widthPx                     // 每台手机都画成一样宽，好比较比例
+                // 每台手机都画成一样宽，好比较比例
+                val button = screen * width(phone) / phone.widthPx
                 paint.color = Color.WHITE; canvas.drawRoundRect(0f, top + 16f.dp, screen, top + 40f.dp, 4f.dp, 4f.dp, paint)
                 paint.color = if (Math.abs(button / screen - 0.5f) < 0.01f) C.green else C.red
                 canvas.drawRoundRect(0f, top + 16f.dp, button, top + 40f.dp, 4f.dp, 4f.dp, paint)
@@ -39,9 +40,13 @@ class A55_Screens : CasePage() {
         text("中间的竖线是一半。绿色表示正好一半。")
         add(preview, 190)
         fun use(name: String, note: String, how: (Phone) -> Float) { preview.width = how; preview.invalidate(); log("$name：$note") }
+        // ① 写像素：每台占的比例差得最多，不要用
         buttons("写 540px" to { use("写像素", "每台都是 540 个点，差得最多，绝对不要用") { 540f } },
+            // ② 写 dp：大小差不多，但屏幕越宽占得越少
             "写 180dp" to { use("写 dp", "实际大小差不多，但屏幕越宽占得越少。平板上本来就该多放点东西，这不一定是坏事") { 180 * it.density } },
-            "改 density（今日头条方案）" to { use("改 density", "density = 屏幕宽 ÷ 360，每台手机都当成 360dp 宽，所以比例都一样") { 180 * (it.widthPx / 360f) } },      // 关键：在 Activity 的 setContentView 之前，改 resources.displayMetrics.density
+            // ③ 改 density：在 Activity 的 setContentView 之前改
+            "改 density（今日头条方案）" to { use("改 density", "density = 屏幕宽 ÷ 360，每台手机都当成 360dp 宽，所以比例都一样") { 180 * (it.widthPx / 360f) } },
+            // ④ 写百分比：直接按比例，最自然
             "ConstraintLayout 50%" to { use("写百分比", "layout_constraintWidth_percent=0.5，直接按比例，最自然") { it.widthPx * 0.5f } })
         val metrics = resources.displayMetrics
         log("这台手机：宽 ${metrics.widthPixels}px，density ${metrics.density}，也就是 ${(metrics.widthPixels / metrics.density).toInt()}dp")

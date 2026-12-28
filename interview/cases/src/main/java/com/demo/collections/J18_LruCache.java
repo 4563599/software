@@ -13,12 +13,14 @@ public class J18_LruCache {
         private final int max;
 
         Cache(int max, boolean recent) {
-            super(16, 0.75f, recent);       // 关键：第三个参数 true = 按“最近用过”排，false = 按放进去的顺序排
+            // 关键：第三个参数 true = 按“最近用过”排，false = 按放进去的顺序排
+            super(16, 0.75f, recent);
             this.max = max;
         }
 
         @Override protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
-            return size() > max;            // 关键：返回 true，就自动删掉排在最前面的
+            // 关键：返回 true，就自动删掉排在最前面的
+            return size() > max;
         }
     }
 
@@ -39,7 +41,9 @@ public class J18_LruCache {
         // A 是首页图，会反复看到
         String[] views = {"A", "B", "C", "A", "D", "A", "E", "A", "F", "A"};
         System.out.println("看图顺序 " + String.join(" ", views) + "，最左边的最先被扔掉\n");
+        // ① 第二个参数是 false：看过的图位置不动
         int old = run("先进先出（accessOrder = false）", false, views);
+        // ② 第二个参数是 true：看过的图挪到最后
         int lru = run("LRU（accessOrder = true）", true, views);
         System.out.println("结论：同样大小的缓存，LRU 命中 " + lru + " 次，先进先出只有 " + old + " 次。Android 的 LruCache 就是这个原理。");
     }

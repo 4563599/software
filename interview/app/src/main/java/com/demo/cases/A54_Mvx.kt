@@ -31,8 +31,10 @@ class A54_Mvx : CasePage() {
     class LoginPresenter(private val login: (String, (String?) -> Unit) -> Unit) {
         private var view: LoginView? = null
         fun attach(view: LoginView) { this.view = view }
-        fun detach() { view = null }                                              // 关键：页面关了要断开，不然请求没回来之前，它一直拿着页面
-        fun login(name: String) { view?.busy(); login(name) { result -> view?.show(result ?: "名字不能为空") } }      // 只认识接口，所以可以不开手机就测试（见案例 U01）
+        // 关键：页面关了要断开，不然请求没回来之前，它一直拿着页面
+        fun detach() { view = null }
+        // 只认识接口，所以可以不开手机就测试（见案例 U01）
+        fun login(name: String) { view?.busy(); login(name) { result -> view?.show(result ?: "名字不能为空") } }
     }
 
     // ---------- MVVM：ViewModel 不认识页面，只管改数据；页面自己盯着数据 ----------
@@ -58,15 +60,21 @@ class A54_Mvx : CasePage() {
     }
 
     override fun build() {
+        // ① MVC：页面自己请求、自己判断、自己显示
         val mvc = add(Form(requireContext(), "MVC", C.red) { Mvc(it).login() })
         val presenter = LoginPresenter(Repository::login)
+        // ② MVP：页面交给 Presenter，它再叫页面显示
         val mvp = Form(requireContext(), "MVP", C.orange) { presenter.login(it.name()); log("MVP：页面 → Presenter → 页面.show()，互相认识，但隔着接口") }
+        // ③ 打开时接上，关闭时断开
         presenter.attach(mvp); onClose { presenter.detach() }
         add(mvp)
+        // ④ MVVM：页面只说“要登录”，不等它回答
         val mvvm = Form(requireContext(), "MVVM", C.green) { model.login(it.name()); log("MVVM：页面 → ViewModel 改数据 → 页面自己看到变化") }
-        model.state.observe(viewLifecycleOwner) { mvvm.show(it) }                   // 关键：数据一变，界面自己跟着变
+        // ⑤ 关键：数据一变，界面自己跟着变
+        model.state.observe(viewLifecycleOwner) { mvvm.show(it) }
         add(mvvm)
         buttons("三个都登录，马上转屏" to {
+            // ⑥ 三个都发出请求，马上让页面重建
             Mvc(mvc).login(); presenter.login("小明"); model.login("小明")
             requireActivity().recreate()
         })

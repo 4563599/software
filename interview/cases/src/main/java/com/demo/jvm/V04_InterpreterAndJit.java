@@ -7,7 +7,8 @@ package com.demo.jvm;
  */
 public class V04_InterpreterAndJit {
 
-    static long work() {                                    // 数一数 3000 以内有多少个质数
+    // 数一数 3000 以内有多少个质数
+    static long work() {
         long count = 0;
         for (int n = 2; n < 3000; n++) {
             boolean prime = true;
@@ -24,9 +25,11 @@ public class V04_InterpreterAndJit {
         double first = 0;
         for (int round = 1; round <= 20_000; round++) {
             long start = System.nanoTime();
+            // ① 同一段代码，反复执行 2 万次
             sum += work();
             double us = (System.nanoTime() - start) / 1000.0;
             if (round == 1) first = us;
+            // ② 只挑几次打印，看越跑越快
             if (round == 1 || round == 10 || round == 100 || round == 1000 || round == 20_000)
                 System.out.printf("  第 %5d 次 %8.1f 微秒 %s%n", round, us, "█".repeat((int) Math.max(1, Math.min(50, us / first * 50))));
         }

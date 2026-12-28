@@ -12,13 +12,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class T08_ThreadPool {
 
     public static void main(String[] args) throws Exception {
-        String.format("%4d", 1);                // 先热身，免得第一行的时间不准
+        // 先热身，免得第一行的时间不准
+        String.format("%4d", 1);
+        // ① 来 8 桌，看每一桌交给了谁
         openRestaurant();
         System.out.println("\n== 四种拒绝策略：1 个员工、1 个座位，来 3 桌 ==");
+        // ② 位置都满了，四种处理办法各试一次
         fullHouse("AbortPolicy", new ThreadPoolExecutor.AbortPolicy());
         fullHouse("CallerRunsPolicy", new ThreadPoolExecutor.CallerRunsPolicy());
         fullHouse("DiscardPolicy", new ThreadPoolExecutor.DiscardPolicy());
         fullHouse("DiscardOldestPolicy", new ThreadPoolExecutor.DiscardOldestPolicy());
+        // ③ 为什么要用池子：比一比用时
         compareSpeed();
     }
 
@@ -28,12 +32,18 @@ public class T08_ThreadPool {
 
     static ThreadPoolExecutor createPool() {
         return new ThreadPoolExecutor(
-                2,                                      // 核心线程：2 个正式工，一直在
-                4,                                      // 最大线程：2 个正式工 + 2 个临时工
-                1, TimeUnit.SECONDS,                    // 临时工闲 1 秒就走
-                new ArrayBlockingQueue<>(3),            // 关键：等位的座位，最多 3 桌，一定要有上限
-                task -> new Thread(task, "员工" + number.incrementAndGet()),   // 招人，给他起个名字
-                new ThreadPoolExecutor.AbortPolicy());  // 人和座位都满了怎么办：报错
+                // 核心线程：2 个正式工，一直在
+                2,
+                // 最大线程：2 个正式工 + 2 个临时工
+                4,
+                // 临时工闲 1 秒就走
+                1, TimeUnit.SECONDS,
+                // 关键：等位的座位，最多 3 桌，一定要有上限
+                new ArrayBlockingQueue<>(3),
+                // 招人，给他起个名字
+                task -> new Thread(task, "员工" + number.incrementAndGet()),
+                // 人和座位都满了怎么办：报错
+                new ThreadPoolExecutor.AbortPolicy());
     }
 
     static void openRestaurant() throws InterruptedException {
@@ -44,7 +54,9 @@ public class T08_ThreadPool {
             String table = "第 " + i + " 桌";
             int before = pool.getPoolSize();
             try {
-                pool.execute(() -> serve(table));       // 把任务交给线程池
+                // 把任务交给线程池
+                // 关键：把任务交给线程池，由它安排谁来做
+                pool.execute(() -> serve(table));
                 boolean hired = pool.getPoolSize() > before;
                 say("来了" + table + " → " + (!hired ? "先坐着等（等位 " + pool.getQueue().size() + " 桌）" : before < 2 ? "招一个正式工" : "座位满了，招一个临时工"));
             } catch (RejectedExecutionException e) {
@@ -92,11 +104,13 @@ public class T08_ThreadPool {
         System.out.println("\n== 做 5000 个小任务 ==");
         CountDownLatch one = new CountDownLatch(5000), two = new CountDownLatch(5000);
         long begin = System.nanoTime();
+        // 错：每个任务都新建一个线程
         for (int i = 0; i < 5000; i++) new Thread(one::countDown).start();
         one.await();
         System.out.printf("  × 每次新建线程：%.0f 毫秒%n", (System.nanoTime() - begin) / 1e6);
         ExecutorService pool = Executors.newFixedThreadPool(4);
         begin = System.nanoTime();
+        // 对：5000 个任务，4 个线程轮流做
         for (int i = 0; i < 5000; i++) pool.execute(two::countDown);
         two.await();
         System.out.printf("  √ 4 个线程反复用：%.0f 毫秒%n", (System.nanoTime() - begin) / 1e6);

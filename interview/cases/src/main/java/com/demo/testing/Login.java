@@ -8,7 +8,8 @@ public class Login {
     private final View view;
     private final Api api;
 
-    public Login(View view, Api api) { this.view = view; this.api = api; }      // 关键：要用的东西从外面传进来，测试时就能换成假的
+    // 关键：要用的东西从外面传进来，测试时就能换成假的
+    public Login(View view, Api api) { this.view = view; this.api = api; }
 
     public void click(String name, String password) {
         if (name.isBlank()) { view.show("名字不能为空"); return; }

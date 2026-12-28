@@ -111,7 +111,7 @@ A32	getDimension、getDimensionPixelOffset 和 getDimensionPixelSize 三者的�
 A33	谈一谈如何实现 Fragment 懒加载？；请谈谈 Fragment 的生命周期？
 A34	有了解过 ViewDragHelper 的工作原理吗？
 A35	什么是 RemoteViews？使用场景有哪些？
-A36	一般什么情况下会导致内存泄漏问题？如何解决；自定义 Handler 时如何有效地避免内存泄漏问题？；谈一谈 LeakCanary 的工作原理？；MVP 中你是如何处理 Presenter 层以防止内存泄漏的？
+A36	一般什么情况下会导致内存泄漏问题？如何解决；自定义 Handler 时如何有效地避免内存泄漏问题？；谈一谈 LeakCanary 的工作原理？
 A37	哪些情况下会导致OOM问题？如何解决？；对于 Android 中图片资源的优化方案你知道哪些？；如何处理大图的加载？；请谈谈如何加载Bitmap并防止内存溢出？；如何计算一张图片所占的内存空间大小？
 A38	webp 和 svg 格式的图片各自有什么特点？应该如何在 Android 中使用？；对于 GIF 格式的图片加载有什么思路和建议？
 A39	ANR 出现的场景以及解决方案？；Android Native Crash 问题如何分析定位？
@@ -131,7 +131,7 @@ A50	说说 EventBus 的实现原理？
 A51	谈一谈 Glide 中的缓存机制？
 A52	请说说依赖注入框架 ButterKnife 的实现原理？
 A53	谈一谈 RxJava 背压原理？
-A54	请谈谈你对 MVC 和 MVP 的理解？；什么是 MVVM？你是如何将其应用于具体项目中的？
+A54	请谈谈你对 MVC 和 MVP 的理解？；什么是 MVVM？你是如何将其应用于具体项目中的？；MVP 中你是如何处理 Presenter 层以防止内存泄漏的？
 A55	谈谈你是如何适配更多机型的？
 A56	什么是 AOP？在 Android 中它有哪些应用场景？；请谈谈你会如何实现数据埋点？
 U01	说说你是如何进行单元测试的？以及如何应用在 MVP 和 MVVM 中？

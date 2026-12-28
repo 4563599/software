@@ -19,7 +19,8 @@ public class D07_Strategy {
 
     record Charge(double energy, int minutes, int hour) { }
 
-    interface Price { double of(Charge charge); }           // 关键：算法都长一个样，所以能随便换
+    // 关键：算法都长一个样，所以能随便换
+    interface Price { double of(Charge charge); }
 
     static class ByEnergy implements Price { @Override public double of(Charge c) { return c.energy() * 1.5; } }
     static class ByTime implements Price { @Override public double of(Charge c) { return c.minutes() * 0.5; } }
@@ -27,7 +28,8 @@ public class D07_Strategy {
 
     static class Bill {
         private Price price = new ByEnergy();
-        void use(Price price) { this.price = price; }       // 运行时随时换
+        // 运行时随时换
+        void use(Price price) { this.price = price; }
         double total(Charge charge) { return price.of(charge); }
     }
 
@@ -36,7 +38,8 @@ public class D07_Strategy {
         prices.put("按度数", new ByEnergy());
         prices.put("按时间", new ByTime());
         prices.put("峰谷价", new ByPeak());
-        prices.put("会员价", c -> new ByEnergy().of(c) * 0.8);    // 新算法：加一行，其他都不用改
+        // ① 新算法：加一行，其他都不用改
+        prices.put("会员价", c -> new ByEnergy().of(c) * 0.8);
 
         Map<String, Charge> cases = new LinkedHashMap<>();
         cases.put("半夜慢充 20 度，3 小时", new Charge(20, 180, 1));
@@ -48,6 +51,7 @@ public class D07_Strategy {
             String best = null;
             double low = Double.MAX_VALUE;
             for (Map.Entry<String, Price> item : prices.entrySet()) {
+                // ② 关键：换算法，就是换一个对象
                 bill.use(item.getValue());
                 double total = bill.total(charge);
                 System.out.printf("  %s %6.1f 元 %s%n", item.getKey(), total, "█".repeat((int) (total / 3)));
@@ -55,6 +59,7 @@ public class D07_Strategy {
             }
             System.out.println("  → 自动选最便宜的：" + best + "\n");
         });
+        // ③ 坏写法：算出来一样，但全挤在一串 if 里
         System.out.println("坏写法算出来一样（" + bad("峰谷", 20, 180, 1) + " 元），但每加一种都要去改那一长串 if。");
         System.out.println("Android 里的例子：动画插值器 Interpolator（案例 A17）、RecyclerView 的 LayoutManager（案例 A24）");
     }

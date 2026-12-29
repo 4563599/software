@@ -1274,7 +1274,7 @@ try{
 
 # The buttons for this computer's own screen; that desktop-screen.exe knows each job is checked with the program.
 $screenTools=@(([IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json).ScreenTools)
-if($screenTools.Count -ne 5){throw "Five buttons fill the rows for the screen, not $($screenTools.Count)."}
+if($screenTools.Count -ne 6){throw "Six buttons fill the rows for the screen, not $($screenTools.Count)."}
 foreach($entry in $screenTools){
  if(-not $entry.Tool -or -not $entry.Title -or -not $entry.Hint -or -not $entry.Tip -or $entry.Glyph -notmatch '^[0-9A-F]{4}$'){throw "The screen button is incomplete: $($entry.Tool)"}
 }

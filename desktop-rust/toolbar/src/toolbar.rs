@@ -292,6 +292,11 @@ unsafe fn popup(bar: &Bar) -> i32 {
     if menu.is_null() {
         return 0;
     }
+    // After a tab the key stands at the right.
+    let key = hotkeys::capture_key(app).map(|key| format!("\t{key}"));
+    let label = format!("截屏{}", key.unwrap_or_default());
+    AppendMenuW(menu, MF_STRING, 7, wide(&label).as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     for (id, label) in [(1, "退出 T 笔记"), (2, "退出开发工具")] {
         let flags = if actions::window(app, id == 1).is_null() {
             MF_GRAYED
@@ -315,7 +320,7 @@ unsafe fn popup(bar: &Bar) -> i32 {
         };
         AppendMenuW(menu, flags, 5, wide(label).as_ptr());
     }
-    AppendMenuW(menu, MF_STRING, 6, w!("Claude / Codex 快捷键…"));
+    AppendMenuW(menu, MF_STRING, 6, w!("快捷键…"));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, 3, w!("退出悬浮按钮"));
     let p = cursor();
@@ -657,6 +662,7 @@ impl Bar {
                             self.save();
                         }
                         6 => hotkeys::choose(),
+                        7 => actions::capture(&self.app, true),
                         _ => {}
                     }
                 }

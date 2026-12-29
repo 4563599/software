@@ -57,7 +57,7 @@ for library, name, result, takes in [
 OVERLAY, CARD, HOSTS = "DesktopTools.Overlay", "DesktopTools.Card", "DesktopTools.Hosts"
 MENU, HOST, FRAME, QUESTION = "#32768", "DesktopTools.Host", "DesktopTools.Frame", "#32770"
 MOVE, DOWN, UP, RIGHT_DOWN, RIGHT_UP = 0x200, 0x201, 0x202, 0x204, 0x205
-KEY, CLOSE, COMMAND, SET_TEXT, GET_TEXT = 0x100, 0x10, 0x111, 0x0C, 0x0D
+KEY, CHAR, CLOSE, COMMAND, SET_TEXT, GET_TEXT = 0x100, 0x102, 0x10, 0x111, 0x0C, 0x0D
 ESC, ENTER, ARROW_DOWN = 0x1B, 0x0D, 0x28
 SHOW, MINIMIZE, RESTORE = 5, 6, 9
 CANCEL, NO = 2, 7
@@ -166,8 +166,11 @@ class Stage:
         while user.GetMessageW(c.byref(message), None, 0, 0) > 0:
             user.DispatchMessageW(c.byref(message))
 
-    def start(self, job, *words):
-        line = [str(self.program), job, "--tools", f"{self.main},{self.more}", "--near", str(self.more), *words]
+    def start(self, job, *words, tools=True):
+        line = [str(self.program), job]
+        if tools:
+            line += ["--tools", f"{self.main},{self.more}", "--near", str(self.more)]
+        line += words
         # subprocess has no word for the desktop, so STARTUPINFO is filled by hand: its size and the desktop's name.
         name = c.create_unicode_buffer(self.name)
         start = c.create_string_buffer(struct.pack("I4xPP80x", 104, 0, c.addressof(name)), 104)
@@ -203,8 +206,13 @@ class Stage:
 
     def tools_back(self):
         until(lambda: self.tools_seen() == [True, True], "the tools are back")
-        # The main window is right behind the other one.
-        until(lambda: user.GetWindow(self.more, 2) == self.main, "the tools are in their order")
+        # The main window is right behind the other one; only what an input method keeps hidden may be between them.
+        def behind():
+            below = user.GetWindow(self.more, 2)
+            while below and not user.IsWindowVisible(below):
+                below = user.GetWindow(below, 2)
+            return below == self.main
+        until(behind, "the tools are in their order")
 
 
 class Editor:
@@ -258,6 +266,118 @@ class Editor:
             assert user.IsWindowVisible(self.window)
         else:
             self.stage.ended(self.job)
+
+
+class Bar:
+    """The buttons below a part of the screen, whose right end is far enough from the left of the screen."""
+
+    WIDTHS = [34] * 5 + [11] + [24] * 4 + [11] + [34] * 3 + [11, 34, 68]
+    BOX, ARROW, PEN, WORDS, SQUARES, READ, SAVE, COPY = 0, 1, 2, 3, 4, 12, 13, 16
+
+    def __init__(self, overlay, right, bottom):
+        self.overlay, scale = overlay, user.GetDpiForWindow(overlay) / 96
+        widths = [int(width * scale + 0.5) for width in self.WIDTHS]
+        left = right - sum(widths) - 2 * int(5 * scale + 0.5)
+        assert left > 4 * scale
+        self.places = [left + 5 * scale + sum(widths[:index]) + width / 2 for index, width in enumerate(widths)]
+        self.top = bottom + int(31 * scale)
+
+    def press(self, button):
+        click(self.overlay, int(self.places[button]), self.top)
+
+
+def capture(stage):
+    def kept(name):
+        path = stage.folder / name
+        content = until(lambda: path.exists() and path.read_bytes(), f"{name} is there")
+        path.unlink()
+        return content
+
+    def size(png):
+        assert png[:8] == b"\x89PNG\r\n\x1a\n" and png[-8:-4] == b"IEND", png[:16]
+        return struct.unpack(">II", png[16:24])
+
+    def shown(job):
+        post(window(CARD), CLOSE)
+        stage.ended(job)
+
+    # The window under the cursor, by a double click. Its invisible edges do not belong to it.
+    job = stage.start("capture")
+    overlay = window(OVERLAY)
+    stage.tools_away()
+    for _ in range(2):
+        click(overlay, 900, 300)
+    wide, high = size(kept("copied.png"))
+    assert abs(wide - 500) <= 18 and abs(high - 400) <= 18, (wide, high)
+    kept("copied.dib")
+    shown(job)
+    assert stage.tools_seen() == [False, False]
+    user.ShowWindow(stage.main, RESTORE)
+    user.ShowWindow(stage.more, SHOW)
+
+    # As its key starts it: the tools stay where they are. Something is typed and drawn on it.
+    job = stage.start("capture", tools=False)
+    overlay = window(OVERLAY)
+    drag(overlay, 290, 390, 899, 509)
+    bar = Bar(overlay, 900, 510)
+    bar.press(Bar.WORDS)
+    click(overlay, 500, 450)
+    field = until(lambda: user.FindWindowExW(overlay, None, "EDIT", None), "the field for words")
+    until(lambda: focused(overlay) == field, "the field has the keyboard")
+    for letter in "看这里 OK":
+        post(field, CHAR, ord(letter))
+    until(lambda: user.SendMessageW(field, 0x0E, 0, None) == 6, "the words are typed")
+    bar.press(Bar.BOX)
+    until(lambda: not user.FindWindowExW(overlay, None, "EDIT", None), "the field is gone")
+    drag(overlay, 700, 400, 800, 480)
+    bar.press(Bar.COPY)
+    assert size(kept("copied.png")) == (610, 120)
+    points = kept("copied.dib")[40:]
+    row = (610 * 3 + 3) // 4 * 4
+
+    def point(x, y):
+        """A point of the picture by its place on the screen, as red, green and blue."""
+        start = (120 - 1 - (y - 390)) * row + (x - 290) * 3
+        return points[start:start + 3][::-1].hex()
+
+    assert point(310, 410) == "2563eb" and point(295, 392) == "ffffff"
+    assert point(700, 440) == "e5352b" and point(750, 440) == "ffffff"
+    letters = sum(point(x, y) == "e5352b" for x in range(500, 620) for y in range(435, 470))
+    assert letters > 100, letters
+    shown(job)
+    assert stage.tools_seen() == [True, True]
+
+    # Into a file; Esc in the field takes back only what was typed.
+    job = stage.start("capture", tools=False)
+    overlay = window(OVERLAY)
+    drag(overlay, 290, 390, 899, 509)
+    bar.overlay = overlay
+    bar.press(Bar.WORDS)
+    click(overlay, 500, 450)
+    field = until(lambda: user.FindWindowExW(overlay, None, "EDIT", None), "the field for words")
+    post(field, KEY, ESC)
+    until(lambda: not user.FindWindowExW(overlay, None, "EDIT", None), "the field is gone")
+    bar.press(Bar.SAVE)
+    assert size(kept("saved.png")) == (610, 120)
+    shown(job)
+
+    # What is written on it. It goes on when nothing can be read.
+    job = stage.start("capture", tools=False)
+    overlay = window(OVERLAY)
+    drag(overlay, 180, 520, 899, 600)
+    bar = Bar(overlay, 900, 601)
+    bar.press(Bar.READ)
+    window(CARD)
+    assert "github.com" in stage.copied()
+    shown(job)
+
+    job = stage.start("capture")
+    overlay = window(OVERLAY)
+    stage.tools_away()
+    drag(overlay, 290, 390, 899, 509)
+    post(overlay, KEY, ESC)
+    stage.ended(job)
+    stage.tools_back()
 
 
 def color(stage):
@@ -456,7 +576,7 @@ def main():
         os.environ["DESKTOP_SCREEN_TEST"] = str(folder)
         stage = Stage(program, folder)
         try:
-            for test in color, ruler, text, pin, hosts, typing:
+            for test in capture, color, ruler, text, pin, hosts, typing:
                 began = time.monotonic()
                 test(stage)
                 print(f"PASS: {test.__name__} ({time.monotonic() - began:.1f} s)")

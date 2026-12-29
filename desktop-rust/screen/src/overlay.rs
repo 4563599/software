@@ -2,12 +2,12 @@
 //! cursor, and what the tool draws on it.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     ptr::{null, null_mut},
 };
 use windows_sys::{
-    core::w,
+    core::{w, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -17,7 +17,7 @@ use windows_sys::{
 };
 
 use crate::{
-    canvas::{height, shared, width, Canvas},
+    canvas::{height, reference, same, shared, width, Canvas, Color},
     shot::{everything, Shot},
     system,
 };
@@ -25,6 +25,7 @@ use crate::{
 /// Sent by a tool to its own window when work in the background is done.
 pub const WAKE: u32 = WM_APP + 1;
 
+#[derive(Clone, Copy)]
 pub enum Input {
     Move,
     Press,
@@ -46,6 +47,8 @@ pub enum Next {
 }
 
 pub trait Tool {
+    /// Before anything else, with the picture it works on.
+    fn begin(&mut self, _shot: &Shot) {}
     fn input(&mut self, at: POINT, input: Input, shot: &Shot, window: HWND) -> Next;
     /// What it draws on at the moment. These areas are drawn again when something has changed.
     fn areas(&self, shot: &Shot) -> Vec<RECT>;
@@ -55,6 +58,22 @@ pub trait Tool {
     fn button(&self) -> bool {
         false
     }
+    fn shape(&self) -> PCWSTR {
+        if self.button() {
+            IDC_HAND
+        } else {
+            IDC_CROSS
+        }
+    }
+    /// Esc, or else the right button.
+    fn back(&mut self, _escape: bool, _shot: &Shot, _window: HWND) -> Next {
+        Next::Leave
+    }
+}
+
+thread_local! {
+    /// The colour of what is typed in a field on the overlay.
+    pub static INK: Cell<Color> = const { Cell::new(0) };
 }
 
 thread_local!(static EVENTS: RefCell<VecDeque<(u32, WPARAM, LPARAM)>> = RefCell::default());
@@ -67,10 +86,29 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_ERASEBKGND | WM_SETCURSOR => return 1,
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEWHEEL
         | WM_KEYDOWN | WM_HOTKEY | WM_CLOSE | WM_DISPLAYCHANGE | WAKE => {}
+        WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
+            EVENTS.with_borrow_mut(|events| events.push_back((WAKE, 0, 0)));
+            return 0;
+        }
+        WM_CTLCOLOREDIT => {
+            SetTextColor(w as HDC, reference(INK.get()));
+            return GetStockObject(WHITE_BRUSH) as LRESULT;
+        }
         _ => return DefWindowProcW(window, message, w, l),
     }
     EVENTS.with_borrow_mut(|events| events.push_back((message, w, l)));
     0
+}
+
+/// Lets Esc reach the overlay whatever has the keyboard, or gives the key back.
+pub fn escape(window: HWND, on: bool) {
+    unsafe {
+        if on {
+            RegisterHotKey(window, 1, 0, VK_ESCAPE as u32);
+        } else {
+            UnregisterHotKey(window, 1);
+        }
+    }
 }
 
 pub struct Overlay {
@@ -95,7 +133,7 @@ impl Overlay {
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 w!("DesktopTools.Overlay"),
                 w!("桌面小工具"),
-                WS_POPUP,
+                WS_POPUP | WS_CLIPCHILDREN,
                 all.left,
                 all.top,
                 width(all),
@@ -113,7 +151,7 @@ impl Overlay {
             ShowWindow(window, SW_SHOW);
             SetForegroundWindow(window);
             // Esc works even when a program that runs as administrator keeps the keyboard.
-            RegisterHotKey(window, 1, 0, VK_ESCAPE as u32);
+            escape(window, true);
             Some(Self { window, only })
         }
     }
@@ -131,6 +169,7 @@ impl Overlay {
             x: at.x - shot.origin.x,
             y: at.y - shot.origin.y,
         });
+        tool.begin(shot);
         tool.input(at, Input::Move, shot, window);
         draw(window, &mut canvas, shot, tool, &[whole]);
         unsafe {
@@ -144,6 +183,13 @@ impl Overlay {
                 if GetMessageW(&mut message, null_mut(), 0, 0) <= 0 {
                     return false;
                 }
+                if message.hwnd != window && message.message == WM_KEYDOWN {
+                    // For a field on the overlay, which itself has no use for Esc.
+                    if message.wParam == VK_ESCAPE as usize {
+                        message.hwnd = window;
+                    }
+                    TranslateMessage(&message);
+                }
                 DispatchMessageW(&message);
             }
             while let Some((message, w, l)) = EVENTS.with_borrow_mut(|events| events.pop_front()) {
@@ -153,7 +199,15 @@ impl Overlay {
                         y: (l >> 16) as i16 as i32,
                     });
                 }
+                let mut areas = tool.areas(shot);
+                let back = match message {
+                    WM_RBUTTONUP => Some(false),
+                    WM_HOTKEY => Some(true),
+                    WM_KEYDOWN if w == VK_ESCAPE as usize => Some(true),
+                    _ => None,
+                };
                 let input = match message {
+                    _ if back.is_some() => Input::Move,
                     WM_PAINT => {
                         draw(window, &mut canvas, shot, tool, &[whole]);
                         continue;
@@ -170,7 +224,6 @@ impl Overlay {
                     WM_MOUSEWHEEL => Input::Wheel((w >> 16) as i16 > 0),
                     WAKE => Input::Wake,
                     WM_KEYDOWN => match w as u16 {
-                        VK_ESCAPE => return false,
                         VK_LEFT => {
                             nudge(-1, 0);
                             continue;
@@ -190,11 +243,13 @@ impl Overlay {
                         VK_RETURN | VK_SPACE => Input::Enter,
                         key => Input::Key(key),
                     },
-                    // The right button, Esc, or screens that are no longer the same.
+                    // Closed, or the screens are no longer the same.
                     _ => return false,
                 };
-                let mut areas = tool.areas(shot);
-                let next = tool.input(at, input, shot, window);
+                let next = match back {
+                    Some(escape) => tool.back(escape, shot, window),
+                    None => tool.input(at, input, shot, window),
+                };
                 areas.extend(tool.areas(shot));
                 draw(window, &mut canvas, shot, tool, &areas);
                 cursor(tool);
@@ -220,9 +275,11 @@ fn draw(window: HWND, canvas: &mut Canvas, shot: &Shot, tool: &dyn Tool, areas: 
     let whole = canvas.whole();
     unsafe {
         let screen = GetDC(window);
-        for &part in areas {
-            let part = shared(part, whole);
-            if width(part) > 0 && height(part) > 0 {
+        for (index, &area) in areas.iter().enumerate() {
+            let part = shared(area, whole);
+            // What has not moved is there twice.
+            let done = areas[..index].iter().any(|&other| same(other, area));
+            if !done && width(part) > 0 && height(part) > 0 {
                 canvas.clip(part);
                 tool.draw(canvas, shot);
                 canvas.show(screen, part);
@@ -233,8 +290,7 @@ fn draw(window: HWND, canvas: &mut Canvas, shot: &Shot, tool: &dyn Tool, areas: 
 }
 
 fn cursor(tool: &dyn Tool) {
-    let shape = if tool.button() { IDC_HAND } else { IDC_CROSS };
-    unsafe { SetCursor(LoadCursorW(null_mut(), shape)) };
+    unsafe { SetCursor(LoadCursorW(null_mut(), tool.shape())) };
 }
 
 /// The arrow keys move the cursor by one point, ten with Shift.

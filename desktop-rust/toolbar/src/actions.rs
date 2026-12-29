@@ -1,6 +1,6 @@
 use crate::{
     app::{own_name, wide, App},
-    studio,
+    studio, toolbar,
 };
 use serde_json::{json, Value};
 use std::{
@@ -312,6 +312,21 @@ fn position(target: HWND, anchor: POINT, notes: bool, toggle: bool) {
         }
     }
     front(target);
+}
+
+/// Lets the user take a part of the screen as a picture. A program of its own does it and ends with it. `menu` says that
+/// it was chosen in a menu, which has to be gone from the screen first.
+pub fn capture(app: &App, menu: bool) {
+    let mut command = app.command(app.bin.join("desktop-screen.exe"));
+    command.arg("capture");
+    if menu {
+        command.arg("250");
+    }
+    // Only the program that got the key or the click may let another one have the keyboard.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    if let Err(error) = command.spawn() {
+        toolbar::tell(&format!("截屏没有打开：{error}"));
+    }
 }
 
 /// Makes a window the active one, or at least puts it before the others when Windows does not allow that.

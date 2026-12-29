@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
-//! What the dev tools do on this computer's own screen: pick a colour, measure, read text, keep a window in front.
+//! What the desktop tools do on this computer's own screen: take a part of it as a picture, pick a colour, measure,
+//! read text, keep a window in front.
 //! Each start does one of these and ends with it.
 
 mod canvas;
+mod capture;
 mod card;
 mod color;
 mod editor;
@@ -10,8 +12,10 @@ mod frame;
 mod hint;
 mod hosts;
 mod lens;
+mod marks;
 mod ocr;
 mod overlay;
+mod picture;
 mod pin;
 mod ruler;
 mod shot;
@@ -20,8 +24,12 @@ mod text;
 mod words;
 
 use overlay::{Overlay, Tool};
+use shot::Shot;
+use std::{thread, time::Duration};
 use system::Away;
 use windows_sys::Win32::{Foundation::*, UI::HiDpi::*, UI::WindowsAndMessaging::*};
+
+const NO_SHOT: &str = "没有截到屏幕的画面，请再点一次";
 
 /// Lets a tool work over all screens. The windows of the dev tools come back when the user leaves it without a result.
 fn look(tool: &mut dyn Tool, away: &mut Away) -> bool {
@@ -30,10 +38,10 @@ fn look(tool: &mut dyn Tool, away: &mut Away) -> bool {
         return false;
     };
     away.put();
-    let Some(shot) = shot::Shot::take() else {
+    let Some(shot) = Shot::take() else {
         away.back();
         drop(overlay);
-        system::problem("没有截到屏幕的画面，请再点一次");
+        system::problem(NO_SHOT);
         return false;
     };
     let done = overlay.run(&shot, tool);
@@ -42,6 +50,33 @@ fn look(tool: &mut dyn Tool, away: &mut Away) -> bool {
         away.back();
     }
     done
+}
+
+/// `wait` is for a menu that was used to start it and is still closing.
+fn capture(tools: Vec<HWND>, wait: Option<u64>) {
+    let mut capture = capture::Capture::default();
+    if tools.is_empty() {
+        thread::sleep(Duration::from_millis(wait.unwrap_or_default()));
+        // Started by its key: the picture comes before the overlay, which would close an open menu.
+        card::close_others();
+        capture.windows = capture::windows();
+        let Some(shot) = Shot::take() else {
+            return system::problem(NO_SHOT);
+        };
+        let before = unsafe { GetForegroundWindow() };
+        let Some(overlay) = Overlay::open() else {
+            return;
+        };
+        overlay.run(&shot, &mut capture);
+        // Pasting goes on where the user was. Only while the overlay is there may this program say so.
+        unsafe { SetForegroundWindow(before) };
+    } else {
+        card::close_others();
+        look(&mut capture, &mut Away::new(tools));
+    }
+    if let Some(taken) = capture.taken {
+        taken.show();
+    }
 }
 
 fn pick_color(mut away: Away) {
@@ -113,6 +148,7 @@ fn main() {
     let word = |place: usize| words.get(place).map(String::as_str).unwrap_or_default();
     let window = || word(1).parse::<usize>().unwrap_or_default() as HWND;
     match word(0) {
+        "capture" => capture(tools, word(1).parse().ok()),
         "color" => pick_color(Away::new(tools)),
         "ruler" => {
             look(&mut ruler::Ruler::default(), &mut Away::new(tools));
@@ -139,7 +175,7 @@ mod tests {
     fn every_button_has_its_job() {
         let text = include_str!("../../../desktop/dev-tools/text.json");
         let tools: Vec<_> = text.split("\"Tool\": \"").skip(1).collect();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
         for tool in tools {
             let job = format!("\n        \"{}\" => ", tool.split('"').next().unwrap());
             assert!(include_str!("main.rs").contains(&job), "{job}");

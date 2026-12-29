@@ -28,7 +28,7 @@ const ASYNC_INFO: GUID = GUID::from_u128(0x00000036_0000_0000_c000_000000000046)
 const BGRA: i32 = 87;
 
 /// An object of Windows, given back when it goes out of use.
-struct Object(Raw);
+pub struct Object(pub Raw);
 
 impl Drop for Object {
     fn drop(&mut self) {

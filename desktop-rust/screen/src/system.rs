@@ -82,6 +82,12 @@ pub fn copy(owner: HWND, text: &str) -> bool {
         return std::fs::write(folder.join("copied.txt"), text).is_ok();
     }
     let text = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+    let bytes = text.into_iter().flat_map(u16::to_le_bytes).collect();
+    put(owner, &[(TEXT, bytes)])
+}
+
+/// Puts something on the clipboard, in every form another program may ask for. The first one has to be there.
+pub fn put(owner: HWND, formats: &[(u32, Vec<u8>)]) -> bool {
     unsafe {
         let mut tries = 0;
         while OpenClipboard(owner) == 0 {
@@ -92,19 +98,23 @@ pub fn copy(owner: HWND, text: &str) -> bool {
             thread::sleep(Duration::from_millis(20));
         }
         EmptyClipboard();
-        let memory = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2);
-        let place = GlobalLock(memory).cast::<u16>();
-        let mut done = false;
-        if !place.is_null() {
-            place.copy_from_nonoverlapping(text.as_ptr(), text.len());
-            GlobalUnlock(memory);
-            done = !SetClipboardData(TEXT, memory).is_null();
-        }
-        if !done && !memory.is_null() {
-            GlobalFree(memory);
+        let mut done = Vec::new();
+        for (format, bytes) in formats {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+            let place = GlobalLock(memory).cast::<u8>();
+            let mut taken = false;
+            if !place.is_null() {
+                place.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                GlobalUnlock(memory);
+                taken = !SetClipboardData(*format, memory).is_null();
+            }
+            if !taken && !memory.is_null() {
+                GlobalFree(memory);
+            }
+            done.push(taken);
         }
         CloseClipboard();
-        done
+        done.first() == Some(&true)
     }
 }
 

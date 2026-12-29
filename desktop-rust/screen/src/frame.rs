@@ -84,8 +84,19 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
     0
 }
 
-/// Where the window can be seen, without the invisible edge Windows gives it for the mouse; None when there is nothing
-/// to put a frame around.
+/// Where the window can be seen, without the invisible edge Windows gives it for the mouse.
+pub fn edges(window: HWND) -> RECT {
+    let mut place = RECT::default();
+    let (to, size) = ((&mut place as *mut RECT).cast(), size_of::<RECT>() as u32);
+    unsafe {
+        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS as u32, to, size) < 0 {
+            GetWindowRect(window, &mut place);
+        }
+    }
+    place
+}
+
+/// None when there is nothing to put a frame around.
 fn bounds(window: HWND) -> Option<RECT> {
     unsafe {
         if IsWindowVisible(window) == 0
@@ -95,13 +106,9 @@ fn bounds(window: HWND) -> Option<RECT> {
         {
             return None;
         }
-        let mut place = RECT::default();
-        let (to, size) = ((&mut place as *mut RECT).cast(), size_of::<RECT>() as u32);
-        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS as u32, to, size) < 0 {
-            GetWindowRect(window, &mut place);
-        }
-        (width(place) > 0 && height(place) > 0).then_some(place)
     }
+    let place = edges(window);
+    (width(place) > 0 && height(place) > 0).then_some(place)
 }
 
 impl Frame {

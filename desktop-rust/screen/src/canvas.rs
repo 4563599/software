@@ -56,6 +56,10 @@ pub fn grown(area: RECT, by: i32) -> RECT {
     }
 }
 
+pub fn same(a: RECT, b: RECT) -> bool {
+    (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
+}
+
 pub fn within(area: RECT, at: POINT) -> bool {
     (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y)
 }
@@ -170,6 +174,11 @@ fn over(under: u32, color: Color, cover: f32) -> u32 {
         ((value * share + below * (255 - share) + 127) / 255) << shift
     };
     part(24) | part(16) | part(8) | part(0)
+}
+
+/// A colour as Windows takes it, with red and blue the other way round.
+pub fn reference(color: Color) -> COLORREF {
+    color >> 16 & 0xFF | color & 0xFF00 | (color & 0xFF) << 16
 }
 
 pub struct Canvas {
@@ -383,6 +392,84 @@ impl Canvas {
         });
     }
 
+    /// A line with round ends.
+    pub fn stroke(&mut self, from: POINT, to: POINT, thick: f32, color: Color) {
+        let (x, y) = ((to.x - from.x) as f32, (to.y - from.y) as f32);
+        let long = (x * x + y * y).max(1.0);
+        let room = grown(between(from, to), (thick / 2.0) as i32 + 1);
+        self.change(room, |at_x, at_y, point| {
+            let (at_x, at_y) = ((at_x - from.x) as f32, (at_y - from.y) as f32);
+            let along = ((at_x * x + at_y * y) / long).clamp(0.0, 1.0);
+            let away = (at_x - along * x).hypot(at_y - along * y) - thick / 2.0;
+            over(point, color, 0.5 - away)
+        });
+    }
+
+    /// A line with a point at its second end.
+    pub fn arrow(&mut self, from: POINT, to: POINT, thick: f32, color: Color) {
+        let (x, y) = ((to.x - from.x) as f32, (to.y - from.y) as f32);
+        let long = x.hypot(y).max(1.0);
+        let (x, y) = (x / long, y / long);
+        let head = (thick * 5.0).min(long);
+        let half = head * 0.45;
+        let neck = POINT {
+            x: to.x - (x * head * 0.8).round() as i32,
+            y: to.y - (y * head * 0.8).round() as i32,
+        };
+        self.stroke(from, neck, thick, color);
+        // How far a point is outside the three sides of the head.
+        let side = head.hypot(half);
+        self.change(
+            grown(between(from, to), half as i32 + 2),
+            |at_x, at_y, point| {
+                let (at_x, at_y) = ((at_x - to.x) as f32, (at_y - to.y) as f32);
+                let back = -(at_x * x + at_y * y);
+                let beside = (at_x * y - at_y * x).abs();
+                let away = ((beside * head - back * half) / side).max(back - head);
+                over(point, color, 0.5 - away)
+            },
+        );
+    }
+
+    /// An area of another picture of the same size in squares of one colour each, so that nothing can be read there.
+    pub fn squares(&mut self, from: &Canvas, part: RECT, size: i32) {
+        let part = shared(part, self.whole());
+        let seen = shared(part, self.clip);
+        let points = from.points();
+        for top in (part.top..part.bottom).step_by(size as usize) {
+            for left in (part.left..part.right).step_by(size as usize) {
+                let square = shared(area(left, top, size, size), part);
+                let both = shared(square, seen);
+                if width(both) * height(both) == 0 {
+                    continue;
+                }
+                let mut sum = [0u32; 3];
+                for y in square.top..square.bottom {
+                    let row = (y * from.width) as usize;
+                    for point in &points[row + square.left as usize..row + square.right as usize] {
+                        for (sum, shift) in sum.iter_mut().zip([16, 8, 0]) {
+                            *sum += point >> shift & 255;
+                        }
+                    }
+                }
+                let count = (width(square) * height(square)) as u32;
+                let [red, green, blue] = sum.map(|sum| sum / count);
+                self.fill(square, red << 16 | green << 8 | blue);
+            }
+        }
+    }
+
+    /// A part of it as a picture of its own.
+    pub fn cut(&self, part: RECT) -> Option<Self> {
+        let cut = Self::new(width(part), height(part))?;
+        unsafe {
+            BitBlt(
+                cut.dc, 0, 0, cut.width, cut.height, self.dc, part.left, part.top, SRCCOPY,
+            );
+        }
+        Some(cut)
+    }
+
     /// What a box casts on the picture around it.
     pub fn shadow(&mut self, part: RECT, radius: i32, wide: i32) {
         let middle = grown(part, -radius - 2);
@@ -423,10 +510,7 @@ impl Canvas {
         let mut part = part;
         unsafe {
             SelectObject(self.dc, handle(font));
-            SetTextColor(
-                self.dc,
-                color >> 16 & 0xFF | color & 0xFF00 | (color & 0xFF) << 16,
-            );
+            SetTextColor(self.dc, reference(color));
             DrawTextW(
                 self.dc,
                 words.as_ptr(),

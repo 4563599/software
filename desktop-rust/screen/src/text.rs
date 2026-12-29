@@ -17,11 +17,11 @@ use crate::{
 };
 
 const HINT: Hint = Hint("按住拖出一个框，松开就认出里面的文字并复制　Esc 退出");
-const NOTHING: &str = "没有认出文字，再框一次试试";
+pub const NOTHING: &str = "没有认出文字，再框一次试试";
 const MISSING: &str =
     "Windows 没有装文字识别，在“设置 → 时间和语言 → 语言”里给中文装上“光学字符识别”";
 
-type Answer = Result<String, &'static str>;
+pub type Answer = Result<String, &'static str>;
 
 #[derive(Default)]
 pub struct Reader {
@@ -42,6 +42,15 @@ pub struct Found {
 }
 
 impl Found {
+    /// Copies the text at once.
+    pub fn new(owner: HWND, text: String, at: POINT) -> Self {
+        Self {
+            copied: system::copy(owner, &text),
+            text,
+            at,
+        }
+    }
+
     pub fn card(self) -> Card {
         let count = self.text.chars().filter(|letter| !letter.is_whitespace());
         Card {
@@ -58,20 +67,20 @@ impl Found {
     }
 }
 
-impl Reader {
-    fn read(&mut self, shot: &Shot, window: HWND) {
-        let Some(part) = self.part else { return };
-        let (picture, wide, high) = prepare(&shot.image, part);
-        let (send, receive) = channel();
-        self.work = Some(receive);
-        // A window's handle may go to other threads; only Rust does not know.
-        let window = window as usize;
-        thread::spawn(move || {
-            let _ = send.send(read(&picture, wide, high));
-            unsafe { PostMessageW(window as HWND, WAKE, 0, 0) };
-        });
-    }
+/// Reads a part of a picture on a thread of its own, which wakes the window when the answer is there.
+pub fn begin(image: &Canvas, part: RECT, window: HWND) -> Receiver<Answer> {
+    let (picture, wide, high) = prepare(image, part);
+    let (send, receive) = channel();
+    // A window's handle may go to other threads; only Rust does not know.
+    let window = window as usize;
+    thread::spawn(move || {
+        let _ = send.send(read(&picture, wide, high));
+        unsafe { PostMessageW(window as HWND, WAKE, 0, 0) };
+    });
+    receive
+}
 
+impl Reader {
     fn message(&self) -> &str {
         if self.work.is_some() {
             "正在识别…"
@@ -105,7 +114,7 @@ impl Tool for Reader {
                 if let Some(from) = self.from.take() {
                     let part = between(from, at);
                     self.part = Some(part).filter(|&part| width(part) > 4 && height(part) > 4);
-                    self.read(shot, window);
+                    self.work = self.part.map(|part| begin(&shot.image, part, window));
                 }
             }
             Input::Wake => {
@@ -113,14 +122,11 @@ impl Tool for Reader {
                 match answer {
                     Some(Ok(text)) => {
                         let part = self.part.unwrap_or_default();
-                        self.found = Some(Found {
-                            copied: system::copy(window, &text),
-                            text,
-                            at: shot.outside(POINT {
-                                x: part.left,
-                                y: part.bottom,
-                            }),
+                        let at = shot.outside(POINT {
+                            x: part.left,
+                            y: part.bottom,
                         });
+                        self.found = Some(Found::new(window, text, at));
                         return Next::Done;
                     }
                     Some(Err(problem)) => self.problem = problem,

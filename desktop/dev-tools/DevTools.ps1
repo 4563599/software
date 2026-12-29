@@ -1496,7 +1496,7 @@ try {
             $phoneTiles += $tile
         }
         $powerTile.SetBounds(280, 314, 512, 64)
-        # Under them what is done on this computer's own screen, three in a row as well; the last one takes the rest of its row.
+        # Under them what is done on this computer's own screen, three in a row as well.
         $screenCaption = New-Caption -Text $T.ScreenCaption
         $screenCaption.SetBounds(18, 390, 774, 20)
         $screenTips = New-Object System.Windows.Forms.ToolTip
@@ -1510,7 +1510,6 @@ try {
             $tile.SetBounds(18 + 262 * ($place % 3), 418 + 74 * [Math]::Floor($place / 3), 250, 64)
             $screenTiles += $tile
         }
-        $tile.Width = 792 - $tile.Left
         $result = New-FramedRichText
         $result.Frame.SetBounds(18, 568, 774, 90)
         $moreForm.Controls.AddRange([System.Windows.Forms.Control[]](@($phoneTiles) + @($powerTile, $screenCaption) + @($screenTiles) + @($result.Frame)))

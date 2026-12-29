@@ -3,7 +3,7 @@
 use crate::{
     actions,
     app::{wide, App},
-    hotkeys::{self, Hotkey, Hotkeys},
+    hotkeys::{self, Hotkey, Hotkeys, CAPTURE},
     programs::NAMES,
     toolbar,
 };
@@ -33,29 +33,35 @@ const WINDOW: PCWSTR = w!("DesktopToolsRust.Hotkeys");
 const BOX: PCWSTR = w!("DesktopToolsRust.Hotkey");
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
 
-const ABOUT: &str =
-    "按一次打开，再按一次收起；没有运行时会启动它。\n点一下方框，再按想用的键，例如 Pause 或 Ctrl + Alt + 1。";
+const ABOUT: &str = "Claude 和 Codex：按一次打开或启动，再按一次收起。\n截屏：按一下，再点一个窗口或者拖一个框。\n点一下方框，再按想用的键，例如 Print Screen 或 Alt + 1。";
 const EFFECT: &str = "设好以后，这个键在别的程序里不再起作用。";
 const TOGETHER: &str = "两个程序用同一个键，会一起打开、一起收起。";
 
 /// Left, top, width and height on a screen at 100 %.
 type Place = [i32; 4];
-const SIZE: Place = [0, 0, 440, 230];
-const ABOUT_AT: Place = [18, 14, 404, 40];
-const NAMES_AT: [Place; 2] = [[18, 64, 62, 32], [18, 106, 62, 32]];
-const NOTE_AT: Place = [18, 148, 404, 36];
+const SIZE: Place = [0, 0, 440, 292];
+const ABOUT_AT: Place = [18, 14, 404, 60];
+const NAMES_AT: [Place; 3] = [[18, 84, 62, 32], [18, 126, 62, 32], [18, 168, 62, 32]];
+const NOTE_AT: Place = [18, 210, 404, 36];
 
 /// The boxes for the keys, the buttons beside them, and those below, in the order Tab goes through them.
 const KEY: i32 = 10;
 const CLEAR: i32 = 20;
-const CHILDREN: [(i32, &str, Place); 6] = [
-    (KEY, "", [84, 64, 244, 32]),
-    (CLEAR, "清除", [338, 64, 84, 32]),
-    (KEY + 1, "", [84, 106, 244, 32]),
-    (CLEAR + 1, "清除", [338, 106, 84, 32]),
-    (IDOK, "保存", [228, 184, 100, 32]),
-    (IDCANCEL, "取消", [338, 184, 84, 32]),
+const CHILDREN: [(i32, &str, Place); 8] = [
+    (KEY, "", [84, 84, 244, 32]),
+    (CLEAR, "清除", [338, 84, 84, 32]),
+    (KEY + 1, "", [84, 126, 244, 32]),
+    (CLEAR + 1, "清除", [338, 126, 84, 32]),
+    (KEY + 2, "", [84, 168, 244, 32]),
+    (CLEAR + 2, "清除", [338, 168, 84, 32]),
+    (IDOK, "保存", [228, 246, 100, 32]),
+    (IDCANCEL, "取消", [338, 246, 84, 32]),
 ];
+
+/// What stands before a box.
+fn name(index: usize) -> &'static str {
+    NAMES.get(index).copied().unwrap_or("截屏")
+}
 
 const fn rgb(red: u32, green: u32, blue: u32) -> COLORREF {
     red | green << 8 | blue << 16
@@ -203,8 +209,8 @@ impl Settings {
         let color = if problem { ERROR } else { MUTED };
         self.painted(self.window, |dc| unsafe {
             write(dc, ABOUT, self.scaled(ABOUT_AT), MUTED, DT_WORDBREAK);
-            for (name, place) in NAMES.iter().zip(NAMES_AT) {
-                write(dc, name, self.scaled(place), TEXT, LINE);
+            for (index, place) in NAMES_AT.into_iter().enumerate() {
+                write(dc, name(index), self.scaled(place), TEXT, LINE);
             }
             write(dc, &note, self.scaled(NOTE_AT), color, DT_WORDBREAK);
         });
@@ -261,7 +267,7 @@ impl Settings {
         let mut chosen = self.chosen.get();
         chosen[index] = hotkey;
         self.chosen.set(chosen);
-        let together = hotkey.is_some() && chosen[0] == chosen[1];
+        let together = hotkey.is_some() && index != CAPTURE && chosen[0] == chosen[1];
         self.say(if together { TOGETHER } else { EFFECT }, false);
         unsafe { InvalidateRect(self.child(KEY + index as i32), null(), 0) };
     }
@@ -277,6 +283,21 @@ impl Settings {
             return self.choose(index, None);
         }
         let hotkey = Hotkey { modifiers, key };
+        // Only the two programs may share a key.
+        let same = |&other: &usize| {
+            (index == CAPTURE) != (other == CAPTURE) && self.chosen.get()[other] == Some(hotkey)
+        };
+        if let Some(other) = (0..NAMES_AT.len()).find(same) {
+            let problem = format!(
+                "{} 已经给{}用了，请换一个。",
+                hotkey.text(),
+                match other {
+                    CAPTURE => "截屏".into(),
+                    _ => format!(" {} ", name(other)),
+                }
+            );
+            return self.say(&problem, true);
+        }
         match hotkey.problem() {
             Some(problem) => self.say(&problem, true),
             None => self.choose(index, Some(hotkey)),
@@ -294,7 +315,7 @@ impl Settings {
             IDCANCEL => unsafe {
                 DestroyWindow(self.window);
             },
-            _ if (CLEAR..CLEAR + 2).contains(&id) => {
+            _ if (CLEAR..CLEAR + NAMES_AT.len() as i32).contains(&id) => {
                 self.choose((id - CLEAR) as usize, None);
                 unsafe { SetFocus(self.child(id - CLEAR + KEY)) };
             }
@@ -380,6 +401,8 @@ unsafe extern "system" fn box_procedure(window: HWND, msg: u32, w: WPARAM, l: LP
         }
         // Not while a key that is held down repeats itself.
         WM_KEYDOWN | WM_SYSKEYDOWN if l & 1 << 30 == 0 => settings.press(index, w as u16),
+        // Windows does not tell that this one is pressed, only that it is let go.
+        WM_KEYUP | WM_SYSKEYUP if w as u16 == VK_SNAPSHOT => settings.press(index, VK_SNAPSHOT),
         WM_KEYUP | WM_SYSKEYUP if settings.held.get() != 0 => settings.held.set(hotkeys::held()),
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR => return 0,
         _ => return DefWindowProcW(window, msg, w, l),
@@ -435,7 +458,7 @@ unsafe fn create(app: &App) -> Option<Rc<Settings>> {
     let window = CreateWindowExW(
         0,
         WINDOW,
-        w!("Claude / Codex 快捷键"),
+        w!("快捷键"),
         STYLE,
         bar.left,
         bar.top,
@@ -555,23 +578,37 @@ mod tests {
             let problem = || settings.note.borrow().1;
             let shown = || settings.chosen.get().map(|key| key.map(Hotkey::text));
             let shift = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN];
-            assert_eq!(shown(), [None, None]);
+            assert_eq!(shown(), [None, None, None]);
 
             press(&settings, 0, &[], VK_F22);
-            assert_eq!(shown(), [Some("F22".into()), None]);
+            assert_eq!(shown(), [Some("F22".into()), None, None]);
             assert!(!problem());
             // A letter alone is refused, and what was there stays.
             press(&settings, 0, &[], VK_A);
-            assert_eq!(shown(), [Some("F22".into()), None]);
+            assert_eq!(shown(), [Some("F22".into()), None, None]);
             assert!(problem());
             press(&settings, 0, &[], VK_F21);
             assert!(!problem());
 
             press(&settings, 1, &shift, VK_F21);
             let long = "Ctrl + Alt + Shift + Win + F21";
-            assert_eq!(shown(), [Some("F21".into()), Some(long.into())]);
+            assert_eq!(shown(), [Some("F21".into()), Some(long.into()), None]);
             press(&settings, 0, &shift, VK_F21);
             assert_eq!(settings.note.borrow().0, TOGETHER);
+
+            // The picture needs a key of its own, whichever is chosen first.
+            press(&settings, 2, &shift, VK_F21);
+            assert!(problem() && settings.note.borrow().0.contains("已经给 Claude 用了"));
+            assert_eq!(shown()[2], None);
+            press(&settings, 2, &shift, VK_F20);
+            assert!(!problem());
+            press(&settings, 1, &shift, VK_F20);
+            assert!(problem() && settings.note.borrow().0.contains("已经给截屏用了"));
+            assert_eq!(shown()[1].as_deref(), Some(long));
+            // Windows tells of this key only when it is let go.
+            let window = settings.child(KEY + 2);
+            SendMessageW(window, WM_KEYUP, VK_SNAPSHOT.into(), 1 | 3 << 30);
+            assert!(problem() || shown()[2].as_deref() == Some("Print Screen"));
 
             // Ctrl alone waits for the key that goes with it.
             keyboard(&[VK_CONTROL]);
@@ -584,9 +621,10 @@ mod tests {
             assert_eq!(shown()[0].as_deref(), Some(long));
 
             SendMessageW(settings.window, WM_COMMAND, CLEAR as usize, 0);
-            assert_eq!(shown(), [None, Some(long.into())]);
+            SendMessageW(settings.window, WM_COMMAND, CLEAR as usize + 2, 0);
+            assert_eq!(shown(), [None, Some(long.into()), None]);
             press(&settings, 1, &[], VK_DELETE);
-            assert_eq!(shown(), [None, None]);
+            assert_eq!(shown(), [None, None, None]);
 
             // Tab, Enter and Esc belong to the window, but not together with Ctrl.
             let code = |key: VIRTUAL_KEY| {

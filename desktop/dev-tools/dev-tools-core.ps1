@@ -1850,3 +1850,110 @@ function Get-RustDeskArguments {
     if ($Computer.Relay) { $arguments += '--relay' }
     return $arguments
 }
+
+# ---------------- Number converter ----------------
+
+# A number is kept as its bytes, the lowest first, one to eight of them. Hex, Unsigned, Signed, Binary and Octal are
+# ways to write the number, Little and Big are its bytes as a message carries them.
+
+function Resize-NumberBytes {
+    # The same number in Size bytes; nothing when it does not fit. Signed: the highest bit is the sign.
+    param([byte[]]$Bytes, [int]$Size, [bool]$Signed)
+
+    $fill = if ($Signed -and $Bytes[$Bytes.Length - 1] -ge 0x80) { 0xFF } else { 0 }
+    for ($i = $Size; $i -lt $Bytes.Length; $i++) {
+        if ($Bytes[$i] -ne $fill) { return }
+    }
+    if ($Signed -and $Size -lt $Bytes.Length -and ($Bytes[$Size - 1] -ge 0x80) -ne ($fill -ne 0)) { return }
+    $resized = New-Object byte[] $Size
+    for ($i = 0; $i -lt $Size; $i++) { $resized[$i] = if ($i -lt $Bytes.Length) { $Bytes[$i] } else { $fill } }
+    return , $resized
+}
+
+function ConvertFrom-NumberText {
+    # What was typed in one of the seven fields. A number takes Size bytes, or the next of 2, 4 and 8 that holds it;
+    # bytes are as many as were typed. Problem names what is wrong. Nothing typed yet: neither bytes nor a problem.
+    param([string]$Field, [AllowEmptyString()][string]$Text, [int]$Size = 1)
+
+    $result = [pscustomobject]@{ Bytes = $null; Problem = ''; Count = 0 }
+    # Full-width characters of a Chinese input method count as plain ones, the minus sign of web pages as a hyphen.
+    $clean = $Text.Normalize([Text.NormalizationForm]::FormKC) -replace '\u2212', '-'
+
+    if ($Field -eq 'Little' -or $Field -eq 'Big') {
+        $digits = ''
+        $half = $false
+        foreach ($part in (($clean -replace '\\x|\b0x', ' ') -split '[\s,;:\-\[\](){}]+')) {
+            if (-not $part) { continue }
+            if ($part -notmatch '^[0-9A-Fa-f]+$') { $result.Problem = 'Bytes'; return $result }
+            if ($part.Length -eq 1) { $part = '0' + $part }
+            if ($part.Length % 2) { $half = $true }
+            $digits += $part
+        }
+        if ($half) { $result.Problem = 'HalfByte'; return $result }
+        $result.Count = $digits.Length / 2
+        if ($result.Count -gt 8) { $result.Problem = 'ManyBytes'; return $result }
+        if ($result.Count -eq 0) { return $result }
+        $bytes = New-Object byte[] $result.Count
+        for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($digits.Substring($i * 2, 2), 16) }
+        if ($Field -eq 'Big') { [Array]::Reverse($bytes) }
+        $result.Bytes = $bytes
+        return $result
+    }
+
+    $clean = $clean -replace '[\s_,]', ''
+    $negative = $clean -match '^-'
+    $clean = $clean -replace '^[+-]', ''
+    $kind = switch ($Field) {
+        'Hex' { @{ Prefix = '^0x'; Digits = '^[0-9A-Fa-f]+$'; Problem = 'Hex' } }
+        'Binary' { @{ Prefix = '^0b'; Digits = '^[01]+$'; Problem = 'Binary' } }
+        'Octal' { @{ Prefix = '^0o'; Digits = '^[0-7]+$'; Problem = 'Octal' } }
+        default { @{ Prefix = ''; Digits = '^[0-9]+$'; Problem = 'Decimal' } }
+    }
+    if ($kind.Prefix) { $clean = $clean -replace $kind.Prefix, '' }
+    if ($negative -and $Field -ne 'Signed') { $result.Problem = 'Negative'; return $result }
+    if (-not $clean) { return $result }
+    if ($clean -notmatch $kind.Digits) { $result.Problem = $kind.Problem; return $result }
+    $clean = $clean.TrimStart('0')
+    if (-not $clean) { $clean = '0' }
+    $whole = $null
+    try {
+        $whole = switch ($Field) {
+            'Hex' { , [BitConverter]::GetBytes([Convert]::ToUInt64($clean, 16)) }
+            'Binary' { , [BitConverter]::GetBytes([Convert]::ToUInt64($clean, 2)) }
+            'Octal' { , [BitConverter]::GetBytes([Convert]::ToUInt64($clean, 8)) }
+            'Unsigned' { , [BitConverter]::GetBytes([uint64]::Parse($clean, [Globalization.CultureInfo]::InvariantCulture)) }
+            'Signed' { , [BitConverter]::GetBytes([int64]::Parse($(if ($negative) { '-' } else { '' }) + $clean, [Globalization.CultureInfo]::InvariantCulture)) }
+        }
+    }
+    catch {
+        # More than eight bytes hold.
+        $result.Problem = 'Large'
+        return $result
+    }
+    foreach ($count in (@($Size) + @(1, 2, 4, 8 | Where-Object { $_ -gt $Size }))) {
+        $result.Bytes = Resize-NumberBytes -Bytes $whole -Size $count -Signed ($Field -eq 'Signed')
+        if ($null -ne $result.Bytes) { break }
+    }
+    $result.Count = $result.Bytes.Length
+    return $result
+}
+
+function ConvertTo-NumberTexts {
+    # The seven ways to write a number, by the name of the field.
+    param([byte[]]$Bytes)
+
+    $plain = Resize-NumberBytes -Bytes $Bytes -Size 8 -Signed $false
+    $signed = Resize-NumberBytes -Bytes $Bytes -Size 8 -Signed $true
+    $little = @($Bytes | ForEach-Object { $_.ToString('X2') })
+    $big = @($little[($little.Length - 1)..0])
+    $bits = @($Bytes | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0').Insert(4, ' ') })
+    return @{
+        Hex = $big -join ''
+        Unsigned = [BitConverter]::ToUInt64($plain, 0).ToString([Globalization.CultureInfo]::InvariantCulture)
+        Signed = [BitConverter]::ToInt64($signed, 0).ToString([Globalization.CultureInfo]::InvariantCulture)
+        Binary = $bits[($bits.Length - 1)..0] -join ' '
+        Octal = [Convert]::ToString([BitConverter]::ToInt64($plain, 0), 8)
+        Little = $little -join ' '
+        Big = $big -join ' '
+    }
+}

@@ -343,7 +343,7 @@
   "FileSyncDown": "正在下载 {0}%",
   "FileSyncTip": "点一下，打开两台电脑共用的文件夹\n把文件拖到这个按钮上，就放进上次用的文件夹",
   "More": "更多工具",
-  "MoreHint": "手机投屏、文件，取色、量尺寸",
+  "MoreHint": "手机投屏、取色、进制转换",
   "Remote": "远程连接",
   "RemoteTip": "点一下，用 RustDesk 连接另一台电脑\n点右边的齿轮，或者点右键，填写、更换要连接的电脑",
   "RemoteHintNone": "点一下，填对方的 ID",
@@ -422,5 +422,38 @@
     { "Tool": "hosts", "Glyph": "E968", "Title": "改 hosts", "Hint": "把域名指到别的 IP", "Tip": "改这台电脑的 hosts 文件，保存前自动备份\n保存时要管理员权限，Windows 会问一下" }
   ],
   "ScreenProgramMissing": "没有找到电脑屏幕程序（desktop-screen.exe），请重新安装桌面小工具",
-  "ScreenProgramFailed": "没有打开：{0}"
+  "ScreenProgramFailed": "没有打开：{0}",
+  "Number": "进制转换",
+  "NumberHint": "数字和报文字节互相换算：十六、十、二、八进制，大端和小端，有符号和无符号",
+  "NumberSide": "数字",
+  "NumberBytesSide": "报文里的字节",
+  "NumberFields": [
+    { "Field": "Hex", "Title": "十六进制" },
+    { "Field": "Unsigned", "Title": "无符号" },
+    { "Field": "Signed", "Title": "有符号" },
+    { "Field": "Binary", "Title": "二进制" },
+    { "Field": "Octal", "Title": "八进制" },
+    { "Field": "Little", "Title": "小端", "Tip": "低位在前，蓝牙协议里的多字节数值是这样放的" },
+    { "Field": "Big", "Title": "大端", "Tip": "高位在前，和十六进制写出来的顺序一样" }
+  ],
+  "NumberCopy": "复制",
+  "NumberCopied": "已复制",
+  "NumberCopyFailed": "没有复制成功，请再点一次：{0}",
+  "NumberSize": "长度",
+  "NumberSizeUnit": "{0} 字节",
+  "NumberColumns": [ "小端顺序", "十进制", "二进制", "字符" ],
+  "NumberByte": "{0}：{1}",
+  "NumberNote": "改任何一个框，其他框都跟着变。\n有符号按右边的长度算：FF 是 1 字节时等于 -1，2 字节时等于 255。",
+  "NumberNoFit": "这个数放不进 {0} 字节",
+  "NumberProblems": {
+    "Hex": "十六进制只能有 0–9 和 A–F",
+    "Decimal": "十进制只能有 0–9",
+    "Binary": "二进制只能有 0 和 1",
+    "Octal": "八进制只能有 0–7",
+    "Negative": "负数请写在“有符号”里",
+    "Large": "这个数太大了，最多 8 个字节",
+    "Bytes": "字节只能有 0–9 和 A–F，例如 38 FF",
+    "HalfByte": "每个字节要两位，现在少一位",
+    "ManyBytes": "最多 8 个字节，现在有 {0} 个，请只贴要看的那几个"
+  }
 }

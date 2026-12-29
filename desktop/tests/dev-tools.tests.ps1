@@ -1279,6 +1279,46 @@ foreach($entry in $screenTools){
  if(-not $entry.Tool -or -not $entry.Title -or -not $entry.Hint -or -not $entry.Tip -or $entry.Glyph -notmatch '^[0-9A-F]{4}$'){throw "The screen button is incomplete: $($entry.Tool)"}
 }
 
+# Number converter: what is typed in one field gives the texts of all seven, in the bytes chosen or the next size that holds it.
+$numberShow={param($Field,$Text,$Size)
+ $read=ConvertFrom-NumberText -Field $Field -Text $Text -Size $Size
+ if($read.Problem){return "$($read.Problem):$($read.Count)"}
+ if($null -eq $read.Bytes){return ''}
+ $texts=ConvertTo-NumberTexts -Bytes $read.Bytes
+ return (@('Hex','Unsigned','Signed','Binary','Octal','Little','Big')|ForEach-Object{$texts[$_]}) -join '|'
+}
+$minus200='FF38|65336|-200|1111 1111 0011 1000|177470|38 FF|FF 38'
+$tenThousand='2710|10000|10000|0010 0111 0001 0000|23420|10 27|27 10'
+$allBits='FFFFFFFFFFFFFFFF|18446744073709551615|-1|'+((@('1111')*16) -join ' ')+'|1777777777777777777777|'+((@('FF')*8) -join ' ')+'|'+((@('FF')*8) -join ' ')
+$lowest='8000000000000000|9223372036854775808|-9223372036854775808|1000 '+((@('0000')*15) -join ' ')+'|1000000000000000000000|00 00 00 00 00 00 00 80|80 00 00 00 00 00 00 00'
+foreach($case in @(
+ @('Hex','0x2710',2,$tenThousand),@('Unsigned','10,000',2,$tenThousand),@('Signed','10000',2,$tenThousand),@('Binary','0b10 0111 0001 0000',2,$tenThousand),@('Octal','23420',2,$tenThousand),@('Little','10 27',2,$tenThousand),@('Big','2710',2,$tenThousand),
+ @('Hex','ff38',1,$minus200),@('Signed','-200',1,$minus200),@('Little','38 FF',8,$minus200),@('Little','0x38,0xFF',1,$minus200),@('Little','\x38\xff',1,$minus200),@('Little','[38-ff]',1,$minus200),@('Big','FF:38',1,$minus200),
+ # As a Chinese input method and a web page write them.
+ @('Signed',([string][char]0x2212+[char]0xFF12+'00'),1,$minus200),
+ # The size grows only as far as needed, and the sign needs its own bit.
+ @('Unsigned','255',1,'FF|255|-1|1111 1111|377|FF|FF'),@('Signed','-128',1,'80|128|-128|1000 0000|200|80|80'),@('Signed','128',1,'0080|128|128|0000 0000 1000 0000|200|80 00|00 80'),@('Signed','-129',1,'FF7F|65407|-129|1111 1111 0111 1111|177577|7F FF|FF 7F'),
+ @('Unsigned','65536',2,'00010000|65536|65536|0000 0000 0000 0001 0000 0000 0000 0000|200000|00 00 01 00|00 01 00 00'),@('Hex','5',4,'00000005|5|5|0000 0000 0000 0000 0000 0000 0000 0101|5|05 00 00 00|00 00 00 05'),
+ @('Hex','0',1,'00|0|0|0000 0000|0|00|00'),@('Signed','-0',1,'00|0|0|0000 0000|0|00|00'),@('Little','1 2 3',1,'030201|197121|197121|0000 0011 0000 0010 0000 0001|601001|01 02 03|03 02 01'),
+ @('Unsigned','18446744073709551615',1,$allBits),@('Signed','-1',8,$allBits),@('Binary',('1'*64),1,$allBits),@('Octal','1777777777777777777777',1,$allBits),@('Signed','-9223372036854775808',1,$lowest),@('Hex','00008000000000000000',1,$lowest),
+ @('Unsigned','18446744073709551616',1,'Large:0'),@('Signed','9223372036854775808',1,'Large:0'),@('Signed','-9223372036854775809',1,'Large:0'),@('Hex','10000000000000000',1,'Large:0'),@('Binary',('1'*65),1,'Large:0'),@('Octal','2000000000000000000000',1,'Large:0'),
+ @('Hex','12G',1,'Hex:0'),@('Unsigned','1F',1,'Decimal:0'),@('Signed','1-2',1,'Decimal:0'),@('Binary','102',1,'Binary:0'),@('Octal','8',1,'Octal:0'),@('Unsigned','-5',1,'Negative:0'),@('Hex','-5',1,'Negative:0'),
+ @('Little','38 ZZ',1,'Bytes:0'),@('Little','38F',1,'HalfByte:0'),@('Big','010203040506070809',1,'ManyBytes:9'),
+ @('Hex','',2,''),@('Hex','0x',2,''),@('Signed','-',2,''),@('Little',' ',2,''),@('Big','0x',2,'')
+)){
+ $shown=& $numberShow $case[0] $case[1] $case[2]
+ if($shown -cne $case[3]){throw "Number converter: '$($case[1])' as $($case[0]) in $($case[2]) bytes gave '$shown', not '$($case[3])'."}
+}
+$sizes=@(
+ @(@(0x38,0xFF),4,$true,'38 FF FF FF'),@(@(0x38,0xFF),4,$false,'38 FF 00 00'),@(@(0x10,0x27,0,0),2,$false,'10 27'),@(@(0x38,0xFF,0xFF,0xFF),2,$true,'38 FF'),
+ @(@(0x38,0xFF,0xFF,0xFF),2,$false,''),@(@(0x80,0),1,$true,''),@(@(0x80,0),1,$false,'80'),@(@(0x7F,0xFF),1,$true,'')
+)
+foreach($case in $sizes){
+ $resized=Resize-NumberBytes -Bytes ([byte[]]$case[0]) -Size $case[1] -Signed $case[2]
+ $shown=if($null -eq $resized){''}else{($resized|ForEach-Object{$_.ToString('X2')}) -join ' '}
+ if($shown -ne $case[3]){throw "Number converter: $($case[0] -join ',') in $($case[1]) bytes, signed $($case[2]), gave '$shown', not '$($case[3])'."}
+}
+
 # Every text the window uses exists in text.json, once: of two with the same name the later one would replace the other.
 $textSource=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)
 $text=$textSource|ConvertFrom-Json
@@ -1287,5 +1327,9 @@ if($twice.Count){throw ('Dev tool texts with the same name: '+($twice -join ', '
 $source=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\DevTools.ps1'))+[IO.File]::ReadAllText((Join-Path $root 'codex-floating-button.ps1'))
 $missing=@([regex]::Matches($source,'\$(?:T|devToolsText)\.([A-Za-z]+)')|ForEach-Object{$_.Groups[1].Value}|Sort-Object -Unique|Where-Object{$null -eq $text.PSObject.Properties[$_]})
 if($missing.Count){throw ('Missing dev tool texts: '+($missing -join ', '))}
+$numberFields=(@($text.NumberFields)|ForEach-Object Field) -join ','
+if($numberFields -ne 'Hex,Unsigned,Signed,Binary,Octal,Little,Big'){throw "Number converter: the window has the fields $numberFields."}
+$numberProblems=(@($text.NumberProblems.PSObject.Properties)|ForEach-Object Name) -join ','
+if($numberProblems -ne 'Hex,Decimal,Binary,Octal,Negative,Large,Bytes,HalfByte,ManyBytes'){throw "Number converter: there are texts for the problems $numberProblems."}
 
-Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, offer the screen tools, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records, and show the shared files.'
+Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, offer the screen tools, convert numbers and bytes, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records, and show the shared files.'

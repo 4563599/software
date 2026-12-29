@@ -56,6 +56,7 @@ try {
         Install = $null
         Account = $null
         More = $null
+        Number = $null
         RemoteMenu = $null
         # When the backend last wrote about the shared files, and files just dropped on their tile.
         FileSyncWritten = $null
@@ -124,6 +125,7 @@ try {
         Timeline = [string][char]0xE81C
         Power = [string][char]0xE7E8
         More = [string][char]0xE712
+        Calculator = [string][char]0xE8EF
         Remote = [string][char]0xE8AF
         FileSync = [string][char]0xE8F7
         Folder = [string][char]0xF12B
@@ -1479,7 +1481,7 @@ try {
         $moreForm.Font = $fonts.Body
         $moreForm.BackColor = $theme.Page
         $moreForm.ForeColor = $theme.Text
-        $moreForm.ClientSize = New-Object System.Drawing.Size(810, 676)
+        $moreForm.ClientSize = New-Object System.Drawing.Size(810, 750)
         $moreForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
         $moreForm.MaximizeBox = $false
         $moreForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
@@ -1510,9 +1512,11 @@ try {
             $tile.SetBounds(18 + 262 * ($place % 3), 418 + 74 * [Math]::Floor($place / 3), 250, 64)
             $screenTiles += $tile
         }
+        $numberTile = New-ActionTile -Glyph $glyphs.Calculator -Title $T.Number -Hint $T.NumberHint -Action { Open-NumberWindow }
+        $numberTile.SetBounds(18, 566, 774, 64)
         $result = New-FramedRichText
-        $result.Frame.SetBounds(18, 568, 774, 90)
-        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]](@($phoneTiles) + @($powerTile, $screenCaption) + @($screenTiles) + @($result.Frame)))
+        $result.Frame.SetBounds(18, 642, 774, 90)
+        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]](@($phoneTiles) + @($powerTile, $screenCaption) + @($screenTiles) + @($numberTile, $result.Frame)))
         # It may have been changed elsewhere while another window was in front.
         $moreForm.Add_Activated({ if (-not $state.Busy) { Update-FastStartupTile } })
         $moreForm.Add_FormClosed({ $state.More = $null })
@@ -1581,6 +1585,292 @@ try {
             $window.Form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
         }
         $window.Form.Activate()
+    }
+
+    # ---------------- Number converter ----------------
+
+    $byteTablePaint = {
+        # One row for each byte of the number, the lowest first: the byte, its value, its bits, its character.
+        param($sender, $eventArgs)
+
+        $graphics = $eventArgs.Graphics
+        $graphics.Clear($theme.Page)
+        if ($null -eq $sender.Tag) { return }
+        $bytes = [byte[]]$sender.Tag
+        $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $height = 26 + 23 * $bytes.Length
+        $path = New-RoundedPath -X 0.5 -Y 0.5 -Width ($sender.Width - 1.5) -Height ($height - 0.5) -Radius 8
+        $fill = New-Object System.Drawing.SolidBrush($theme.Card)
+        $pen = New-Object System.Drawing.Pen($theme.Border)
+        $lefts = @(14, 104, 178, 278)
+        $line = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding, NoPrefix'
+        try {
+            $graphics.FillPath($fill, $path)
+            $graphics.DrawPath($pen, $path)
+            for ($column = 0; $column -lt 4; $column++) {
+                [System.Windows.Forms.TextRenderer]::DrawText($graphics, @($T.NumberColumns)[$column], $fonts.TileHint, [System.Drawing.Rectangle]::new($lefts[$column], 1, 90, 25), $theme.Muted, $line)
+            }
+            for ($i = 0; $i -lt $bytes.Length; $i++) {
+                $top = 26 + 23 * $i
+                $graphics.DrawLine($pen, 1, $top, $sender.Width - 2, $top)
+                $value = $bytes[$i]
+                $cells = @(
+                    ($T.NumberByte -f ($i + 1), $value.ToString('X2')),
+                    [string]$value,
+                    [Convert]::ToString($value, 2).PadLeft(8, '0').Insert(4, ' '),
+                    $(if ($value -gt 0x20 -and $value -lt 0x7F) { [string][char]$value } else { [string][char]0x2014 })
+                )
+                for ($column = 0; $column -lt 4; $column++) {
+                    [System.Windows.Forms.TextRenderer]::DrawText($graphics, $cells[$column], $fonts.ResultCode, [System.Drawing.Rectangle]::new($lefts[$column], $top, 90, 23), $(if ($column) { $theme.Text } else { $theme.Muted }), $line)
+                }
+            }
+        }
+        finally {
+            $pen.Dispose()
+            $fill.Dispose()
+            $path.Dispose()
+        }
+    }
+
+    function New-NumberWindow {
+        # The number on the left, its bytes in a message on the right. Every field can be typed in, the others follow.
+        $numberForm = New-Object System.Windows.Forms.Form
+        $numberForm.Text = $T.Number
+        $numberForm.Font = $fonts.Body
+        $numberForm.BackColor = $theme.Page
+        $numberForm.ForeColor = $theme.Text
+        $numberForm.ClientSize = New-Object System.Drawing.Size(810, 392)
+        $numberForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
+        $numberForm.MaximizeBox = $false
+        $numberForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $numberForm.Icon = $form.Icon
+        $tips = New-Object System.Windows.Forms.ToolTip
+        $controls = New-Object System.Collections.Generic.List[System.Windows.Forms.Control]
+        $fields = @{}
+        $caption = New-Caption -Text $T.NumberSide
+        $caption.SetBounds(18, 14, 430, 20)
+        $controls.Add($caption)
+        $caption = New-Caption -Text $T.NumberBytesSide
+        $caption.SetBounds(470, 14, 322, 20)
+        $controls.Add($caption)
+        $top = 42
+        foreach ($entry in $T.NumberFields) {
+            $ofBytes = $entry.Field -eq 'Little' -or $entry.Field -eq 'Big'
+            if ($entry.Field -eq 'Little') { $top = 42 }
+            $left = if ($ofBytes) { 470 } else { 18 }
+            $labelWidth = if ($ofBytes) { 44 } else { 62 }
+            $width = if ($ofBytes) { 210 } else { 300 }
+            $label = New-Object System.Windows.Forms.Label
+            $label.Text = $entry.Title
+            $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+            $label.SetBounds($left, $top, $labelWidth, 32)
+            $field = New-InputField
+            $field.Box.Font = $fonts.ResultCode
+            $field.Box.ImeMode = [System.Windows.Forms.ImeMode]::Disable
+            $field.Box.AccessibleName = $entry.Title
+            $field.Box.Tag = $entry.Field
+            $height = 32
+            if ($entry.Field -eq 'Binary') {
+                # Eight bytes take two lines of 32 digits.
+                $field.Box.Multiline = $true
+                $field.Box.Parent.Padding = New-Object System.Windows.Forms.Padding(5, 6, 6, 2)
+                $height = 50
+            }
+            $field.Frame.SetBounds($left + $labelWidth, $top, $width, $height)
+            $field.Box.Add_TextChanged({ param($sender, $eventArgs) Read-NumberField -Field $sender.Tag })
+            $field.Box.Add_KeyDown({
+                param($sender, $eventArgs)
+                if ($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $eventArgs.SuppressKeyPress = $true }
+                elseif ($eventArgs.Control -and $eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::A) {
+                    $sender.SelectAll()
+                    $eventArgs.SuppressKeyPress = $true
+                }
+            })
+            $copy = New-SmallButton -Text $T.NumberCopy
+            $copy.AccessibleName = $T.NumberCopy + ' ' + $entry.Title
+            $copy.Tag = $entry.Field
+            $copy.SetBounds($left + $labelWidth + $width + 6, $top, 62, 32)
+            $copy.Add_Click({ param($sender, $eventArgs) Copy-NumberField -Button $sender })
+            if ($null -ne $entry.PSObject.Properties['Tip']) {
+                $tips.SetToolTip($label, $entry.Tip)
+                $tips.SetToolTip($field.Box, $entry.Tip)
+            }
+            $fields[$entry.Field] = $field.Box
+            $controls.AddRange([System.Windows.Forms.Control[]]@($label, $field.Frame, $copy))
+            $top += $height + 8
+        }
+        $label = New-Object System.Windows.Forms.Label
+        $label.Text = $T.NumberSize
+        $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $label.SetBounds(470, 122, 44, 30)
+        $controls.Add($label)
+        $sizes = @()
+        foreach ($count in 1, 2, 4, 8) {
+            $button = New-SmallButton -Text ($T.NumberSizeUnit -f $count)
+            $button.Tag = $count
+            $button.SetBounds(514 + 70 * $sizes.Count, 122, 68, 30)
+            $button.Add_Click({ param($sender, $eventArgs) Set-NumberSize -Size $sender.Tag })
+            $sizes += $button
+            $controls.Add($button)
+        }
+        $table = New-Object System.Windows.Forms.Panel
+        $table.SetBounds(470, 164, 322, 212)
+        $doubleBuffered.SetValue($table, $true, $null)
+        $table.Add_Paint($byteTablePaint)
+        $controls.Add($table)
+        $note = New-Object System.Windows.Forms.Label
+        $note.SetBounds(18, 272, 430, 100)
+        $note.UseMnemonic = $false
+        $controls.Add($note)
+        $numberForm.Controls.AddRange($controls.ToArray())
+        # "Copied" stands on a button for a moment.
+        $timer = New-Object System.Windows.Forms.Timer
+        $timer.Interval = 1200
+        $timer.Add_Tick({ Clear-NumberCopied })
+        $numberForm.Add_FormClosed({
+            $state.Number.Timer.Dispose()
+            $state.Number.Tips.Dispose()
+            $state.Number = $null
+        })
+        return [pscustomobject]@{
+            Form = $numberForm
+            Fields = $fields
+            Sizes = $sizes
+            Table = $table
+            Note = $note
+            Tips = $tips
+            Timer = $timer
+            Copied = $null
+            # The number as bytes, the lowest first; nothing while no field holds one.
+            Bytes = $null
+            # The bytes a number takes at least, as chosen, and those it takes now.
+            Chosen = 2
+            Size = 2
+            # The field typed in last. It also says whether the highest bit is a sign when the size changes.
+            Last = ''
+            Updating = $false
+        }
+    }
+
+    function Open-NumberWindow {
+        if ($null -eq $state.Number) {
+            $state.Number = New-NumberWindow
+            Set-NumberNote
+            Update-NumberWindow
+        }
+        $window = $state.Number
+        if (-not $window.Form.Visible) {
+            Move-OverToolWindow -Child $window.Form
+            $window.Form.Show()
+            $window.Form.ActiveControl = $window.Fields['Hex']
+        }
+        if ($window.Form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) {
+            $window.Form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        }
+        $window.Form.Activate()
+    }
+
+    function Set-NumberNote {
+        # What is wrong, or else how the window works.
+        param([string]$Problem = '')
+
+        $note = $state.Number.Note
+        $note.Text = if ($Problem) { $Problem } else { $T.NumberNote }
+        $note.ForeColor = if ($Problem) { $theme.Error } else { $theme.Muted }
+    }
+
+    function Update-NumberWindow {
+        # Writes the number into every field except the one being typed in.
+        param([string]$Except = '')
+
+        $window = $state.Number
+        $texts = if ($null -ne $window.Bytes) { ConvertTo-NumberTexts -Bytes $window.Bytes } else { @{} }
+        $window.Updating = $true
+        try {
+            foreach ($name in $window.Fields.Keys) {
+                if ($name -ne $Except) { $window.Fields[$name].Text = [string]$texts[$name] }
+            }
+        }
+        finally {
+            $window.Updating = $false
+        }
+        foreach ($button in $window.Sizes) {
+            $chosen = $button.Tag -eq $window.Size
+            $button.BackColor = if ($chosen) { $theme.Accent } else { $theme.Card }
+            $button.ForeColor = if ($chosen) { [System.Drawing.Color]::White } else { $theme.Accent }
+            $button.FlatAppearance.BorderColor = if ($chosen) { $theme.Accent } else { $theme.Border }
+            $button.FlatAppearance.MouseOverBackColor = if ($chosen) { $theme.AccentDark } else { $theme.AccentSoft }
+        }
+        $window.Table.Tag = $window.Bytes
+        $window.Table.Invalidate()
+    }
+
+    function Read-NumberField {
+        param([string]$Field)
+
+        $window = $state.Number
+        if ($null -eq $window -or $window.Updating) { return }
+        $ofBytes = $Field -eq 'Little' -or $Field -eq 'Big'
+        if (-not $ofBytes -and ($window.Last -eq 'Little' -or $window.Last -eq 'Big')) {
+            # A number typed after some bytes takes as many as they were, or 4 after 3 and 8 after 5.
+            $window.Chosen = @(1, 2, 4, 8 | Where-Object { $_ -ge $window.Size })[0]
+        }
+        $window.Last = $Field
+        $read = ConvertFrom-NumberText -Field $Field -Text $window.Fields[$Field].Text -Size $window.Chosen
+        $window.Bytes = $read.Bytes
+        $window.Size = if ($null -ne $read.Bytes) { $read.Count } else { $window.Chosen }
+        Set-NumberNote -Problem $(if ($read.Problem) { $T.NumberProblems.($read.Problem) -f $read.Count } else { '' })
+        Update-NumberWindow -Except $Field
+    }
+
+    function Set-NumberSize {
+        param([int]$Size)
+
+        $window = $state.Number
+        if ($null -eq $window.Bytes) {
+            $window.Chosen = $Size
+            $window.Size = $Size
+            if ($window.Last) { Read-NumberField -Field $window.Last } else { Update-NumberWindow }
+            return
+        }
+        $resized = Resize-NumberBytes -Bytes $window.Bytes -Size $Size -Signed ($window.Last -eq 'Signed')
+        if ($null -eq $resized) {
+            Set-NumberNote -Problem ($T.NumberNoFit -f $Size)
+            return
+        }
+        $window.Bytes = $resized
+        $window.Chosen = $Size
+        $window.Size = $Size
+        Set-NumberNote
+        Update-NumberWindow
+    }
+
+    function Copy-NumberField {
+        param($Button)
+
+        $window = $state.Number
+        $text = $window.Fields[$Button.Tag].Text
+        if (-not $text) { return }
+        try {
+            # Another program may hold the clipboard for a moment.
+            [System.Windows.Forms.Clipboard]::SetDataObject($text, $true, 5, 60)
+        }
+        catch {
+            Set-NumberNote -Problem ($T.NumberCopyFailed -f $_.Exception.Message)
+            return
+        }
+        Clear-NumberCopied
+        $Button.Text = $T.NumberCopied
+        $window.Copied = $Button
+        $window.Timer.Start()
+    }
+
+    function Clear-NumberCopied {
+        $window = $state.Number
+        if ($null -eq $window) { return }
+        $window.Timer.Stop()
+        if ($null -ne $window.Copied) { $window.Copied.Text = $T.NumberCopy }
+        $window.Copied = $null
     }
 
     function Update-FastStartupTile {
@@ -4615,6 +4905,9 @@ try {
         }
         if ($null -ne $state.More) {
             $state.More.Form.Close()
+        }
+        if ($null -ne $state.Number) {
+            $state.Number.Form.Close()
         }
     })
 

@@ -1632,97 +1632,175 @@ try {
         }
     }
 
+    function New-ConverterField {
+        # A label, a box to type in and a button that copies it, in one row of a page. Returns the box.
+        param($Page, $Entry, [int]$Left, [int]$Top, [int]$LabelWidth, [int]$Width, [int]$Height, $Tips, [scriptblock]$Changed)
+
+        $label = New-Object System.Windows.Forms.Label
+        $label.Text = $Entry.Title
+        $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $label.SetBounds($Left, $Top, $LabelWidth, 32)
+        $field = New-InputField
+        $box = $field.Box
+        $box.AccessibleName = $Entry.Title
+        $box.Tag = $Entry.Field
+        if ($Entry.Field -ne 'Text') {
+            $box.Font = $fonts.ResultCode
+            $box.ImeMode = [System.Windows.Forms.ImeMode]::Disable
+        }
+        if ($Height -gt 32) {
+            $box.Multiline = $true
+            $box.Parent.Padding = New-Object System.Windows.Forms.Padding(5, 6, 6, 2)
+        }
+        if ($Height -gt 50) {
+            $box.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+            $box.Parent.Padding = New-Object System.Windows.Forms.Padding(5, 6, 1, 2)
+            $box.MaxLength = 0
+        }
+        $field.Frame.SetBounds($Left + $LabelWidth, $Top, $Width, $Height)
+        $box.Add_TextChanged($Changed)
+        $box.Add_KeyDown({
+            param($sender, $eventArgs)
+            # Only a text has lines.
+            if ($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter -and $sender.Tag -ne 'Text') { $eventArgs.SuppressKeyPress = $true }
+            elseif ($eventArgs.Control -and $eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::A) {
+                $sender.SelectAll()
+                $eventArgs.SuppressKeyPress = $true
+            }
+        })
+        $copy = New-SmallButton -Text $T.NumberCopy
+        $copy.AccessibleName = $T.NumberCopy + ' ' + $Entry.Title
+        $copy.Tag = $box
+        $copy.SetBounds($Left + $LabelWidth + $Width + 6, $Top, 62, 32)
+        $copy.Add_Click({ param($sender, $eventArgs) Copy-NumberField -Button $sender })
+        if ($null -ne $Entry.PSObject.Properties['Tip']) {
+            $Tips.SetToolTip($label, $Entry.Tip)
+            $Tips.SetToolTip($box, $Entry.Tip)
+        }
+        $Page.Controls.AddRange([System.Windows.Forms.Control[]]@($label, $field.Frame, $copy))
+        return $box
+    }
+
+    function Set-ChosenButton {
+        # Of a row of buttons, the one that is chosen is white on blue.
+        param($Buttons, $Chosen)
+
+        foreach ($button in $Buttons) {
+            $on = $button.Tag -eq $Chosen
+            $button.BackColor = if ($on) { $theme.Accent } else { $theme.Card }
+            $button.ForeColor = if ($on) { [System.Drawing.Color]::White } else { $theme.Accent }
+            $button.FlatAppearance.BorderColor = if ($on) { $theme.Accent } else { $theme.Border }
+            $button.FlatAppearance.MouseOverBackColor = if ($on) { $theme.AccentDark } else { $theme.AccentSoft }
+        }
+    }
+
     function New-NumberWindow {
-        # The number on the left, its bytes in a message on the right. Every field can be typed in, the others follow.
+        # Two pages. A number on the left and its bytes in a message on the right; a text and its bytes.
+        # Every field can be typed in, the others follow.
         $numberForm = New-Object System.Windows.Forms.Form
         $numberForm.Text = $T.Number
         $numberForm.Font = $fonts.Body
         $numberForm.BackColor = $theme.Page
         $numberForm.ForeColor = $theme.Text
-        $numberForm.ClientSize = New-Object System.Drawing.Size(852, 392)
+        $numberForm.ClientSize = New-Object System.Drawing.Size(852, 488)
         $numberForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
         $numberForm.MaximizeBox = $false
         $numberForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
         $numberForm.Icon = $form.Icon
         $tips = New-Object System.Windows.Forms.ToolTip
-        $controls = New-Object System.Collections.Generic.List[System.Windows.Forms.Control]
-        $fields = @{}
+        $pages = @{}
+        $notes = @{}
+        $pageButtons = @()
+        foreach ($entry in $T.NumberPages) {
+            $button = New-SmallButton -Text $entry.Title
+            $button.Tag = $entry.Page
+            $button.SetBounds(18 + 92 * $pageButtons.Count, 12, 90, 30)
+            $button.Add_Click({ param($sender, $eventArgs) Show-NumberPage -Page $sender.Tag })
+            $pageButtons += $button
+            $page = New-Object System.Windows.Forms.Panel
+            $page.SetBounds(0, 46, 852, 442)
+            $page.Visible = $false
+            $pages[$entry.Page] = $page
+            $note = New-Object System.Windows.Forms.Label
+            $note.UseMnemonic = $false
+            $page.Controls.Add($note)
+            $notes[$entry.Page] = $note
+        }
+        $numberForm.Controls.AddRange([System.Windows.Forms.Control[]](@($pageButtons) + @($pages.Values)))
+
+        # The number.
+        $page = $pages['Number']
         $caption = New-Caption -Text $T.NumberSide
-        $caption.SetBounds(18, 14, 476, 20)
-        $controls.Add($caption)
+        $caption.SetBounds(18, 8, 476, 20)
+        $page.Controls.Add($caption)
         $caption = New-Caption -Text $T.NumberBytesSide
-        $caption.SetBounds(512, 14, 322, 20)
-        $controls.Add($caption)
-        $top = 42
+        $caption.SetBounds(512, 8, 322, 20)
+        $page.Controls.Add($caption)
+        $fields = @{}
+        $top = 34
         foreach ($entry in $T.NumberFields) {
-            $ofBytes = $entry.Field -eq 'Little' -or $entry.Field -eq 'Big'
-            if ($entry.Field -eq 'Little') { $top = 42 }
-            $left = if ($ofBytes) { 512 } else { 18 }
-            $labelWidth = if ($ofBytes) { 44 } else { 108 }
-            $width = if ($ofBytes) { 210 } else { 300 }
-            $label = New-Object System.Windows.Forms.Label
-            $label.Text = $entry.Title
-            $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-            $label.SetBounds($left, $top, $labelWidth, 32)
-            $field = New-InputField
-            $field.Box.Font = $fonts.ResultCode
-            $field.Box.ImeMode = [System.Windows.Forms.ImeMode]::Disable
-            $field.Box.AccessibleName = $entry.Title
-            $field.Box.Tag = $entry.Field
-            $height = 32
-            if ($entry.Field -eq 'Binary') {
-                # Eight bytes take two lines of 32 digits.
-                $field.Box.Multiline = $true
-                $field.Box.Parent.Padding = New-Object System.Windows.Forms.Padding(5, 6, 6, 2)
-                $height = 50
-            }
-            $field.Frame.SetBounds($left + $labelWidth, $top, $width, $height)
-            $field.Box.Add_TextChanged({ param($sender, $eventArgs) Read-NumberField -Field $sender.Tag })
-            $field.Box.Add_KeyDown({
-                param($sender, $eventArgs)
-                if ($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $eventArgs.SuppressKeyPress = $true }
-                elseif ($eventArgs.Control -and $eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::A) {
-                    $sender.SelectAll()
-                    $eventArgs.SuppressKeyPress = $true
-                }
-            })
-            $copy = New-SmallButton -Text $T.NumberCopy
-            $copy.AccessibleName = $T.NumberCopy + ' ' + $entry.Title
-            $copy.Tag = $entry.Field
-            $copy.SetBounds($left + $labelWidth + $width + 6, $top, 62, 32)
-            $copy.Add_Click({ param($sender, $eventArgs) Copy-NumberField -Button $sender })
-            if ($null -ne $entry.PSObject.Properties['Tip']) {
-                $tips.SetToolTip($label, $entry.Tip)
-                $tips.SetToolTip($field.Box, $entry.Tip)
-            }
-            $fields[$entry.Field] = $field.Box
-            $controls.AddRange([System.Windows.Forms.Control[]]@($label, $field.Frame, $copy))
+            $place = @{ Page = $page; Entry = $entry; Tips = $tips; Changed = { param($sender, $eventArgs) Read-NumberField -Field $sender.Tag } }
+            # Eight bytes take two lines of 32 digits.
+            $height = if ($entry.Field -in 'Binary', 'Sign', 'Ones', 'Twos') { 50 } else { 32 }
+            if ($entry.Field -eq 'Little') { $top = 34 }
+            $fields[$entry.Field] = if ($entry.Field -in 'Little', 'Big') { New-ConverterField @place -Left 512 -Top $top -LabelWidth 44 -Width 210 -Height $height }
+                else { New-ConverterField @place -Left 18 -Top $top -LabelWidth 108 -Width 300 -Height $height }
             $top += $height + 8
         }
         $label = New-Object System.Windows.Forms.Label
         $label.Text = $T.NumberSize
         $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-        $label.SetBounds(512, 122, 44, 30)
-        $controls.Add($label)
+        $label.SetBounds(512, 114, 44, 30)
+        $page.Controls.Add($label)
         $sizes = @()
         foreach ($count in 1, 2, 4, 8) {
             $button = New-SmallButton -Text ($T.NumberSizeUnit -f $count)
             $button.Tag = $count
-            $button.SetBounds(556 + 70 * $sizes.Count, 122, 68, 30)
+            $button.SetBounds(556 + 70 * $sizes.Count, 114, 68, 30)
             $button.Add_Click({ param($sender, $eventArgs) Set-NumberSize -Size $sender.Tag })
             $sizes += $button
-            $controls.Add($button)
+            $page.Controls.Add($button)
         }
+        $notes['Number'].SetBounds(512, 152, 322, 58)
         $table = New-Object System.Windows.Forms.Panel
-        $table.SetBounds(512, 164, 322, 212)
+        $table.SetBounds(512, 212, 322, 212)
         $doubleBuffered.SetValue($table, $true, $null)
         $table.Add_Paint($byteTablePaint)
-        $controls.Add($table)
-        $note = New-Object System.Windows.Forms.Label
-        $note.SetBounds(18, 272, 476, 100)
-        $note.UseMnemonic = $false
-        $controls.Add($note)
-        $numberForm.Controls.AddRange($controls.ToArray())
+        $page.Controls.Add($table)
+
+        # The text.
+        $page = $pages['Text']
+        $label = New-Object System.Windows.Forms.Label
+        $label.Text = $T.NumberEncoding
+        $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $label.SetBounds(18, 8, 108, 30)
+        $page.Controls.Add($label)
+        $encodings = @()
+        foreach ($name in 'UTF-8', 'GBK') {
+            $button = New-SmallButton -Text $name
+            $button.Tag = $name
+            $button.SetBounds(126 + 86 * $encodings.Count, 8, 84, 30)
+            $button.Add_Click({ param($sender, $eventArgs) Set-TextEncoding -Encoding $sender.Tag })
+            $encodings += $button
+            $page.Controls.Add($button)
+        }
+        $count = New-Object System.Windows.Forms.Label
+        $count.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $count.ForeColor = $theme.Muted
+        $count.SetBounds(312, 8, 522, 30)
+        $page.Controls.Add($count)
+        $textFields = @{}
+        $top = 50
+        foreach ($entry in $T.NumberTextFields) {
+            $height = if ($entry.Field -eq 'Unicode') { 80 } else { 110 }
+            $textFields[$entry.Field] = New-ConverterField -Page $page -Entry $entry -Left 18 -Top $top -LabelWidth 108 -Width 640 -Height $height -Tips $tips -Changed {
+                param($sender, $eventArgs)
+                Read-TextField -Field $sender.Tag
+            }
+            $top += $height + 8
+        }
+        $notes['Text'].SetBounds(18, 380, 816, 54)
+
         # "Copied" stands on a button for a moment.
         $timer = New-Object System.Windows.Forms.Timer
         $timer.Interval = 1200
@@ -1734,10 +1812,13 @@ try {
         })
         return [pscustomobject]@{
             Form = $numberForm
+            Page = ''
+            Pages = $pages
+            PageButtons = $pageButtons
+            Notes = $notes
             Fields = $fields
             Sizes = $sizes
             Table = $table
-            Note = $note
             Tips = $tips
             Timer = $timer
             Copied = $null
@@ -1749,13 +1830,20 @@ try {
             # The field typed in last. It also says whether the highest bit is a sign when the size changes.
             Last = ''
             Updating = $false
+            TextFields = $textFields
+            Encodings = $encodings
+            Encoding = 'UTF-8'
+            TextLast = ''
+            Count = $count
         }
     }
 
     function Open-NumberWindow {
         if ($null -eq $state.Number) {
             $state.Number = New-NumberWindow
-            Set-NumberNote
+            Show-NumberPage -Page 'Text'
+            Set-ChosenButton -Buttons $state.Number.Encodings -Chosen $state.Number.Encoding
+            Show-NumberPage -Page 'Number'
             Update-NumberWindow
         }
         $window = $state.Number
@@ -1770,13 +1858,43 @@ try {
         $window.Form.Activate()
     }
 
-    function Set-NumberNote {
-        # What is wrong, or else how the window works.
-        param([string]$Problem = '')
+    function Show-NumberPage {
+        param([string]$Page)
 
-        $note = $state.Number.Note
-        $note.Text = if ($Problem) { $Problem } else { $T.NumberNote }
+        $window = $state.Number
+        if ($window.Page -eq $Page) { return }
+        $first = -not $window.Notes[$Page].Text
+        $window.Page = $Page
+        foreach ($name in $window.Pages.Keys) { $window.Pages[$name].Visible = $name -eq $Page }
+        Set-ChosenButton -Buttons $window.PageButtons -Chosen $Page
+        if ($first) { Set-NumberNote }
+        $window.Form.ActiveControl = if ($Page -eq 'Text') { $window.TextFields['Text'] } else { $window.Fields['Hex'] }
+    }
+
+    function Set-NumberNote {
+        # On the page in front: what is wrong, something to know about this number, or else how the page works.
+        param([string]$Problem = '', [string]$Hint = '')
+
+        $window = $state.Number
+        $note = $window.Notes[$window.Page]
+        $note.Text = if ($Problem) { $Problem } elseif ($Hint) { $Hint } else { $T.NumberNotes.($window.Page) }
         $note.ForeColor = if ($Problem) { $theme.Error } else { $theme.Muted }
+    }
+
+    function Set-ConverterTexts {
+        # Fills the boxes of a page except the one being typed in.
+        param($Boxes, $Texts, [string]$Except)
+
+        $window = $state.Number
+        $window.Updating = $true
+        try {
+            foreach ($name in $Boxes.Keys) {
+                if ($name -ne $Except) { $Boxes[$name].Text = [string]$Texts[$name] }
+            }
+        }
+        finally {
+            $window.Updating = $false
+        }
     }
 
     function Update-NumberWindow {
@@ -1785,22 +1903,9 @@ try {
 
         $window = $state.Number
         $texts = if ($null -ne $window.Bytes) { ConvertTo-NumberTexts -Bytes $window.Bytes } else { @{} }
-        $window.Updating = $true
-        try {
-            foreach ($name in $window.Fields.Keys) {
-                if ($name -ne $Except) { $window.Fields[$name].Text = [string]$texts[$name] }
-            }
-        }
-        finally {
-            $window.Updating = $false
-        }
-        foreach ($button in $window.Sizes) {
-            $chosen = $button.Tag -eq $window.Size
-            $button.BackColor = if ($chosen) { $theme.Accent } else { $theme.Card }
-            $button.ForeColor = if ($chosen) { [System.Drawing.Color]::White } else { $theme.Accent }
-            $button.FlatAppearance.BorderColor = if ($chosen) { $theme.Accent } else { $theme.Border }
-            $button.FlatAppearance.MouseOverBackColor = if ($chosen) { $theme.AccentDark } else { $theme.AccentSoft }
-        }
+        Set-ConverterTexts -Boxes $window.Fields -Texts $texts -Except $Except
+        if ($null -ne $window.Bytes -and -not $texts['Sign']) { Set-NumberNote -Hint ($T.NumberNoCodes -f $texts['Signed'], $window.Size) }
+        Set-ChosenButton -Buttons $window.Sizes -Chosen $window.Size
         $window.Table.Tag = $window.Bytes
         $window.Table.Invalidate()
     }
@@ -1810,8 +1915,9 @@ try {
 
         $window = $state.Number
         if ($null -eq $window -or $window.Updating) { return }
-        $ofBytes = $Field -eq 'Little' -or $Field -eq 'Big'
-        if (-not $ofBytes -and ($window.Last -eq 'Little' -or $window.Last -eq 'Big')) {
+        # These say themselves how many bytes they are.
+        $sized = 'Little', 'Big', 'Sign', 'Ones', 'Twos'
+        if ($Field -notin $sized -and $window.Last -in $sized) {
             # A number typed after some bytes takes as many as they were, or 4 after 3 and 8 after 5.
             $window.Chosen = @(1, 2, 4, 8 | Where-Object { $_ -ge $window.Size })[0]
         }
@@ -1833,7 +1939,7 @@ try {
             if ($window.Last) { Read-NumberField -Field $window.Last } else { Update-NumberWindow }
             return
         }
-        $resized = Resize-NumberBytes -Bytes $window.Bytes -Size $Size -Signed ($window.Last -eq 'Signed')
+        $resized = Resize-NumberBytes -Bytes $window.Bytes -Size $Size -Signed ($window.Last -in 'Signed', 'Sign', 'Ones', 'Twos')
         if ($null -eq $resized) {
             Set-NumberNote -Problem ($T.NumberNoFit -f $Size)
             return
@@ -1845,11 +1951,35 @@ try {
         Update-NumberWindow
     }
 
+    function Read-TextField {
+        param([string]$Field)
+
+        $window = $state.Number
+        if ($null -eq $window -or $window.Updating) { return }
+        $window.TextLast = $Field
+        $read = ConvertFrom-TextField -Field $Field -Text $window.TextFields[$Field].Text -Encoding $window.Encoding
+        Set-ConverterTexts -Boxes $window.TextFields -Texts (ConvertTo-TextFields -Text $read.Text -Bytes $read.Bytes) -Except $Field
+        $window.Count.Text = if ($null -eq $read.Bytes -or -not $read.Bytes.Length) { '' }
+            else {
+                ($T.NumberTextCount -f (New-Object System.Globalization.StringInfo($read.Text)).LengthInTextElements, $read.Bytes.Length) +
+                    $(if ($read.Padding) { $T.NumberTextPadding -f $read.Padding } else { '' })
+            }
+        Set-NumberNote -Problem $(if ($read.Problem) { $T.NumberProblems.($read.Problem) -f $window.Encoding, $read.Detail } else { '' })
+    }
+
+    function Set-TextEncoding {
+        param([string]$Encoding)
+
+        $window = $state.Number
+        $window.Encoding = $Encoding
+        Set-ChosenButton -Buttons $window.Encodings -Chosen $Encoding
+        if ($window.TextLast) { Read-TextField -Field $window.TextLast }
+    }
+
     function Copy-NumberField {
         param($Button)
 
-        $window = $state.Number
-        $text = $window.Fields[$Button.Tag].Text
+        $text = $Button.Tag.Text
         if (-not $text) { return }
         try {
             # Another program may hold the clipboard for a moment.
@@ -1861,8 +1991,8 @@ try {
         }
         Clear-NumberCopied
         $Button.Text = $T.NumberCopied
-        $window.Copied = $Button
-        $window.Timer.Start()
+        $state.Number.Copied = $Button
+        $state.Number.Timer.Start()
     }
 
     function Clear-NumberCopied {

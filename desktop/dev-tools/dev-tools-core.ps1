@@ -1854,7 +1854,26 @@ function Get-RustDeskArguments {
 # ---------------- Number converter ----------------
 
 # A number is kept as its bytes, the lowest first, one to eight of them. Hex, Unsigned, Signed, Binary and Octal are
-# ways to write the number, Little and Big are its bytes as a message carries them.
+# ways to write the number, Little and Big are its bytes as a message carries them. Sign, Ones and Twos are the three
+# codes of a signed number: sign and magnitude, ones' complement, and two's complement, which is what the bytes hold.
+
+function ConvertFrom-ByteText {
+    # Bytes written in hex, with or without anything between them: 38 FF, 0x38,0xFF, 38-FF, \x38\xFF, 38FF.
+    param([AllowEmptyString()][string]$Text)
+
+    $result = [pscustomobject]@{ Bytes = [byte[]]@(); Problem = '' }
+    # Full-width characters of a Chinese input method count as plain ones.
+    $clean = $Text.Normalize([Text.NormalizationForm]::FormKC) -replace '\u2212', '-' -replace '\\x|\b0x', ' '
+    if ($clean -match '[^0-9A-Fa-f\s,;:\-\[\](){}]') { $result.Problem = 'Bytes'; return $result }
+    # A digit on its own is a byte below 16.
+    $clean = $clean -replace '(?<![0-9A-Fa-f])[0-9A-Fa-f](?![0-9A-Fa-f])', '0$0'
+    if ($clean -match '(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2})*[0-9A-Fa-f](?![0-9A-Fa-f])') { $result.Problem = 'HalfByte'; return $result }
+    $digits = $clean -replace '[^0-9A-Fa-f]', ''
+    $bytes = New-Object byte[] ($digits.Length / 2)
+    for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($digits.Substring($i * 2, 2), 16) }
+    $result.Bytes = $bytes
+    return $result
+}
 
 function Resize-NumberBytes {
     # The same number in Size bytes; nothing when it does not fit. Signed: the highest bit is the sign.
@@ -1870,37 +1889,64 @@ function Resize-NumberBytes {
     return , $resized
 }
 
+function Switch-NumberBits {
+    # Turns every bit over but the highest, the sign.
+    param([byte[]]$Bytes)
+
+    $turned = New-Object byte[] $Bytes.Length
+    for ($i = 0; $i -lt $Bytes.Length; $i++) { $turned[$i] = $Bytes[$i] -bxor $(if ($i -eq $Bytes.Length - 1) { 0x7F } else { 0xFF }) }
+    return , $turned
+}
+
+function ConvertTo-BitText {
+    # The bits of a number, the highest first, in groups of four.
+    param([byte[]]$Bytes)
+
+    $bits = @($Bytes | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0').Insert(4, ' ') })
+    return $bits[($bits.Length - 1)..0] -join ' '
+}
+
 function ConvertFrom-NumberText {
-    # What was typed in one of the seven fields. A number takes Size bytes, or the next of 2, 4 and 8 that holds it;
-    # bytes are as many as were typed. Problem names what is wrong. Nothing typed yet: neither bytes nor a problem.
+    # What was typed in one of the ten fields. A number takes Size bytes, or the next of 2, 4 and 8 that holds it;
+    # bytes are as many as were typed, and a code takes the bytes its digits fill. Problem names what is wrong. Nothing typed yet: neither bytes nor a problem.
     param([string]$Field, [AllowEmptyString()][string]$Text, [int]$Size = 1)
 
     $result = [pscustomobject]@{ Bytes = $null; Problem = ''; Count = 0 }
-    # Full-width characters of a Chinese input method count as plain ones, the minus sign of web pages as a hyphen.
-    $clean = $Text.Normalize([Text.NormalizationForm]::FormKC) -replace '\u2212', '-'
-
     if ($Field -eq 'Little' -or $Field -eq 'Big') {
-        $digits = ''
-        $half = $false
-        foreach ($part in (($clean -replace '\\x|\b0x', ' ') -split '[\s,;:\-\[\](){}]+')) {
-            if (-not $part) { continue }
-            if ($part -notmatch '^[0-9A-Fa-f]+$') { $result.Problem = 'Bytes'; return $result }
-            if ($part.Length -eq 1) { $part = '0' + $part }
-            if ($part.Length % 2) { $half = $true }
-            $digits += $part
-        }
-        if ($half) { $result.Problem = 'HalfByte'; return $result }
-        $result.Count = $digits.Length / 2
+        $read = ConvertFrom-ByteText -Text $Text
+        $result.Problem = $read.Problem
+        if ($read.Problem) { return $result }
+        $result.Count = $read.Bytes.Length
         if ($result.Count -gt 8) { $result.Problem = 'ManyBytes'; return $result }
         if ($result.Count -eq 0) { return $result }
-        $bytes = New-Object byte[] $result.Count
-        for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($digits.Substring($i * 2, 2), 16) }
-        if ($Field -eq 'Big') { [Array]::Reverse($bytes) }
-        $result.Bytes = $bytes
+        if ($Field -eq 'Big') { [Array]::Reverse($read.Bytes) }
+        $result.Bytes = $read.Bytes
         return $result
     }
 
-    $clean = $clean -replace '[\s_,]', ''
+    # Full-width characters of a Chinese input method count as plain ones, the minus sign of web pages as a hyphen.
+    $clean = $Text.Normalize([Text.NormalizationForm]::FormKC) -replace '\u2212', '-' -replace '[\s_,]', ''
+    if ($Field -eq 'Sign' -or $Field -eq 'Ones' -or $Field -eq 'Twos') {
+        $clean = $clean -replace '^0b', ''
+        if (-not $clean) { return $result }
+        if ($clean -notmatch '^[01]+$') { $result.Problem = 'Binary'; return $result }
+        if ($clean.Length -gt 64) { $result.Problem = 'Large'; return $result }
+        $bytes = New-Object byte[] ([int][Math]::Ceiling($clean.Length / 8))
+        $clean = $clean.PadLeft($bytes.Length * 8, '0')
+        for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($clean.Substring($clean.Length - 8 * ($i + 1), 8), 2) }
+        if ($clean[0] -eq '1' -and $Field -ne 'Twos') {
+            # Negative: the ones' complement is the magnitude with every bit but the sign turned over, one more is the two's.
+            if ($Field -eq 'Sign') { $bytes = Switch-NumberBits -Bytes $bytes }
+            for ($i = 0; $i -lt $bytes.Length; $i++) {
+                if ($bytes[$i] -lt 0xFF) { $bytes[$i]++; break }
+                $bytes[$i] = 0
+            }
+        }
+        $result.Bytes = $bytes
+        $result.Count = $bytes.Length
+        return $result
+    }
+
     $negative = $clean -match '^-'
     $clean = $clean -replace '^[+-]', ''
     $kind = switch ($Field) {
@@ -1939,21 +1985,149 @@ function ConvertFrom-NumberText {
 }
 
 function ConvertTo-NumberTexts {
-    # The seven ways to write a number, by the name of the field.
+    # The ten ways to write a number, by the name of the field. The lowest number of a size, such as -128 in one byte,
+    # has a two's complement only; Sign and Ones are empty then.
     param([byte[]]$Bytes)
 
     $plain = Resize-NumberBytes -Bytes $Bytes -Size 8 -Signed $false
     $signed = Resize-NumberBytes -Bytes $Bytes -Size 8 -Signed $true
     $little = @($Bytes | ForEach-Object { $_.ToString('X2') })
     $big = @($little[($little.Length - 1)..0])
-    $bits = @($Bytes | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0').Insert(4, ' ') })
+    $binary = ConvertTo-BitText -Bytes $Bytes
+    $sign = $binary
+    $ones = $binary
+    if ($Bytes[$Bytes.Length - 1] -ge 0x80) {
+        $sign = ''
+        $ones = ''
+        $less = [byte[]]$Bytes.Clone()
+        for ($i = 0; $i -lt $less.Length; $i++) {
+            if ($less[$i] -gt 0) { $less[$i]--; break }
+            $less[$i] = 0xFF
+        }
+        if ($less[$less.Length - 1] -ge 0x80) {
+            $ones = ConvertTo-BitText -Bytes $less
+            $sign = ConvertTo-BitText -Bytes (Switch-NumberBits -Bytes $less)
+        }
+    }
     return @{
         Hex = $big -join ''
         Unsigned = [BitConverter]::ToUInt64($plain, 0).ToString([Globalization.CultureInfo]::InvariantCulture)
         Signed = [BitConverter]::ToInt64($signed, 0).ToString([Globalization.CultureInfo]::InvariantCulture)
-        Binary = $bits[($bits.Length - 1)..0] -join ' '
+        Binary = $binary
         Octal = [Convert]::ToString([BitConverter]::ToInt64($plain, 0), 8)
         Little = $little -join ' '
         Big = $big -join ' '
+        Sign = $sign
+        Ones = $ones
+        Twos = $binary
+    }
+}
+
+# ---------------- Text converter ----------------
+
+# A text, its bytes in UTF-8 or GBK, and the same text with \u for everything that is not plain ASCII. A text box cannot
+# hold control characters: they are shown as their pictures (U+2400 and on), and the line break, 0A, as a new line.
+
+function Get-ConverterEncoding {
+    # Text it has no bytes for is an error; so are bytes that are no text, unless Lenient: they become U+FFFD.
+    param([string]$Encoding, [switch]$Lenient)
+
+    $broken = if ($Lenient) { New-Object Text.DecoderReplacementFallback([string][char]0xFFFD) } else { New-Object Text.DecoderExceptionFallback }
+    return [Text.Encoding]::GetEncoding($(if ($Encoding -eq 'GBK') { 936 } else { 65001 }), (New-Object Text.EncoderExceptionFallback), $broken)
+}
+
+function Read-ConverterBytes {
+    # The text of the first Length bytes; nothing when they are no text in this encoding.
+    param([byte[]]$Bytes, [int]$Length, [string]$Encoding)
+
+    try { $text = (Get-ConverterEncoding -Encoding $Encoding).GetString($Bytes, 0, $Length) }
+    catch { return }
+    # Windows reads bytes GBK has no character for, such as FF, as characters for private use.
+    if ($Encoding -eq 'GBK' -and $text -match '[\uE000-\uF8FF]') { return }
+    return $text
+}
+
+function ConvertFrom-TextField {
+    # What was typed as Text, Bytes or Unicode. Text and Bytes are what it means, Bytes nothing when the encoding lacks a
+    # character. Problem names what is wrong, Detail the character; Padding counts the zero bytes left out at the end.
+    param([string]$Field, [AllowEmptyString()][string]$Text, [string]$Encoding = 'UTF-8')
+
+    $result = [pscustomobject]@{ Text = ''; Bytes = $null; Problem = ''; Detail = ''; Padding = 0 }
+    if ($Field -eq 'Bytes') {
+        $read = ConvertFrom-ByteText -Text $Text
+        $result.Problem = $read.Problem
+        if ($read.Problem) { return $result }
+        $result.Bytes = $read.Bytes
+        # Fields of a fixed length are filled up with zeros in messages.
+        $length = $read.Bytes.Length
+        while ($length -gt 0 -and $read.Bytes[$length - 1] -eq 0) { $length-- }
+        $result.Padding = $read.Bytes.Length - $length
+        $known = Read-ConverterBytes -Bytes $read.Bytes -Length $length -Encoding $Encoding
+        if ($null -eq $known) {
+            $known = (Get-ConverterEncoding -Encoding $Encoding -Lenient).GetString($read.Bytes, 0, $length)
+            if ($Encoding -eq 'GBK') { $known = $known -replace '[\uE000-\uF8FF]', [string][char]0xFFFD }
+            # Detail is the other encoding, which may be the right one.
+            $result.Detail = if ($Encoding -eq 'GBK') { 'UTF-8' } else { 'GBK' }
+            $other = Read-ConverterBytes -Bytes $read.Bytes -Length $length -Encoding $result.Detail
+            $result.Problem = if ($null -ne $other) { 'OtherText' } else { 'NotText' }
+        }
+        $result.Text = $known
+        return $result
+    }
+
+    $plain = $Text -replace "`r`n", "`n"
+    if ($Field -eq 'Unicode') {
+        if ($plain -match '\\u(?![0-9A-Fa-f]{4})') { $result.Problem = 'Unicode'; return $result }
+        $built = New-Object Text.StringBuilder
+        # Every second part is the four digits of a character.
+        $parts = [regex]::Split($plain, '\\u([0-9A-Fa-f]{4})')
+        for ($i = 0; $i -lt $parts.Length; $i++) {
+            [void]$built.Append($(if ($i % 2) { [char][Convert]::ToInt32($parts[$i], 16) } else { $parts[$i] }))
+        }
+        $result.Text = $built.ToString()
+    }
+    else {
+        $result.Text = [regex]::Replace($plain, '[\u2400-\u241F\u2421]', {
+            param($match)
+            $code = [int]$match.Value[0] - 0x2400
+            [string][char]$(if ($code -eq 0x21) { 0x7F } else { $code })
+        })
+    }
+    try { $result.Bytes = (Get-ConverterEncoding -Encoding $Encoding).GetBytes($result.Text) }
+    catch {
+        $lost = $_.Exception.GetBaseException()
+        if ($lost -isnot [Text.EncoderFallbackException]) { throw }
+        if ($lost.IsUnknownSurrogate()) {
+            $result.Problem = 'NoCharacter'
+            $result.Detail = [string]$lost.CharUnknownHigh + $lost.CharUnknownLow
+        }
+        else {
+            $result.Problem = if ([char]::IsSurrogate($lost.CharUnknown)) { 'HalfCharacter' } else { 'NoCharacter' }
+            $result.Detail = [string]$lost.CharUnknown
+        }
+    }
+    return $result
+}
+
+function ConvertTo-TextFields {
+    # The three ways to write a text, by the name of the field.
+    param([AllowEmptyString()][string]$Text, [AllowNull()][byte[]]$Bytes)
+
+    $built = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $code = [int]$Text[$i]
+        # A backslash before a u would read as the start of a character.
+        $escape = $code -lt 0x20 -or $code -gt 0x7E -or ($code -eq 0x5C -and $i + 1 -lt $Text.Length -and $Text[$i + 1] -ceq 'u')
+        [void]$built.Append($(if ($escape) { '\u' + $code.ToString('x4') } else { $Text[$i] }))
+    }
+    $shown = [regex]::Replace($Text, '[\x00-\x08\x0B-\x1F\x7F]', {
+        param($match)
+        $code = [int]$match.Value[0]
+        [string][char](0x2400 + $(if ($code -eq 0x7F) { 0x21 } else { $code }))
+    })
+    return @{
+        Text = $shown -replace "`n", "`r`n"
+        Bytes = if ($null -ne $Bytes -and $Bytes.Length) { [BitConverter]::ToString($Bytes) -replace '-', ' ' } else { '' }
+        Unicode = $built.ToString()
     }
 }

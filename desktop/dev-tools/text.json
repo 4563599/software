@@ -424,8 +424,12 @@
   "ScreenProgramMissing": "没有找到电脑屏幕程序（desktop-screen.exe），请重新安装桌面小工具",
   "ScreenProgramFailed": "没有打开：{0}",
   "Number": "进制转换",
-  "NumberHint": "数字和报文字节互相换算：十六、十、二、八进制，大端和小端，有符号和无符号",
-  "NumberSide": "数字",
+  "NumberHint": "数字、字符串和报文字节互相换算：各种进制，原码、反码、补码，大端和小端，UTF-8 和 GBK",
+  "NumberPages": [
+    { "Page": "Number", "Title": "数字" },
+    { "Page": "Text", "Title": "字符串" }
+  ],
+  "NumberSide": "同一个数的几种写法",
   "NumberBytesSide": "报文里的字节",
   "NumberFields": [
     { "Field": "Hex", "Title": "十六进制" },
@@ -433,6 +437,9 @@
     { "Field": "Signed", "Title": "十进制（有符号）" },
     { "Field": "Binary", "Title": "二进制" },
     { "Field": "Octal", "Title": "八进制" },
+    { "Field": "Sign", "Title": "原码", "Tip": "最高位是符号，1 表示负数，后面是数值本身\n写 8 位就是 1 字节，写 16 位就是 2 字节" },
+    { "Field": "Ones", "Title": "反码", "Tip": "正数和原码一样；负数的符号位不变，其他位 0 和 1 对调\n写 8 位就是 1 字节，写 16 位就是 2 字节" },
+    { "Field": "Twos", "Title": "补码", "Tip": "正数和原码一样；负数是反码加 1，电脑和报文里的负数就是这样存的\n写 8 位就是 1 字节，写 16 位就是 2 字节" },
     { "Field": "Little", "Title": "小端", "Tip": "低位在前，蓝牙协议里的多字节数值是这样放的" },
     { "Field": "Big", "Title": "大端", "Tip": "高位在前，和十六进制写出来的顺序一样" }
   ],
@@ -443,7 +450,19 @@
   "NumberSizeUnit": "{0} 字节",
   "NumberColumns": [ "小端顺序", "十进制", "二进制", "字符" ],
   "NumberByte": "{0}：{1}",
-  "NumberNote": "改任何一个框，其他框都跟着变。\n有符号按右边的长度算：FF 是 1 字节时等于 -1，2 字节时等于 255。",
+  "NumberEncoding": "编码",
+  "NumberTextFields": [
+    { "Field": "Text", "Title": "文字" },
+    { "Field": "Bytes", "Title": "十六进制字节" },
+    { "Field": "Unicode", "Title": "Unicode 写法", "Tip": "英文和数字不变，其他字写成 \\u 加 4 位十六进制，代码和 JSON 里常见" }
+  ],
+  "NumberTextCount": "{0} 个字符，{1} 个字节",
+  "NumberTextPadding": "，末尾的 {0} 个 00 是补位，没有显示在文字里",
+  "NumberNotes": {
+    "Number": "改任何一个框，其他框都跟着变。\n有符号、原码、反码、补码都按上面的长度算：\nFF 在 1 字节里是 -1，在 2 字节里是 255。",
+    "Text": "改任何一个框，其他框都跟着变。英文和数字在 UTF-8 和 GBK 里一样，就是 ASCII 码；汉字在 UTF-8 里一般占 3 个字节，在 GBK 里占 2 个。\n换行按 0A 算。显示不出来的控制字符用小符号占位，是哪个字节看下面的十六进制。"
+  },
+  "NumberNoCodes": "{0} 是 {1} 字节里最小的数，没有原码和反码，\n长度选大一点就有了。",
   "NumberNoFit": "这个数放不进 {0} 字节",
   "NumberProblems": {
     "Hex": "十六进制只能有 0–9 和 A–F",
@@ -454,6 +473,11 @@
     "Large": "这个数太大了，最多 8 个字节",
     "Bytes": "字节只能有 0–9 和 A–F，例如 38 FF",
     "HalfByte": "每个字节要两位，现在少一位",
-    "ManyBytes": "最多 8 个字节，现在有 {0} 个，请只贴要看的那几个"
+    "ManyBytes": "最多 8 个字节，现在有 {0} 个，请只贴要看的那几个",
+    "Unicode": "每个 \\u 后面要有 4 位十六进制，例如 \\u4f60",
+    "NotText": "有些字节不是 {0} 的字，在文字里显示成 �",
+    "OtherText": "这些字节不全是 {0} 的字，换成 {1} 试试",
+    "NoCharacter": "{0} 里没有“{1}”这个字，换成 UTF-8 就有",
+    "HalfCharacter": "表情这类字要两个 \\u 连着写，现在只有一半"
   }
 }

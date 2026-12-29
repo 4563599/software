@@ -1309,6 +1309,63 @@ foreach($case in @(
  $shown=& $numberShow $case[0] $case[1] $case[2]
  if($shown -cne $case[3]){throw "Number converter: '$($case[1])' as $($case[0]) in $($case[2]) bytes gave '$shown', not '$($case[3])'."}
 }
+# Sign and magnitude, ones' and two's complement: read from each of the three, in the bytes their digits fill.
+$codeShow={param($Field,$Text,$Size)
+ $read=ConvertFrom-NumberText -Field $Field -Text $Text -Size $Size
+ if($read.Problem){return "$($read.Problem):$($read.Count)"}
+ if($null -eq $read.Bytes){return ''}
+ $texts=ConvertTo-NumberTexts -Bytes $read.Bytes
+ return (@('Signed','Hex','Sign','Ones','Twos')|ForEach-Object{$texts[$_]}) -join '|'
+}
+$codes5='-5|FB|1000 0101|1111 1010|1111 1011'
+$codes200='-200|FF38|1000 0000 1100 1000|1111 1111 0011 0111|1111 1111 0011 1000'
+$codes256='-256|FF00|1000 0001 0000 0000|1111 1110 1111 1111|1111 1111 0000 0000'
+$codesZero='0|00|0000 0000|0000 0000|0000 0000'
+foreach($case in @(
+ @('Signed','-5',1,$codes5),@('Sign','1000 0101',2,$codes5),@('Ones','11111010',8,$codes5),@('Twos','0b1111_1011',4,$codes5),@('Signed','5',1,'5|05|0000 0101|0000 0101|0000 0101'),@('Sign','101',2,'5|05|0000 0101|0000 0101|0000 0101'),
+ @('Signed','-200',2,$codes200),@('Sign','1000000011001000',1,$codes200),@('Ones','1111111100110111',1,$codes200),@('Twos','1111111100111000',1,$codes200),
+ @('Signed','-256',2,$codes256),@('Sign','1000000100000000',1,$codes256),@('Ones','1111111011111111',1,$codes256),
+ # Both have a second way to write zero. The lowest number has neither code.
+ @('Sign','10000000',1,$codesZero),@('Ones','11111111',1,$codesZero),@('Signed','-128',1,'-128|80|||1000 0000'),@('Signed','-128',2,'-128|FF80|1000 0000 1000 0000|1111 1111 0111 1111|1111 1111 1000 0000'),
+ @('Twos',('1'+'0'*63),1,('-9223372036854775808|8000000000000000|||1000 '+((@('0000')*15) -join ' '))),@('Sign',('1'*17),1,'131071|01FFFF|0000 0001 1111 1111 1111 1111|0000 0001 1111 1111 1111 1111|0000 0001 1111 1111 1111 1111'),
+ @('Sign','102',1,'Binary:0'),@('Ones','-1',1,'Binary:0'),@('Twos',('1'*65),1,'Large:0'),@('Sign','',1,'')
+)){
+ $shown=& $codeShow $case[0] $case[1] $case[2]
+ if($shown -cne $case[3]){throw "Number converter: '$($case[1])' as $($case[0]) in $($case[2]) bytes gave '$shown', not '$($case[3])'."}
+}
+# Text converter: text, its bytes and its \u form, each read from the other two. <n> stands for a new line, <0D> for the picture of 0D.
+$textShow={param($Field,$Text,$Encoding)
+ $read=ConvertFrom-TextField -Field $Field -Text $Text -Encoding $Encoding
+ $shown=ConvertTo-TextFields -Text $read.Text -Bytes $read.Bytes
+ $back=[regex]::Replace($shown.Text.Replace("`r`n",'<n>'),'[\u2400-\u2421]',{param($match) '<'+([int]$match.Value[0]-0x2400).ToString('X2')+'>'})
+ return "$back|$($shown.Bytes)|$($shown.Unicode)|$($read.Problem)$($read.Detail)|$($read.Padding)"
+}
+$smile=[char]::ConvertFromUtf32(0x1F600)
+$broken=[string][char]0xFFFD
+$hello='你好 A1|E4 BD A0 E5 A5 BD 20 41 31|\u4f60\u597d A1||0'
+$helloGbk='你好 A1|C4 E3 BA C3 20 41 31|\u4f60\u597d A1||0'
+foreach($case in @(
+ @('Text','你好 A1','UTF-8',$hello),@('Bytes','E4BDA0E5A5BD204131','UTF-8',$hello),@('Unicode','\u4F60\u597d A1','UTF-8',$hello),
+ @('Text','你好 A1','GBK',$helloGbk),@('Bytes','0xC4,0xE3,0xBA,0xC3,0x20,0x41,0x31','GBK',$helloGbk),@('Unicode','你\u597d \u00411','GBK',$helloGbk),
+ @('Text','','UTF-8','||||0'),@('Bytes',' ','GBK','||||0'),
+ # Zeros at the end fill a field up, a zero between is shown.
+ @('Bytes','53 4E 30 31 00 00 00','UTF-8','SN01|53 4E 30 31 00 00 00|SN01||3'),@('Bytes','00','UTF-8','|00|||1'),@('Bytes','41 00 42','UTF-8','A<00>B|41 00 42|A\u0000B||0'),
+ @('Text',('A'+[char]0x2400+'B'),'UTF-8','A<00>B|41 00 42|A\u0000B||0'),@('Text',('A'+[char]0x2421),'UTF-8','A<21>|41 7F|A\u007f||0'),
+ # Enter is 0A; 0D keeps its place.
+ @('Text',"A`r`nB",'UTF-8','A<n>B|41 0A 42|A\u000aB||0'),@('Bytes','41 0D 0A 09 42','UTF-8',"A<0D><n>`tB|41 0D 0A 09 42|A\u000d\u000a\u0009B||0"),@('Text',('A'+[char]0x240D+"`r`n"),'UTF-8','A<0D><n>|41 0D 0A|A\u000d\u000a||0'),
+ @('Text',$smile,'UTF-8',"$smile|F0 9F 98 80|\ud83d\ude00||0"),@('Unicode','\uD83D\uDE00','UTF-8',"$smile|F0 9F 98 80|\ud83d\ude00||0"),@('Text',$smile,'GBK',"$smile||\ud83d\ude00|NoCharacter$smile|0"),
+ @('Text','한','GBK','한||\ud55c|NoCharacter한|0'),
+ # Bytes that are no text, and those that are text in the other encoding.
+ @('Bytes','C4 E3 BA C3','UTF-8',"$($broken*3)|C4 E3 BA C3|\ufffd\ufffd\ufffd|OtherTextGBK|0"),@('Bytes','41 FF','UTF-8',"A$broken|41 FF|A\ufffd|NotTextGBK|0"),@('Bytes','41 FF','GBK',"A$broken|41 FF|A\ufffd|NotTextUTF-8|0"),@('Bytes','E4 BD A0','GBK',"浣$broken|E4 BD A0|\u6d63\ufffd|OtherTextUTF-8|0"),
+ @('Bytes','4','UTF-8','<04>|04|\u0004||0'),@('Bytes','414','UTF-8','|||HalfByte|0'),@('Bytes','4G','UTF-8','|||Bytes|0'),@('Unicode','\u4f6','UTF-8','|||Unicode|0'),
+ # A backslash and a u that were typed as such.
+ @('Text','C:\user \n','UTF-8','C:\user \n|43 3A 5C 75 73 65 72 20 5C 6E|C:\u005cuser \n||0'),@('Unicode','C:\u005cuser \n','UTF-8','C:\user \n|43 3A 5C 75 73 65 72 20 5C 6E|C:\u005cuser \n||0')
+)){
+ $shown=& $textShow $case[0] $case[1] $case[2]
+ if($shown -cne $case[3]){throw "Text converter: '$($case[1])' as $($case[0]) in $($case[2]) gave '$shown', not '$($case[3])'."}
+}
+$half=ConvertFrom-TextField -Field 'Unicode' -Text 'A\ud83d'
+if($half.Problem -ne 'HalfCharacter' -or $null -ne $half.Bytes){throw "Text converter: half a character gave '$($half.Problem)'."}
 $sizes=@(
  @(@(0x38,0xFF),4,$true,'38 FF FF FF'),@(@(0x38,0xFF),4,$false,'38 FF 00 00'),@(@(0x10,0x27,0,0),2,$false,'10 27'),@(@(0x38,0xFF,0xFF,0xFF),2,$true,'38 FF'),
  @(@(0x38,0xFF,0xFF,0xFF),2,$false,''),@(@(0x80,0),1,$true,''),@(@(0x80,0),1,$false,'80'),@(@(0x7F,0xFF),1,$true,'')
@@ -1328,9 +1385,9 @@ $source=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\DevTools.ps1'))+[IO.F
 $missing=@([regex]::Matches($source,'\$(?:T|devToolsText)\.([A-Za-z]+)')|ForEach-Object{$_.Groups[1].Value}|Sort-Object -Unique|Where-Object{$null -eq $text.PSObject.Properties[$_]})
 if($missing.Count){throw ('Missing dev tool texts: '+($missing -join ', '))}
 $numberFields=(@($text.NumberFields)|ForEach-Object Field) -join ','
-if($numberFields -ne 'Hex,Unsigned,Signed,Binary,Octal,Little,Big'){throw "Number converter: the window has the fields $numberFields."}
+if($numberFields -ne 'Hex,Unsigned,Signed,Binary,Octal,Sign,Ones,Twos,Little,Big'){throw "Number converter: the window has the fields $numberFields."}
 $numberProblems=(@($text.NumberProblems.PSObject.Properties)|ForEach-Object Name) -join ','
-if($numberProblems -ne 'Hex,Decimal,Binary,Octal,Negative,Large,Bytes,HalfByte,ManyBytes'){throw "Number converter: there are texts for the problems $numberProblems."}
+if($numberProblems -ne 'Hex,Decimal,Binary,Octal,Negative,Large,Bytes,HalfByte,ManyBytes,Unicode,NotText,OtherText,NoCharacter,HalfCharacter'){throw "Number converter: there are texts for the problems $numberProblems."}
 
 # Labels keep their smooth edges after the taskbar icons are drawn. GDI+ decides that once for a process, so it takes a new one.
 $smooth=@'

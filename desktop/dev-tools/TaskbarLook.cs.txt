@@ -240,6 +240,10 @@ namespace Codex.DevTools
             using (var font = new Font("Segoe MDL2 Assets", glyphSize, GraphicsUnit.Pixel))
             using (var format = (StringFormat)StringFormat.GenericTypographic.Clone())
             {
+                // GDI+ reads the Windows font smoothing with the first text of the process, and only if that text leaves
+                // the hint alone. The icons are that first text: without this, every label and button after them
+                // is drawn in bare black and white pixels.
+                graphics.MeasureString(glyph, font);
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 format.FormatFlags |= StringFormatFlags.NoClip | StringFormatFlags.NoWrap;
                 for (int dx = 0; dx <= extra; dx++)

@@ -1332,4 +1332,24 @@ if($numberFields -ne 'Hex,Unsigned,Signed,Binary,Octal,Little,Big'){throw "Numbe
 $numberProblems=(@($text.NumberProblems.PSObject.Properties)|ForEach-Object Name) -join ','
 if($numberProblems -ne 'Hex,Decimal,Binary,Octal,Negative,Large,Bytes,HalfByte,ManyBytes'){throw "Number converter: there are texts for the problems $numberProblems."}
 
+# Labels keep their smooth edges after the taskbar icons are drawn. GDI+ decides that once for a process, so it takes a new one.
+$smooth=@'
+$ProgressPreference='SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+if(-not [System.Windows.Forms.SystemInformation]::IsFontSmoothingEnabled){'off';exit}
+. '{0}\csharp-loader.ps1'
+Import-CSharp -Name 'Codex.TaskbarLook' -Path '{0}\dev-tools\TaskbarLook.cs.txt' -Reference @('System.dll','System.Windows.Forms.dll','System.Drawing.dll')
+[void][Codex.DevTools.TaskbarLook]::CreateIcon([string][char]0xE90F,[System.Drawing.Color]::Blue,[System.Drawing.Color]::Navy)
+$label=New-Object System.Windows.Forms.Label
+$label.Font=New-Object System.Drawing.Font('Segoe UI',9)
+$label.Text='SOS 2358'
+$label.SetBounds(0,0,90,24)
+$picture=New-Object System.Drawing.Bitmap(90,24)
+$label.DrawToBitmap($picture,$label.Bounds)
+$colours=@(foreach($y in 0..23){foreach($x in 0..89){$picture.GetPixel($x,$y).ToArgb()}})|Sort-Object -Unique
+@($colours).Count
+'@.Replace('{0}',$root.Replace("'","''"))
+$colours=[string](& (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($smooth))))
+if($colours -ne 'off' -and [int]$colours -le 2){throw "Labels lose their smooth edges after the taskbar icons are drawn: $colours colours."}
+
 Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, offer the screen tools, convert numbers and bytes, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records, and show the shared files.'

@@ -1639,7 +1639,7 @@ try {
         $numberForm.Font = $fonts.Body
         $numberForm.BackColor = $theme.Page
         $numberForm.ForeColor = $theme.Text
-        $numberForm.ClientSize = New-Object System.Drawing.Size(810, 392)
+        $numberForm.ClientSize = New-Object System.Drawing.Size(852, 392)
         $numberForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
         $numberForm.MaximizeBox = $false
         $numberForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
@@ -1648,17 +1648,17 @@ try {
         $controls = New-Object System.Collections.Generic.List[System.Windows.Forms.Control]
         $fields = @{}
         $caption = New-Caption -Text $T.NumberSide
-        $caption.SetBounds(18, 14, 430, 20)
+        $caption.SetBounds(18, 14, 476, 20)
         $controls.Add($caption)
         $caption = New-Caption -Text $T.NumberBytesSide
-        $caption.SetBounds(470, 14, 322, 20)
+        $caption.SetBounds(512, 14, 322, 20)
         $controls.Add($caption)
         $top = 42
         foreach ($entry in $T.NumberFields) {
             $ofBytes = $entry.Field -eq 'Little' -or $entry.Field -eq 'Big'
             if ($entry.Field -eq 'Little') { $top = 42 }
-            $left = if ($ofBytes) { 470 } else { 18 }
-            $labelWidth = if ($ofBytes) { 44 } else { 62 }
+            $left = if ($ofBytes) { 512 } else { 18 }
+            $labelWidth = if ($ofBytes) { 44 } else { 108 }
             $width = if ($ofBytes) { 210 } else { 300 }
             $label = New-Object System.Windows.Forms.Label
             $label.Text = $entry.Title
@@ -1702,24 +1702,24 @@ try {
         $label = New-Object System.Windows.Forms.Label
         $label.Text = $T.NumberSize
         $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-        $label.SetBounds(470, 122, 44, 30)
+        $label.SetBounds(512, 122, 44, 30)
         $controls.Add($label)
         $sizes = @()
         foreach ($count in 1, 2, 4, 8) {
             $button = New-SmallButton -Text ($T.NumberSizeUnit -f $count)
             $button.Tag = $count
-            $button.SetBounds(514 + 70 * $sizes.Count, 122, 68, 30)
+            $button.SetBounds(556 + 70 * $sizes.Count, 122, 68, 30)
             $button.Add_Click({ param($sender, $eventArgs) Set-NumberSize -Size $sender.Tag })
             $sizes += $button
             $controls.Add($button)
         }
         $table = New-Object System.Windows.Forms.Panel
-        $table.SetBounds(470, 164, 322, 212)
+        $table.SetBounds(512, 164, 322, 212)
         $doubleBuffered.SetValue($table, $true, $null)
         $table.Add_Paint($byteTablePaint)
         $controls.Add($table)
         $note = New-Object System.Windows.Forms.Label
-        $note.SetBounds(18, 272, 430, 100)
+        $note.SetBounds(18, 272, 476, 100)
         $note.UseMnemonic = $false
         $controls.Add($note)
         $numberForm.Controls.AddRange($controls.ToArray())

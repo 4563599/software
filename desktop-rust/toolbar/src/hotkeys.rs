@@ -195,9 +195,30 @@ fn load(app: &App) -> Hotkeys {
     hotkeys
 }
 
-/// The key for a picture of the screen, as it is written on the keyboard.
-pub fn capture_key(app: &App) -> Option<String> {
-    load(app)[TOOL].map(Hotkey::text)
+/// What the menu of the bar offers: a picture of the screen always, everything else once it has a key. Each with its
+/// uses, a bit for each, and the key at the right, after a tab.
+pub fn menu(app: &App) -> Vec<(usize, String)> {
+    const CAPTURE: usize = 1 << TOOL;
+    let name = |uses: usize| {
+        let titles = NAMES.into_iter().chain(TOOLS.map(|(_, title)| title));
+        let named = titles
+            .enumerate()
+            .filter(|(index, _)| uses & 1 << index != 0);
+        named
+            .map(|(_, title)| title)
+            .collect::<Vec<_>>()
+            .join(" 和 ")
+    };
+    let mut entries: Vec<_> = groups(&load(app))
+        .into_iter()
+        .map(|(uses, hotkey)| (uses, format!("{}\t{}", name(uses), hotkey.text())))
+        .collect();
+    if entries.iter().all(|(uses, _)| *uses != CAPTURE) {
+        entries.push((CAPTURE, name(CAPTURE)));
+    }
+    // The tools come first, as in the window for the keys, then the programs.
+    entries.sort_by_key(|(uses, _)| (*uses < CAPTURE, *uses));
+    entries
 }
 
 fn store(app: &App, hotkeys: &Hotkeys) -> io::Result<()> {
@@ -269,10 +290,25 @@ pub fn save(app: &App, hotkeys: Hotkeys) -> Result<(), String> {
 
 static THREAD: AtomicU32 = AtomicU32::new(0);
 const CHOOSE: u32 = WM_APP + 1;
+const USE: u32 = WM_APP + 2;
 
 /// Opens the window for choosing the keys.
 pub fn choose() {
     unsafe { PostThreadMessageW(THREAD.load(SeqCst), CHOOSE, 0, 0) };
+}
+
+/// Does what the key does, for a choice in the menu.
+pub fn chosen(uses: usize) {
+    unsafe { PostThreadMessageW(THREAD.load(SeqCst), USE, uses, 0) };
+}
+
+/// `menu` says that it was chosen in a menu.
+fn act(app: &App, uses: usize, menu: bool) {
+    if uses < 1 << TOOL {
+        programs::toggle(uses);
+    } else {
+        actions::screen(app, uses.trailing_zeros() as usize - TOOL, menu);
+    }
 }
 
 pub fn start(app: App) {
@@ -291,11 +327,8 @@ pub fn start(app: App) {
         }
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             match message.message {
-                WM_HOTKEY if message.wParam >= 1 << TOOL => {
-                    let tool = message.wParam.trailing_zeros() as usize - TOOL;
-                    actions::screen(&app, tool, false);
-                }
-                WM_HOTKEY => programs::toggle(message.wParam),
+                WM_HOTKEY => act(&app, message.wParam, false),
+                USE if message.hwnd.is_null() => act(&app, message.wParam, true),
                 CHOOSE if message.hwnd.is_null() => settings::open(&app),
                 _ if settings::took(&message) => {}
                 _ => {
@@ -394,7 +427,6 @@ mod tests {
         let app = crate::app::test("hotkeys");
         let none = keys([]);
         assert_eq!(load(&app), none);
-        assert_eq!(capture_key(&app), None);
         let combination = Some(hotkey(MOD_CONTROL | MOD_ALT, VK_C));
         let each = [VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6].map(|key| Some(hotkey(0, key)));
         for hotkeys in [
@@ -435,6 +467,49 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_shows_what_has_a_key() {
+        let app = crate::app::test("menu");
+        let alt = |key| Some(hotkey(MOD_ALT, key));
+        let capture = 1 << TOOL;
+        for (hotkeys, shown) in [
+            (keys([]), vec![(capture, "截屏")]),
+            (
+                keys([alt(VK_C), None, None, alt(VK_F2)]),
+                vec![
+                    (capture, "截屏"),
+                    (capture << 1, "屏幕取色\tAlt + F2"),
+                    (1, "Claude\tAlt + C"),
+                ],
+            ),
+            (
+                [VK_C, VK_D, VK_F1, VK_F2, VK_F3, VK_F5].map(alt),
+                vec![
+                    (capture, "截屏\tAlt + F1"),
+                    (capture << 1, "屏幕取色\tAlt + F2"),
+                    (capture << 2, "量尺寸\tAlt + F3"),
+                    (capture << 3, "提取文字\tAlt + F5"),
+                    (1, "Claude\tAlt + C"),
+                    (2, "Codex\tAlt + D"),
+                ],
+            ),
+            // One key opens both, and so does one line of the menu.
+            (
+                keys([alt(VK_C), alt(VK_C)]),
+                vec![(capture, "截屏"), (3, "Claude 和 Codex\tAlt + C")],
+            ),
+        ] {
+            store(&app, &hotkeys).unwrap();
+            let entries = menu(&app);
+            let entries: Vec<_> = entries
+                .iter()
+                .map(|(uses, text)| (*uses, text.as_str()))
+                .collect();
+            assert_eq!(entries, shown);
+        }
+        fs::remove_dir_all(&app.data).unwrap();
+    }
+
+    #[test]
     fn a_key_another_program_has_is_not_taken() {
         let app = crate::app::test("taken");
         let all = MOD_WIN | MOD_SHIFT | MOD_ALT | MOD_CONTROL;
@@ -470,7 +545,6 @@ mod tests {
         assert_eq!(save(&app, last), Ok(()));
         assert!(ours.problem().is_some());
         assert_eq!(save(&app, keys([Some(theirs), None, Some(ours)])), Ok(()));
-        assert_eq!(capture_key(&app), Some(ours.text()));
         assert!(ours.problem().is_some());
         pause();
         fs::remove_dir_all(&app.data).unwrap();

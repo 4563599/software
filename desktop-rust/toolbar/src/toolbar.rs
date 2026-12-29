@@ -286,16 +286,18 @@ pub fn tell(text: &str) {
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &note) };
 }
 
+/// The choices of the menu that have a key begin here; their uses are added.
+const USES: usize = 100;
+
 unsafe fn popup(bar: &Bar) -> i32 {
     let (win, app) = (bar.win, &bar.app);
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return 0;
     }
-    // After a tab the key stands at the right.
-    let key = hotkeys::capture_key(app).map(|key| format!("\t{key}"));
-    let label = format!("截屏{}", key.unwrap_or_default());
-    AppendMenuW(menu, MF_STRING, 7, wide(&label).as_ptr());
+    for (uses, label) in hotkeys::menu(app) {
+        AppendMenuW(menu, MF_STRING, USES + uses, wide(&label).as_ptr());
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     for (id, label) in [(1, "退出 T 笔记"), (2, "退出开发工具")] {
         let flags = if actions::window(app, id == 1).is_null() {
@@ -662,8 +664,11 @@ impl Bar {
                             self.save();
                         }
                         6 => hotkeys::choose(),
-                        7 => actions::screen(&self.app, 0, true),
-                        _ => {}
+                        action => {
+                            if let Some(uses) = (action as usize).checked_sub(USES) {
+                                hotkeys::chosen(uses);
+                            }
+                        }
                     }
                 }
                 WM_LBUTTONDOWN if accept_press(busy, self.ended, time) => {

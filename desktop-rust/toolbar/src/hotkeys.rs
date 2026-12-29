@@ -1,5 +1,5 @@
-//! Keys that work in all of Windows: one opens Claude or puts it away, another one does so with Codex, and one takes
-//! a picture of the screen.
+//! Keys that work in all of Windows: one opens Claude or puts it away, another one does so with Codex, and the others
+//! start the tools for the screen.
 //! They have a thread of their own, so that a menu or a question of the bar does not hold them up.
 
 use crate::{
@@ -29,11 +29,23 @@ pub struct Hotkey {
     pub key: VIRTUAL_KEY,
 }
 
-/// What the keys are for, as the file calls it: first the programs, in the order of `programs::NAMES`.
-const USES: [&str; 3] = [NAMES[0], NAMES[1], "Capture"];
-/// The one for a picture of the screen.
-pub const CAPTURE: usize = NAMES.len();
-pub type Hotkeys = [Option<Hotkey>; USES.len()];
+/// The tools for the screen, as the file calls them and as the user does. In small letters the first one is what
+/// `desktop-screen.exe` is started with.
+pub const TOOLS: [(&str, &str); 4] = [
+    ("Capture", "截屏"),
+    ("Color", "屏幕取色"),
+    ("Ruler", "量尺寸"),
+    ("Text", "提取文字"),
+];
+/// Where the tools begin among the keys. The programs come before them, in the order of `programs::NAMES`.
+pub const TOOL: usize = NAMES.len();
+pub const COUNT: usize = TOOL + TOOLS.len();
+pub type Hotkeys = [Option<Hotkey>; COUNT];
+
+/// What the keys are for, as the file calls it.
+fn uses() -> impl Iterator<Item = &'static str> {
+    NAMES.into_iter().chain(TOOLS.map(|(name, _)| name))
+}
 
 const MODIFIERS: [(u32, &[VIRTUAL_KEY], &str); 4] = [
     (MOD_CONTROL, &[VK_CONTROL], "Ctrl"),
@@ -103,7 +115,7 @@ fn key_name(key: VIRTUAL_KEY) -> String {
 }
 
 /// Registered under what it is for, a bit for each. This one is only for trying.
-const TRIAL: usize = 1 << USES.len();
+const TRIAL: usize = 1 << COUNT;
 
 impl Hotkey {
     /// Such as “Ctrl + Alt + C”.
@@ -172,21 +184,24 @@ fn read(saved: &Value) -> Option<Hotkey> {
 fn load(app: &App) -> Hotkeys {
     let text = fs::read(file(app)).unwrap_or_default();
     let saved: Value = serde_json::from_slice(&text).unwrap_or_default();
-    let mut hotkeys = USES.map(|name| read(&saved[name]));
-    // A program must not come in front of the screen that is to be taken.
-    if hotkeys[..CAPTURE].contains(&hotkeys[CAPTURE]) {
-        hotkeys[CAPTURE] = None;
+    let mut hotkeys = [None; COUNT];
+    for (index, name) in uses().enumerate() {
+        let hotkey = read(&saved[name]);
+        // Only the programs may share one: nothing must come in front of the screen a tool works on.
+        if index < TOOL || !hotkeys.contains(&hotkey) {
+            hotkeys[index] = hotkey;
+        }
     }
     hotkeys
 }
 
 /// The key for a picture of the screen, as it is written on the keyboard.
 pub fn capture_key(app: &App) -> Option<String> {
-    load(app)[CAPTURE].map(Hotkey::text)
+    load(app)[TOOL].map(Hotkey::text)
 }
 
 fn store(app: &App, hotkeys: &Hotkeys) -> io::Result<()> {
-    let set = USES.iter().zip(hotkeys).filter_map(|(name, hotkey)| {
+    let set = uses().zip(hotkeys).filter_map(|(name, hotkey)| {
         let Hotkey { modifiers, key } = (*hotkey)?;
         let hotkey = json!({"Modifiers": modifiers, "Key": key});
         Some((name.to_string(), hotkey))
@@ -210,7 +225,7 @@ fn groups(hotkeys: &Hotkeys) -> Vec<(usize, Hotkey)> {
 }
 
 thread_local! {
-    static SAVED: Cell<Hotkeys> = const { Cell::new([None; USES.len()]) };
+    static SAVED: Cell<Hotkeys> = const { Cell::new([None; COUNT]) };
 }
 
 /// The keys in use. Only their thread knows them.
@@ -276,7 +291,10 @@ pub fn start(app: App) {
         }
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             match message.message {
-                WM_HOTKEY if message.wParam == 1 << CAPTURE => actions::capture(&app, false),
+                WM_HOTKEY if message.wParam >= 1 << TOOL => {
+                    let tool = message.wParam.trailing_zeros() as usize - TOOL;
+                    actions::screen(&app, tool, false);
+                }
                 WM_HOTKEY => programs::toggle(message.wParam),
                 CHOOSE if message.hwnd.is_null() => settings::open(&app),
                 _ if settings::took(&message) => {}
@@ -347,51 +365,67 @@ mod tests {
         }
     }
 
+    /// The first ones, and none for the rest.
+    fn keys<const SET: usize>(set: [Option<Hotkey>; SET]) -> Hotkeys {
+        std::array::from_fn(|index| set.get(index).copied().flatten())
+    }
+
     #[test]
     fn one_key_for_both_is_registered_once() {
         let (one, other) = (hotkey(0, VK_F8), hotkey(MOD_ALT, VK_C));
-        assert_eq!(groups(&[None, None, None]), []);
-        assert_eq!(groups(&[Some(one), None, None]), [(1, one)]);
-        assert_eq!(groups(&[None, Some(one), None]), [(2, one)]);
+        assert_eq!(groups(&keys([])), []);
+        assert_eq!(groups(&keys([Some(one)])), [(1, one)]);
+        assert_eq!(groups(&keys([None, Some(one)])), [(2, one)]);
         assert_eq!(
-            groups(&[Some(one), Some(other), None]),
+            groups(&keys([Some(one), Some(other)])),
             [(1, one), (2, other)]
         );
         assert_eq!(
-            groups(&[Some(one), Some(one), Some(other)]),
-            [(3, one), (1 << CAPTURE, other)]
+            groups(&keys([Some(one), Some(one), Some(other)])),
+            [(3, one), (1 << TOOL, other)]
         );
+        let mut last = keys([]);
+        last[COUNT - 1] = Some(one);
+        assert_eq!(groups(&last), [(TRIAL / 2, one)]);
     }
 
     #[test]
     fn saved_keys_are_read_again() {
         let app = crate::app::test("hotkeys");
-        assert_eq!(load(&app), [None; 3]);
+        let none = keys([]);
+        assert_eq!(load(&app), none);
         assert_eq!(capture_key(&app), None);
         let combination = Some(hotkey(MOD_CONTROL | MOD_ALT, VK_C));
+        let each = [VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6].map(|key| Some(hotkey(0, key)));
         for hotkeys in [
-            [combination, Some(hotkey(0, VK_F8)), None],
-            [None, combination, Some(hotkey(0, VK_SNAPSHOT))],
-            [None, None, None],
+            keys([combination, Some(hotkey(0, VK_F8))]),
+            keys([None, combination, Some(hotkey(0, VK_SNAPSHOT))]),
+            keys([combination, combination]),
+            each,
+            none,
         ] {
             store(&app, &hotkeys).unwrap();
             assert_eq!(load(&app), hotkeys);
         }
         for (text, hotkeys) in [
-            ("not json", [None; 3]),
-            ("[]", [None; 3]),
-            (r#"{"Claude":{"Modifiers":3}}"#, [None; 3]),
+            ("not json", none),
+            ("[]", none),
+            (r#"{"Claude":{"Modifiers":3}}"#, none),
             // Neither a letter alone nor a number that is no key.
-            (r#"{"Claude":{"Modifiers":0,"Key":65}}"#, [None; 3]),
-            (r#"{"Claude":{"Modifiers":3,"Key":99999}}"#, [None; 3]),
+            (r#"{"Claude":{"Modifiers":0,"Key":65}}"#, none),
+            (r#"{"Claude":{"Modifiers":3,"Key":99999}}"#, none),
             (
                 r#"{"Claude":{"Modifiers":-1,"Key":67},"Codex":{"Modifiers":3,"Key":67}}"#,
-                [None, combination, None],
+                keys([None, combination]),
             ),
-            // The picture needs a key of its own.
+            // A tool needs a key of its own.
             (
                 r#"{"Codex":{"Modifiers":3,"Key":67},"Capture":{"Modifiers":3,"Key":67}}"#,
-                [None, combination, None],
+                keys([None, combination]),
+            ),
+            (
+                r#"{"Color":{"Modifiers":3,"Key":67},"Text":{"Modifiers":3,"Key":67}}"#,
+                keys([None, None, None, combination]),
             ),
         ] {
             fs::write(file(&app), text).unwrap();
@@ -416,22 +450,26 @@ mod tests {
         assert!(wait.recv().unwrap());
         assert_eq!(ours.problem(), None);
         assert!(theirs.problem().unwrap().contains("占用"));
-        assert_eq!(save(&app, [Some(ours), None, None]), Ok(()));
-        assert!(save(&app, [Some(ours), Some(theirs), None])
+        assert_eq!(save(&app, keys([Some(ours)])), Ok(()));
+        assert!(save(&app, keys([Some(ours), Some(theirs)]))
             .unwrap_err()
             .starts_with(&theirs.text()));
         // Nothing changed, neither here nor in the file, and the first key still works.
-        assert_eq!(saved(), [Some(ours), None, None]);
-        assert_eq!(load(&app), [Some(ours), None, None]);
+        assert_eq!(saved(), keys([Some(ours)]));
+        assert_eq!(load(&app), keys([Some(ours)]));
         assert!(ours.problem().is_some());
         pause();
         assert_eq!(ours.problem(), None);
         assert_eq!(resume(), None);
         done.send(()).unwrap();
         other.join().unwrap();
-        assert_eq!(save(&app, [Some(theirs), Some(theirs), None]), Ok(()));
+        assert_eq!(save(&app, keys([Some(theirs), Some(theirs)])), Ok(()));
         assert_eq!(ours.problem(), None);
-        assert_eq!(save(&app, [Some(theirs), None, Some(ours)]), Ok(()));
+        let mut last = keys([]);
+        last[COUNT - 1] = Some(ours);
+        assert_eq!(save(&app, last), Ok(()));
+        assert!(ours.problem().is_some());
+        assert_eq!(save(&app, keys([Some(theirs), None, Some(ours)])), Ok(()));
         assert_eq!(capture_key(&app), Some(ours.text()));
         assert!(ours.problem().is_some());
         pause();

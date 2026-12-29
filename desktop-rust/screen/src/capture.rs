@@ -166,7 +166,7 @@ pub struct Capture {
     /// The picture darkened, for everything that is not chosen.
     dark: Option<Canvas>,
     /// The windows in the picture, from the front to the back. Until it begins, where they are on the screens.
-    pub windows: Vec<RECT>,
+    windows: Vec<RECT>,
     at: POINT,
     lens: Lens,
     /// What is or would be taken.
@@ -230,7 +230,7 @@ unsafe extern "system" fn add(window: HWND, list: LPARAM) -> i32 {
 }
 
 /// The windows that can be seen now, from the front to the back.
-pub fn windows() -> Vec<RECT> {
+fn windows() -> Vec<RECT> {
     let mut windows: Vec<RECT> = Vec::new();
     unsafe { EnumWindows(Some(add), &raw mut windows as LPARAM) };
     windows
@@ -900,15 +900,17 @@ impl Capture {
 }
 
 impl Tool for Capture {
+    fn before(&mut self) {
+        self.windows = windows();
+    }
+
     fn begin(&mut self, shot: &Shot) {
         let whole = shot.image.whole();
         self.dark = shot.image.cut(whole).map(|mut dark| {
             dark.tint(whole, 0, 0.45);
             dark
         });
-        if self.windows.is_empty() {
-            self.windows = windows();
-        }
+
         self.windows = take(&mut self.windows)
             .into_iter()
             .map(|window| {

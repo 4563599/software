@@ -3,7 +3,7 @@
 use crate::{
     actions,
     app::{wide, App},
-    hotkeys::{self, Hotkey, Hotkeys, CAPTURE},
+    hotkeys::{self, Hotkey, Hotkeys, COUNT, TOOL, TOOLS},
     programs::NAMES,
     toolbar,
 };
@@ -33,34 +33,49 @@ const WINDOW: PCWSTR = w!("DesktopToolsRust.Hotkeys");
 const BOX: PCWSTR = w!("DesktopToolsRust.Hotkey");
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
 
-const ABOUT: &str = "Claude 和 Codex：按一次打开或启动，再按一次收起。\n截屏：按一下，再点一个窗口或者拖一个框。\n点一下方框，再按想用的键，例如 Print Screen 或 Alt + 1。";
+const ABOUT: &str = "Claude 和 Codex：按一次打开或启动，再按一次收起。\n截屏、取色、量尺寸、提取文字：按一下就开始，按 Esc 退出。\n点一下方框，再按想用的键，例如 Print Screen 或 Alt + 1。";
 const EFFECT: &str = "设好以后，这个键在别的程序里不再起作用。";
 const TOGETHER: &str = "两个程序用同一个键，会一起打开、一起收起。";
 
 /// Left, top, width and height on a screen at 100 %.
 type Place = [i32; 4];
-const SIZE: Place = [0, 0, 440, 292];
+const SIZE: Place = [0, 0, 440, row(COUNT) + 82];
 const ABOUT_AT: Place = [18, 14, 404, 60];
-const NAMES_AT: [Place; 3] = [[18, 84, 62, 32], [18, 126, 62, 32], [18, 168, 62, 32]];
-const NOTE_AT: Place = [18, 210, 404, 36];
+const NOTE_AT: Place = [18, row(COUNT), 404, 36];
+
+/// How far down each key is.
+const fn row(index: usize) -> i32 {
+    84 + 42 * index as i32
+}
+
+/// Where it says what the key is for.
+const fn name_at(index: usize) -> Place {
+    [18, row(index), 62, 32]
+}
 
 /// The boxes for the keys, the buttons beside them, and those below, in the order Tab goes through them.
 const KEY: i32 = 10;
 const CLEAR: i32 = 20;
-const CHILDREN: [(i32, &str, Place); 8] = [
-    (KEY, "", [84, 84, 244, 32]),
-    (CLEAR, "清除", [338, 84, 84, 32]),
-    (KEY + 1, "", [84, 126, 244, 32]),
-    (CLEAR + 1, "清除", [338, 126, 84, 32]),
-    (KEY + 2, "", [84, 168, 244, 32]),
-    (CLEAR + 2, "清除", [338, 168, 84, 32]),
-    (IDOK, "保存", [228, 246, 100, 32]),
-    (IDCANCEL, "取消", [338, 246, 84, 32]),
-];
+const CHILDREN: [(i32, &str, Place); 2 * COUNT + 2] = {
+    let below = row(COUNT) + 36;
+    let mut children = [(IDOK, "保存", [228, below, 100, 32]); 2 * COUNT + 2];
+    let mut index = 0;
+    while index < COUNT {
+        let (id, top) = (index as i32, row(index));
+        children[2 * index] = (KEY + id, "", [84, top, 244, 32]);
+        children[2 * index + 1] = (CLEAR + id, "清除", [338, top, 84, 32]);
+        index += 1;
+    }
+    children[2 * COUNT + 1] = (IDCANCEL, "取消", [338, below, 84, 32]);
+    children
+};
 
 /// What stands before a box.
 fn name(index: usize) -> &'static str {
-    NAMES.get(index).copied().unwrap_or("截屏")
+    match index.checked_sub(TOOL) {
+        Some(tool) => TOOLS[tool].1,
+        None => NAMES[index],
+    }
 }
 
 const fn rgb(red: u32, green: u32, blue: u32) -> COLORREF {
@@ -209,8 +224,8 @@ impl Settings {
         let color = if problem { ERROR } else { MUTED };
         self.painted(self.window, |dc| unsafe {
             write(dc, ABOUT, self.scaled(ABOUT_AT), MUTED, DT_WORDBREAK);
-            for (index, place) in NAMES_AT.into_iter().enumerate() {
-                write(dc, name(index), self.scaled(place), TEXT, LINE);
+            for index in 0..COUNT {
+                write(dc, name(index), self.scaled(name_at(index)), TEXT, LINE);
             }
             write(dc, &note, self.scaled(NOTE_AT), color, DT_WORDBREAK);
         });
@@ -267,7 +282,7 @@ impl Settings {
         let mut chosen = self.chosen.get();
         chosen[index] = hotkey;
         self.chosen.set(chosen);
-        let together = hotkey.is_some() && index != CAPTURE && chosen[0] == chosen[1];
+        let together = hotkey.is_some() && index < TOOL && chosen[0] == chosen[1];
         self.say(if together { TOGETHER } else { EFFECT }, false);
         unsafe { InvalidateRect(self.child(KEY + index as i32), null(), 0) };
     }
@@ -285,17 +300,10 @@ impl Settings {
         let hotkey = Hotkey { modifiers, key };
         // Only the two programs may share a key.
         let same = |&other: &usize| {
-            (index == CAPTURE) != (other == CAPTURE) && self.chosen.get()[other] == Some(hotkey)
+            other != index && index.max(other) >= TOOL && self.chosen.get()[other] == Some(hotkey)
         };
-        if let Some(other) = (0..NAMES_AT.len()).find(same) {
-            let problem = format!(
-                "{} 已经给{}用了，请换一个。",
-                hotkey.text(),
-                match other {
-                    CAPTURE => "截屏".into(),
-                    _ => format!(" {} ", name(other)),
-                }
-            );
+        if let Some(other) = (0..COUNT).find(same) {
+            let problem = format!("{} 已经给“{}”用了，请换一个。", hotkey.text(), name(other));
             return self.say(&problem, true);
         }
         match hotkey.problem() {
@@ -315,7 +323,7 @@ impl Settings {
             IDCANCEL => unsafe {
                 DestroyWindow(self.window);
             },
-            _ if (CLEAR..CLEAR + NAMES_AT.len() as i32).contains(&id) => {
+            _ if (CLEAR..CLEAR + COUNT as i32).contains(&id) => {
                 self.choose((id - CLEAR) as usize, None);
                 unsafe { SetFocus(self.child(id - CLEAR + KEY)) };
             }
@@ -576,7 +584,9 @@ mod tests {
             // Never shown.
             let settings = create(&app).unwrap();
             let problem = || settings.note.borrow().1;
-            let shown = || settings.chosen.get().map(|key| key.map(Hotkey::text));
+            let all = || settings.chosen.get().map(|key| key.map(Hotkey::text));
+            // The programs and the first tool.
+            let shown = || <[_; 3]>::try_from(all()[..3].to_vec()).unwrap();
             let shift = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN];
             assert_eq!(shown(), [None, None, None]);
 
@@ -596,15 +606,28 @@ mod tests {
             press(&settings, 0, &shift, VK_F21);
             assert_eq!(settings.note.borrow().0, TOGETHER);
 
-            // The picture needs a key of its own, whichever is chosen first.
+            // A tool needs a key of its own, whichever is chosen first.
             press(&settings, 2, &shift, VK_F21);
-            assert!(problem() && settings.note.borrow().0.contains("已经给 Claude 用了"));
+            assert!(problem() && settings.note.borrow().0.contains("已经给“Claude”用了"));
             assert_eq!(shown()[2], None);
             press(&settings, 2, &shift, VK_F20);
             assert!(!problem());
             press(&settings, 1, &shift, VK_F20);
-            assert!(problem() && settings.note.borrow().0.contains("已经给截屏用了"));
+            assert!(problem() && settings.note.borrow().0.contains("已经给“截屏”用了"));
             assert_eq!(shown()[1].as_deref(), Some(long));
+            // The other tools neither.
+            let last = COUNT as i32 - 1;
+            press(&settings, last, &shift, VK_F20);
+            assert!(problem() && settings.note.borrow().0.contains("已经给“截屏”用了"));
+            press(&settings, last, &shift, VK_F19);
+            assert!(!problem());
+            press(&settings, 2, &shift, VK_F19);
+            assert!(problem() && settings.note.borrow().0.contains("已经给“提取文字”用了"));
+            // The same key once more is no conflict with itself.
+            press(&settings, last, &shift, VK_F19);
+            assert!(!problem() && all()[last as usize].is_some());
+            SendMessageW(settings.window, WM_COMMAND, (CLEAR + last) as usize, 0);
+            assert_eq!(all()[3..], [None, None, None]);
             // Windows tells of this key only when it is let go.
             let window = settings.child(KEY + 2);
             SendMessageW(window, WM_KEYUP, VK_SNAPSHOT.into(), 1 | 3 << 30);
@@ -662,7 +685,7 @@ mod tests {
         let places: Vec<_> = CHILDREN
             .iter()
             .map(|(.., place)| *place)
-            .chain(NAMES_AT)
+            .chain((0..COUNT).map(name_at))
             .chain([ABOUT_AT, NOTE_AT])
             .collect();
         for (index, one) in places.iter().enumerate() {

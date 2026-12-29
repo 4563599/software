@@ -118,6 +118,14 @@ pub fn put(owner: HWND, formats: &[(u32, Vec<u8>)]) -> bool {
     }
 }
 
+/// Waits until the screen no longer shows a window that has just gone.
+pub fn settle() {
+    unsafe {
+        DwmFlush();
+        DwmFlush();
+    }
+}
+
 /// The windows of the dev tools: put away while a tool looks at the screen, so that they do not cover it.
 pub struct Away {
     /// The first is the main window, which stays on the taskbar.
@@ -131,6 +139,11 @@ impl Away {
             windows,
             gone: Vec::new(),
         }
+    }
+
+    /// Whether there are none.
+    pub fn none(&self) -> bool {
+        self.windows.is_empty()
     }
 
     pub fn put(&mut self) {
@@ -157,10 +170,7 @@ impl Away {
             }
         }
         if any {
-            unsafe {
-                DwmFlush();
-                DwmFlush();
-            }
+            settle();
         }
     }
 

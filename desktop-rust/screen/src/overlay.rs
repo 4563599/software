@@ -47,6 +47,8 @@ pub enum Next {
 }
 
 pub trait Tool {
+    /// Right before the picture is taken.
+    fn before(&mut self) {}
     /// Before anything else, with the picture it works on.
     fn begin(&mut self, _shot: &Shot) {}
     fn input(&mut self, at: POINT, input: Input, shot: &Shot, window: HWND) -> Next;

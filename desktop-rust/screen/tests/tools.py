@@ -417,6 +417,41 @@ def ruler(stage):
     stage.tools_back()
 
 
+def keys(stage):
+    """As their keys start them: the tools stay where they are, also when something is taken once more."""
+    job = stage.start("color", tools=False)
+    click(window(OVERLAY), 400, 300)
+    card = window(CARD)
+    assert stage.copied() == "#FF6B35"
+    scale = user.GetDpiForWindow(card) / 96
+    click(card, rect(card)[2] - int(78 * scale), int(31 * scale))
+    overlay = window(OVERLAY)
+    gone(CARD)
+    click(overlay, 310, 410)
+    assert stage.copied() == "#2563EB"
+    # Another tool puts the card away, and so ends the one before.
+    other = stage.start("ruler", tools=False)
+    overlay = window(OVERLAY)
+    stage.ended(job)
+    # Pressed again, or the key of another tool, while one is open.
+    stage.ended(stage.start("ruler", tools=False))
+    stage.ended(stage.start("text", tools=False))
+    post(overlay, KEY, ord("1"))
+    click(overlay, 310, 410)
+    assert stage.copied() == "120 × 48"
+    post(overlay, KEY, ESC)
+    stage.ended(other)
+
+    job = stage.start("text", tools=False)
+    drag(window(OVERLAY), 180, 520, 899, 600)
+    card = window(CARD)
+    assert "github.com" in stage.copied()
+    post(card, CLOSE)
+    stage.ended(job)
+    assert stage.tools_seen() == [True, True]
+    stage.tools_back()
+
+
 def text(stage):
     job = stage.start("text")
     overlay = window(OVERLAY)
@@ -576,7 +611,7 @@ def main():
         os.environ["DESKTOP_SCREEN_TEST"] = str(folder)
         stage = Stage(program, folder)
         try:
-            for test in capture, color, ruler, text, pin, hosts, typing:
+            for test in capture, color, ruler, keys, text, pin, hosts, typing:
                 began = time.monotonic()
                 test(stage)
                 print(f"PASS: {test.__name__} ({time.monotonic() - began:.1f} s)")

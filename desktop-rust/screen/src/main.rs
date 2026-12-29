@@ -33,47 +33,40 @@ const NO_SHOT: &str = "没有截到屏幕的画面，请再点一次";
 
 /// Lets a tool work over all screens. The windows of the dev tools come back when the user leaves it without a result.
 fn look(tool: &mut dyn Tool, away: &mut Away) -> bool {
+    card::close_others();
+    let mut take = || {
+        tool.before();
+        Shot::take()
+    };
+    // Started by its key it has nothing to put away. Then the picture comes before the overlay, which would close an
+    // open menu.
+    let early = away.none().then(&mut take);
+    let before = unsafe { GetForegroundWindow() };
     // There already is one: this was a second click.
     let Some(overlay) = Overlay::open() else {
         return false;
     };
     away.put();
-    let Some(shot) = Shot::take() else {
+    let Some(shot) = early.unwrap_or_else(take) else {
         away.back();
         drop(overlay);
         system::problem(NO_SHOT);
         return false;
     };
     let done = overlay.run(&shot, tool);
-    if !done {
-        // Before the overlay goes, as long as this program may still bring windows to the front.
+    // Before the overlay goes, as long as this program may still bring windows to the front.
+    if away.none() {
+        // Pasting goes on where the user was.
+        unsafe { SetForegroundWindow(before) };
+    } else if !done {
         away.back();
     }
     done
 }
 
-/// `wait` is for a menu that was used to start it and is still closing.
-fn capture(tools: Vec<HWND>, wait: Option<u64>) {
+fn capture(mut away: Away) {
     let mut capture = capture::Capture::default();
-    if tools.is_empty() {
-        thread::sleep(Duration::from_millis(wait.unwrap_or_default()));
-        // Started by its key: the picture comes before the overlay, which would close an open menu.
-        card::close_others();
-        capture.windows = capture::windows();
-        let Some(shot) = Shot::take() else {
-            return system::problem(NO_SHOT);
-        };
-        let before = unsafe { GetForegroundWindow() };
-        let Some(overlay) = Overlay::open() else {
-            return;
-        };
-        overlay.run(&shot, &mut capture);
-        // Pasting goes on where the user was. Only while the overlay is there may this program say so.
-        unsafe { SetForegroundWindow(before) };
-    } else {
-        card::close_others();
-        look(&mut capture, &mut Away::new(tools));
-    }
+    look(&mut capture, &mut away);
     if let Some(taken) = capture.taken {
         taken.show();
     }
@@ -148,7 +141,13 @@ fn main() {
     let word = |place: usize| words.get(place).map(String::as_str).unwrap_or_default();
     let window = || word(1).parse::<usize>().unwrap_or_default() as HWND;
     match word(0) {
-        "capture" => capture(tools, word(1).parse().ok()),
+        "capture" => {
+            // For a menu that was used to start it and is still closing.
+            if let Ok(wait) = word(1).parse() {
+                thread::sleep(Duration::from_millis(wait));
+            }
+            capture(Away::new(tools));
+        }
         "color" => pick_color(Away::new(tools)),
         "ruler" => {
             look(&mut ruler::Ruler::default(), &mut Away::new(tools));

@@ -305,6 +305,9 @@ impl Card {
             }
             DestroyWindow(window);
             EVENTS.take();
+            if again {
+                system::settle();
+            }
             again
         }
     }
@@ -365,10 +368,13 @@ pub unsafe fn present(window: HWND, canvas: &Canvas, corner: POINT) {
 
 /// A card that is still there, from this program started earlier, makes room.
 pub fn close_others() {
-    for _ in 0..20 {
+    for turn in 0..20 {
         unsafe {
             let window = FindWindowW(CLASS, null());
             if window.is_null() {
+                if turn > 0 {
+                    system::settle();
+                }
                 return;
             }
             PostMessageW(window, WM_CLOSE, 0, 0);

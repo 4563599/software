@@ -662,7 +662,7 @@ impl Bar {
                             self.save();
                         }
                         6 => hotkeys::choose(),
-                        7 => actions::capture(&self.app, true),
+                        7 => actions::screen(&self.app, 0, true),
                         _ => {}
                     }
                 }

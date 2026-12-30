@@ -5,7 +5,8 @@
 import {derive,encrypt,decrypt,serverRecords,unb64} from './crypto.js';
 import {detectLang,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderRich,renderSite,richPaste,shortTime,tabCells} from './rich.js';
 import {entrySummary,fetchBooks,groupEntries,readBooks,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {folderLines,folderTools,inPlace,memoFolders,outside,placeOn} from './folders.js';
+import {folderTools,inPlace,memoFolders,outside,placeOn} from './folders.js';
+import {icon as noteIcon} from './noteicons.js';
 import {catalogOf,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
 
 const $=id=>document.getElementById(id);
@@ -305,7 +306,9 @@ function attachSwipe(row,main,onTap){
  main.addEventListener('pointermove',event=>{
   if(!start||event.pointerId!==start.id)return;
   const dx=event.clientX-start.x,dy=event.clientY-start.y;
-  if(!axis){if(Math.abs(dx)<8&&Math.abs(dy)<8)return;axis=Math.abs(dx)>Math.abs(dy)?'x':'y';if(axis==='x'){try{main.setPointerCapture(event.pointerId);}catch{}row.classList.add('dragging');}}
+  if(!axis){if(Math.abs(dx)<8&&Math.abs(dy)<8)return;axis=Math.abs(dx)>Math.abs(dy)?'x':'y';if(axis==='x'){moved=true;
+   // A shut row has nothing at its left: there the finger pulls the drawer out, if anything.
+   if(dx>0&&!base)axis='right';else{try{main.setPointerCapture(event.pointerId);}catch{}row.classList.add('dragging');}}}
   if(axis!=='x')return;
   moved=true;offset=Math.max(-190,Math.min(0,base+dx));main.style.transform='translateX('+offset+'px)';
  });
@@ -402,26 +405,46 @@ function renderRecords(){
  const rows=ordered().filter(([id,r])=>!r.deleted&&here(id)&&(recordFilter==='all'||r.kind===recordFilter||(recordFilter==='pinned'&&r.pinned))&&inCategory(r,recordFilter)&&matches(r,query));
  fillList('record-list',recordFilter+' '+memoAt+' '+query,rows,recordRow,query?'没有找到匹配的记录':here.folder?'这个文件夹里还没有备忘录，点右上角“＋”写一条':'暂无记录');
 }
-// ---- 备忘录 in folders with sub-folders (folders.js): a line of folders under 备忘录, then one for what is inside each
-// chosen one. `memoAt` is the place shown (placeOn); `memoFolder` is what the editor says, which counts once it was chosen
-// there.
-let memoAt='',memoFolder='',memoMoved=false;
+// ---- 备忘录 in folders with sub-folders (folders.js): a line under 备忘录 says which place is shown, and the folders are
+// a tree in the drawer at the left. `memoAt` is the place shown (placeOn), `memoFolded` are the folders folded in the tree;
+// `memoFolder` is what the editor says, which counts once it was chosen there.
+let memoAt='',memoFolder='',memoMoved=false,memoFolded=new Set();
+try{const kept=JSON.parse(localStorage.getItem('tnotes-mobile-folded')||'[]');if(Array.isArray(kept))memoFolded=new Set(kept);}catch{}
+function keepFolded(){try{localStorage.setItem('tnotes-mobile-folded',JSON.stringify([...memoFolded]));}catch{}}
 const memos=folderTools({records:()=>plain,apply:applyLocal},()=>{render();refreshSheet();},memoFolders);
-function chooseMemos(at){memoAt=at;renderRecords();$('tab-records').scrollTop=0;}
-// Draws the lines of folders and says which records belong to the chosen place.
+function chooseMemos(at){
+ recordFilter='note';memoAt=at;for(const f of memos.shelf.path(at).slice(0,-1))memoFolded.delete(f.id);keepFolded();
+ renderRecords();$('tab-records').scrollTop=0;
+}
+const folderMenu=folder=>memos.manage(folder,{added:chooseMemos,may:()=>confirm('把「'+folder.name+'」和里面的备忘录放进回收站？')});
+async function newFolder(){const id=await memos.addFolder('');if(id)chooseMemos(id);}
+// Draws the line and the open drawer, and says which records belong to the chosen place.
 function drawMemoFolders(){
- const s=memos.refresh(),box=$('memo-folders');box.hidden=recordFilter!=='note';if(box.hidden){box.replaceChildren();$('record-search').placeholder='搜索标题、正文、标签、网站';return ()=>true;}
- memoAt=placeOn(s,memoAt);const folder=s.folder(memoAt),options={added:chooseMemos,may:()=>confirm('把「'+folder.name+'」和里面的备忘录放进回收站？')};
- $('record-search').placeholder=folder?'在「'+folder.name+'」里搜索':'搜索标题、正文、标签、网站';
- const chip=(label,count,active,at)=>button({class:'chip'+(active?' active':''),'aria-pressed':String(active),onClick:()=>chooseMemos(at)},label,count?el('small',{text:String(count)}):null);
- const add=button({class:'chip more',onClick:async()=>{const id=await memos.addFolder('');if(id)chooseMemos(id);}},'＋ 文件夹');
- // The chosen folder once more goes back to the one around it.
- const lines=folderLines(s,memoAt).map(line=>line.map(({f,count,active})=>chip(f.name,count,active,f.id===memoAt?f.parent:f.id)));
- if(lines.length)lines[0].unshift(chip('全部',0,!memoAt,''),chip(outside,s.notes.filter(n=>!n.folder).length,memoAt===none,none));else lines.push([]);
- lines[0].push(add);
- box.replaceChildren(...lines.map(line=>el('nav',{class:'chips'},...line)),
-  ...(folder?[el('div',{class:'memo-place'},el('span',{text:s.pathText(memoAt)}),button({class:'text',onClick:()=>memos.manage(folder,options)},'管理文件夹'))]:[]));
+ const s=memos.refresh(),box=$('memo-folders'),shown=recordFilter==='note';memoAt=placeOn(s,memoAt);const folder=shown?s.folder(memoAt):null;
+ if(!$('drawer-layer').hidden)drawFolderTree();
+ box.hidden=!shown;$('record-search').placeholder=folder?'在「'+folder.name+'」里搜索':'搜索标题、正文、标签、网站';if(!shown){box.replaceChildren();return ()=>true;}
+ // Where there is no room for all of it, the folders around the shown one are cut short first.
+ const around=folder?.parent?s.pathText(folder.parent)+' › ':'',path=el('span',{class:'memo-path'},around?el('i',{text:around}):null,el('b',{text:folder?folder.name:memoAt===none?outside:'全部备忘录'}));
+ box.replaceChildren(button({class:'memo-at',onClick:openDrawer},noteIcon(folder?'folder-open':memoAt===none?'sticky-note':'files'),path,icon('chevron-right')),
+  ...(folder?[button({class:'text',onClick:()=>folderMenu(folder)},'管理文件夹')]:[]));
  return Object.assign(inPlace(s,memoAt),{folder});
+}
+// The tree in the drawer. A tap on a name shows that folder, on the arrow before it folds it, on “…” says what can be done.
+function drawFolderTree(){
+ const s=memos.shelf,at=recordFilter==='note'?memoAt:null,parents=[...s.folders.values()].filter(f=>s.subs(f.id).length),unfolded=parents.some(f=>!memoFolded.has(f.id));
+ const row=(place,sign,text,count,depth=0,before=null,after=null)=>{
+  const line=el('div',{class:'drawer-row'+(place===at?' active':'')},before,button({class:'drawer-name','aria-current':place===at?'true':null,onClick:()=>{chooseMemos(place);closeDrawer();}},noteIcon(sign),el('span',{text}),count?el('small',{text:String(count)}):null),after);
+  line.style.setProperty('--depth',depth);return line;
+ };
+ const inside=(parent,depth)=>s.subs(parent).flatMap(f=>{
+  const has=s.subs(f.id).length>0,open=has&&!memoFolded.has(f.id);
+  const fold=has?button({class:'drawer-fold','aria-label':(open?'收起':'展开')+f.name,'aria-expanded':String(open),onClick:()=>{if(open)memoFolded.add(f.id);else memoFolded.delete(f.id);keepFolded();drawFolderTree();}},noteIcon('chevron-right')):el('span',{class:'drawer-fold'});
+  return [row(f.id,open?'folder-open':'folder',f.name,s.count(f.id),depth,fold,button({class:'drawer-more','aria-label':f.name+'的更多操作',onClick:()=>folderMenu(f)},noteIcon('ellipsis'))),...(open?inside(f.id,depth+1):[])];
+ }),tree=inside('',0);
+ const all=$('drawer-fold');all.hidden=!parents.length;all.setAttribute('aria-label',unfolded?'全部收起':'全部展开');all.replaceChildren(noteIcon(unfolded?'chevrons-down-up':'list-chevrons-up-down'));
+ all.onclick=()=>{memoFolded=new Set(unfolded?parents.map(f=>f.id):[]);keepFolded();drawFolderTree();};
+ $('drawer-list').replaceChildren(row('','files','全部备忘录',s.notes.length),row(none,'sticky-note',outside,s.notes.filter(n=>!n.folder).length),el('hr'),
+  ...(tree.length?tree:[el('p',{class:'drawer-hint',text:'还没有文件夹，点上面的“＋”新建一个。'})]));
 }
 function setMemoFolder(id,moved=false){memoFolder=id;memoMoved=moved;$('ed-folder').textContent=id?memos.shelf.pathText(id):outside;}
 $('ed-folder').addEventListener('click',async()=>{const to=await memos.pick('放进哪个文件夹',memoFolder,[],outside);if(to!==undefined&&to!==memoFolder&&!$('editor').hidden){setMemoFolder(to,true);editorDirty=true;}});
@@ -568,7 +591,7 @@ $('sync-now').addEventListener('click',()=>sync(true));
 $('me-logout').addEventListener('click',async()=>{
  if(!confirm('退出登录？这台手机记住的登录会被清除，下次要输入主密码。'))return;
  keys=null;token=null;plain.clear();grammarLessons=[];grammarDrawn='';$('grammar-day').replaceChildren();$('todo-list').replaceChildren();for(const list of Object.values(lists))list.clear();
- memoAt='';memos.close();$('memo-folders').replaceChildren();$('ed-folder').textContent='';
+ memoAt='';memos.close();memoFolded.clear();try{localStorage.removeItem('tnotes-mobile-folded');}catch{}$('memo-folders').replaceChildren();$('drawer-list').replaceChildren();hideDrawer();$('ed-folder').textContent='';
  notebook?.close();pictures?.close();notebook=pictures=null;resetStocks();await kvDel('remember');closeSheet();showLogin();
 });
 $('record-search').addEventListener('input',renderRecords);
@@ -911,6 +934,48 @@ function closeOverlay(name){const top=overlays[overlays.length-1];if(top&&top.na
 function replaceOverlay(name,close){const top=overlays[overlays.length-1];if(top){top.close(true);top.name=name;top.close=close;}else pushOverlay(name,close);}
 window.addEventListener('popstate',()=>{const top=overlays.pop();if(top)top.close();});
 
+// ---- The drawer at the left with the folders. It follows a finger that moves sideways: to the right over the list it comes
+// out, to the left it goes back. Let go past a third of its width, or with a flick, and it goes all the way; otherwise it
+// returns to where it was.
+function openDrawer(){
+ const layer=$('drawer-layer');if(layer.hidden){layer.hidden=false;drawFolderTree();void $('drawer').offsetWidth;}
+ layer.classList.remove('dragging');layer.classList.add('show');$('drawer').style.transform=$('drawer-scrim').style.opacity='';
+ if(!overlays.some(overlay=>overlay.name==='drawer'))pushOverlay('drawer',hideDrawer);
+}
+function hideDrawer(){
+ const layer=$('drawer-layer');layer.classList.remove('show','dragging');$('drawer').style.transform=$('drawer-scrim').style.opacity='';
+ setTimeout(()=>{if(!layer.matches('.show,.dragging'))layer.hidden=true;},280);
+}
+function closeDrawer(){if(!$('drawer-layer').classList.contains('show'))return;hideDrawer();closeOverlay('drawer');}
+function slideDrawer(host,opening,may){
+ const layer=$('drawer-layer'),panel=$('drawer');let start=null,dragged=false,x=0,speed=0,last=null;
+ host.addEventListener('pointerdown',event=>{dragged=false;if(event.isPrimary)start=event.button===0&&may(event)?{x:event.clientX,y:event.clientY,id:event.pointerId}:null;});
+ document.addEventListener('pointermove',event=>{
+  if(!start||event.pointerId!==start.id)return;
+  const dx=event.clientX-start.x,dy=event.clientY-start.y;
+  if(!dragged){
+   if(Math.abs(dx)<8&&Math.abs(dy)<8)return;
+   if(Math.abs(dx)<=Math.abs(dy)||dx>0!==opening){start=null;return;}
+   dragged=true;speed=0;last={x:start.x,at:event.timeStamp-16};if(opening){layer.hidden=false;drawFolderTree();}layer.classList.add('dragging');
+  }
+  const width=panel.offsetWidth,at=Math.max(-width,Math.min(0,(opening?-width:0)+dx));x=dx;
+  if(event.timeStamp>last.at){speed=(event.clientX-last.x)/(event.timeStamp-last.at);last={x:event.clientX,at:event.timeStamp};}
+  panel.style.transform='translateX('+at+'px)';$('drawer-scrim').style.opacity=String(1+at/width);
+ });
+ const end=event=>{
+  if(!start||event.pointerId!==start.id)return;start=null;if(!dragged)return;
+  const way=opening?1:-1,flick=event.timeStamp-last.at<80&&speed*way>.5,goes=event.type==='pointerup'&&x*way>0&&(flick||x*way>panel.offsetWidth/3);
+  if(goes===opening)openDrawer();else if(opening)hideDrawer();else closeDrawer();
+ };
+ document.addEventListener('pointerup',end);document.addEventListener('pointercancel',end);
+ // What was dragged is not tapped as well.
+ host.addEventListener('click',event=>{if(dragged){dragged=false;event.preventDefault();event.stopPropagation();}},true);
+}
+slideDrawer($('tab-records'),true,event=>!openRow&&$('drawer-layer').hidden&&!event.target.closest('.chips,input'));
+slideDrawer($('drawer-layer'),false,()=>true);
+$('drawer-scrim').addEventListener('click',closeDrawer);$('drawer-close').addEventListener('click',closeDrawer);
+$('drawer-add').addEventListener('click',newFolder);$('open-folders').addEventListener('click',openDrawer);
+
 // ---- The sheet: slides up with the record; its top edge drags down to close or up to full height.
 let sheetId=null,sheetFill=false;
 function openSheet(id,{fill=false}={}){
@@ -1115,6 +1180,7 @@ $('todo-tag').addEventListener('focus',showTagPicks);$('todo-tag').addEventListe
 $('todo-tag').addEventListener('blur',()=>setTimeout(()=>{$('todo-tag-picks').hidden=true;},150));
 
 // ---- Static icons, then the first screen.
+$('open-folders').append(noteIcon('panel-left-open'));$('drawer-add').append(noteIcon('folder-plus'));$('drawer-close').append(noteIcon('panel-left-close'));
 $('sync-now').append(icon('cloud'));$('new-record').append(icon('plus'));$('new-password').append(icon('plus'));$('new-question').append(icon('plus'));$('me-back').append(icon('arrow-left'));
 $('grammar-refresh').append(icon('refresh'));$('grammar-prev').append(icon('chevron-left'));$('grammar-next').append(icon('chevron-right'));
 document.querySelectorAll('.search-icon').forEach(span=>span.append(icon('search')));

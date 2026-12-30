@@ -1,6 +1,7 @@
 // The folders of the memos on the phone page, against a stand-in for the sync server, in Chrome with a phone's screen and
 // touch: what the computer left there, a folder and a sub-folder made on the phone, memos written, moved and deleted, and
-// what a version without folders does to them. TNOTES_NOTEBOOK_SHOTS names a folder for screenshots.
+// what a version without folders does to them. The folders stand in a drawer at the left, pulled out and pushed back with
+// real touches. TNOTES_NOTEBOOK_SHOTS names a folder for screenshots.
 const crypto=require('node:crypto'),path=require('node:path');
 const {devices}=require('playwright');
 const startChrome=require('./start_chrome.cjs');
@@ -21,40 +22,73 @@ const root=path.join(__dirname,'..'),shots=process.env.TNOTES_NOTEBOOK_SHOTS||''
  await put('folders',folders);await put('gate',{...base,title:'网关调试',body:'串口',folder:'f-gate',tag:'蓝牙',created:now-3000,updated:now-3000});await put('week',{...base,title:'周报',body:'本周',folder:'f-work',created:now-2000,updated:now-2000});await put('loose',{...base,title:'没放进去的',body:'随便',created:now-1000,updated:now-1000});
  const browser=await startChrome(),errors=[];let page;
  try{
-  page=await(await browser.newContext({...devices['Pixel 7'],locale:'zh-CN'})).newPage();page.setDefaultTimeout(8000);let accept=true;const asked=[];
+  const context=await browser.newContext({...devices['Pixel 7'],locale:'zh-CN'});page=await context.newPage();const touch=await context.newCDPSession(page);page.setDefaultTimeout(8000);let accept=true;const asked=[];
   page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>{asked.push(dialog.message());return accept?dialog.accept():dialog.dismiss();});
   const $=selector=>page.locator(selector),shot=async name=>{if(shots)await page.screenshot({path:path.join(shots,'phone-memos-'+name+'.png')});};
   const titles=()=>$('#record-list .row-title').allInnerTexts(),meta=async title=>(await page.locator('#record-list .row',{hasText:title}).locator('.row-meta').innerText()).split(' · ')[0];
-  const lines=()=>$('#memo-folders .chips').evaluateAll(all=>all.map(line=>[...line.children].map(chip=>chip.firstChild.textContent))),chip=name=>page.locator('#memo-folders .chip',{hasText:name}),active=()=>$('#memo-folders .chip.active').evaluateAll(all=>all.map(chip=>chip.firstChild.textContent));
+  // The drawer: its rows, one “-” for each folder around them; what is chosen in it; and the line that says where one is.
+  const drawer=$('#drawer-layer'),line=name=>page.locator('.drawer-row').filter({has:page.locator('.drawer-name span',{hasText:new RegExp('^'+name+'$')})}),place=()=>$('.memo-path').evaluate(e=>e.textContent);
+  const tree=()=>page.locator('.drawer-row').evaluateAll(all=>all.map(row=>'-'.repeat(+row.style.getPropertyValue('--depth'))+row.querySelector('.drawer-name span').textContent)),chosen=()=>page.locator('.drawer-row.active .drawer-name span').allInnerTexts();
+  const shut=()=>drawer.waitFor({state:'hidden'}),open=async()=>{await $('.memo-at').tap();await page.waitForFunction(()=>document.getElementById('drawer').getBoundingClientRect().left===0);},go=async name=>{await open();await line(name).locator('.drawer-name').tap();await shut();};
+  const manage=async(name,label)=>{await line(name).locator('.drawer-more').tap();await page.locator('.nb-dialog .nb-pick button',{hasText:label}).tap();await wait(150);};
+  // One finger from a place to another in steps of 16 ms; `hold` keeps it still before it is lifted, so that it is no flick.
+  // The touches carry these times themselves: on a busy computer they arrive later.
+  const swipe=async(from,to,{hold=150,steps=10,lift=true}={})=>{
+   let at=Date.now();const send=(type,x,y)=>touch.send('Input.dispatchTouchEvent',{type,timestamp:at/1000,touchPoints:type==='touchEnd'?[]:[{x,y}]});await send('touchStart',...from);
+   for(let i=1;i<=steps;i++){at+=16;await send('touchMove',from[0]+(to[0]-from[0])*i/steps,from[1]+(to[1]-from[1])*i/steps);await wait(16);}
+   if(hold)await wait(hold);if(lift){at+=hold+1;await send('touchEnd');await wait(350);}
+  };
   const answer=async name=>{await $('.nb-dialog input').fill(name);await page.locator('.nb-dialog .primary').tap();await wait(100);},sync=async()=>{await $('#sync-now').tap();await wait(700);};
   await page.goto(origin);await $('#login-name').fill('qa-phone');await $('#login-master').fill(master);await $('#login-submit').click();await $('#app').waitFor();await page.waitForFunction(()=>document.getElementById('sync-line').textContent.startsWith('已同步'));
   same([await titles(),await meta('网关调试'),await $('#memo-folders').isVisible()],[['没放进去的','周报','网关调试'],'工作 › 网关',false],'among all records, with their folders');
   // Into the folder and the one inside it, and back up.
-  await page.locator('#record-chips .chip',{hasText:'备忘录'}).tap();same([await lines(),await active()],[[['全部','未分类','工作','＋ 文件夹']],['全部']],'the outermost');
-  await chip('工作').tap();same([await lines(),await titles()],[[['全部','未分类','工作','＋ 文件夹'],['网关']],['周报','网关调试']],'with what is inside');await shot('1');
-  await chip('网关').tap();same([await active(),await titles(),await $('#record-search').getAttribute('placeholder')],[['工作','网关'],['网关调试'],'在「网关」里搜索'],'the inner one');await chip('网关').tap();same(await active(),['工作'],'one up');
-  await chip('未分类').tap();same(await titles(),['没放进去的'],'in no folder');
+  await page.locator('#record-chips .chip',{hasText:'备忘录'}).tap();same([await place(),await drawer.isVisible()],['全部备忘录',false],'all of them');
+  await open();same([await tree(),await chosen()],[['全部备忘录','未分类','工作','-网关'],['全部备忘录']],'the folders by level');await shot('0-drawer');await line('工作').locator('.drawer-name').tap();await shut();same([await place(),await titles()],['工作',['周报','网关调试']],'with what is inside');await shot('1');
+  await go('网关');same([await place(),await titles(),await $('#record-search').getAttribute('placeholder')],['工作 › 网关',['网关调试'],'在「网关」里搜索'],'the inner one');
+  await go('未分类');same([await place(),await titles()],['未分类',['没放进去的']],'in no folder');
+  // Folded and unfolded, one or all; it is kept, and choosing something inside shows it again.
+  await open();await line('工作').locator('.drawer-fold').tap();same(await tree(),['全部备忘录','未分类','工作'],'folded');await $('#drawer-close').tap();await shut();await page.reload();await page.locator('#record-chips .chip',{hasText:'备忘录'}).tap();await open();same(await tree(),['全部备忘录','未分类','工作'],'still folded');
+  await $('#drawer-fold').tap();same(await tree(),['全部备忘录','未分类','工作','-网关'],'all unfolded');await $('#drawer-fold').tap();same((await tree()).length,3,'all folded');await line('工作').locator('.drawer-fold').tap();
+  // Closed beside it and by the phone's back gesture, which stays on the page.
+  await page.touchscreen.tap(400,500);await shut();await open();await page.goBack();await shut();assert(await $('#record-list').isVisible(),'still on the page');
+  // From among all records too: choosing a folder there goes to the memos.
+  await page.locator('#record-chips .chip',{hasText:'全部'}).tap();await $('#open-folders').tap();await wait(350);same(await chosen(),[],'none chosen among all records');await line('网关').locator('.drawer-name').tap();await shut();same([await place(),await titles()],['工作 › 网关',['网关调试']],'from all records');await go('全部备忘录');
+  // Pulled out by a finger moving right over a memo, which is not opened by it; the drawer goes along with the finger.
+  const box=()=>$('#drawer').evaluate(e=>Math.round(e.getBoundingClientRect().left)),width=await page.evaluate(()=>Math.min(innerWidth*.84,340)),row=await page.locator('#record-list .row-main').first().boundingBox(),y=row.y+row.height/2;
+  await swipe([60,y],[200,y],{lift:false});same([await box(),await page.locator('#record-list .row.dragging').count()],[Math.round(140-width),0],'goes along, the row does not');await shot('0-pulled');await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await wait(350);same([await box(),await $('#sheet-layer').isVisible(),await tree()],[0,false,['全部备忘录','未分类','工作','-网关']],'out');
+  // A short pull goes back, a long one and a flick close it; a drag that starts on a folder does not choose it.
+  const name=await line('工作').locator('.drawer-name').boundingBox(),at=name.y+20;
+  await swipe([250,at],[190,at]);same([await box(),await drawer.isVisible()],[0,true],'not far enough');await swipe([300,at],[100,at]);await shut();same(await place(),'全部备忘录','closed, nothing chosen');
+  await open();await swipe([250,at],[180,at],{hold:0,steps:3});await shut();await open();await swipe([395,600],[200,600]);await shut();
+  await swipe([60,y],[110,y]);await shut();await swipe([60,y],[130,y],{hold:0,steps:3});same(await box(),0,'a flick opens it');await page.goBack();await shut();await swipe([100,700],[300,700]);same(await box(),0,'also from the empty part');await $('#drawer-close').tap();await shut();
+  // What a finger did there before still works: a row slides left, and back without the drawer; up and down scrolls.
+  await swipe([300,y],[120,y]);same([await page.locator('#record-list .row.open').count(),await drawer.isVisible()],[1,false],'a row slides open');await swipe([100,y],[290,y]);same([await page.locator('#record-list .row.open').count(),await drawer.isVisible()],[0,false],'and shut, no drawer');
+  const chips=await $('#record-chips').boundingBox();await swipe([350,chips.y+30],[150,chips.y+30]);const moved=await $('#record-chips').evaluate(e=>e.scrollLeft);assert(moved>20,'the filters scroll sideways');await swipe([100,chips.y+30],[350,chips.y+30]);same([await $('#record-chips').evaluate(e=>e.scrollLeft<20),await drawer.isVisible()],[true,false],'and back, no drawer');
+  await wait(450);await go('未分类');
   // A sub-folder from here, and a memo written into it.
-  await chip('工作').tap();await page.locator('.memo-place button').tap();await shot('2-manage');await page.locator('.nb-dialog button',{hasText:'新建子文件夹'}).tap();await answer('手机建的');same([await active(),await titles()],[['工作','手机建的'],[]],'shown at once');
+  await go('工作');await page.locator('#memo-folders .text').tap();await shot('2-manage');await page.locator('.nb-dialog button',{hasText:'新建子文件夹'}).tap();await answer('手机建的');same([await place(),await titles()],['工作 › 手机建的',[]],'shown at once');
+  // The same from the drawer, which stays open: moved down and up, a new one beside, renamed and deleted again.
+  await open();same([await tree(),await chosen()],[['全部备忘录','未分类','工作','-手机建的','-网关'],['手机建的']],'in its place');await manage('手机建的','下移');same(await tree(),['全部备忘录','未分类','工作','-网关','-手机建的'],'moved down');await manage('手机建的','上移');same((await tree())[3],'-手机建的','and up');
+  await $('#drawer-add').tap();await answer('临时');same([(await tree()).sort(),await chosen(),await drawer.isVisible()],[['全部备忘录','未分类','工作','-手机建的','-网关','临时'].sort(),['临时'],true],'a new one outside');await manage('临时','重命名');await answer('临时二');same(await chosen(),['临时二'],'renamed');await manage('临时二','删除文件夹');same([await tree(),asked.length],[['全部备忘录','未分类','工作','-手机建的','-网关'],1],'deleted, after asking');asked.length=0;await line('手机建的').locator('.drawer-name').tap();await shut();
   await $('#new-record').tap();same(await $('#ed-folder').innerText(),'工作 › 手机建的','the editor says where');
   // The page puts the cursor into the title by itself, a moment after opening.
   await page.waitForFunction(()=>document.activeElement?.id==='ed-title');await $('#ed-title').fill('路上想到的');await $('#ed-body').fill('回去再写');await shot('3-editor');await $('#editor-save').tap();await wait(200);same(await titles(),['路上想到的'],'and there it is');
-  await until(async()=>(await saved('路上想到的'))?.folder,'did not reach the server');const lists=(await all()).filter(value=>value.kind==='note-folders');same([lists.length,lists[0].folders.map(f=>f.name).sort()],[1,['工作','手机建的','网关'].sort()],'one list of folders');same((await saved('路上想到的')).folder,lists[0].folders.find(f=>f.name==='手机建的').id,'its folder');
+  await until(async()=>(await saved('路上想到的'))?.folder,'did not reach the server');const lists=(await all()).filter(value=>value.kind==='note-folders');same([lists.length,lists[0].folders.filter(f=>!f.gone).map(f=>f.name).sort()],[1,['工作','手机建的','网关'].sort()],'one list of folders');same((await saved('路上想到的')).folder,lists[0].folders.find(f=>f.name==='手机建的').id,'its folder');
   // Moved from the sheet, and in the editor.
   await page.locator('#record-list .row-main').tap();await $('#sheet .bank-crumb').tap();await page.locator('.nb-dialog .nb-pick button',{hasText:'网关'}).tap();await shot('4-move');await page.locator('.nb-dialog .nb-buttons .primary').tap();await wait(150);same(await $('#sheet .bank-crumb').innerText(),'工作 › 网关','moved');
-  await page.locator('#sheet-actions button',{hasText:'编辑'}).tap();await $('#ed-folder').tap();await page.locator('.nb-dialog .nb-pick button',{hasText:'未分类'}).tap();await page.locator('.nb-dialog .nb-buttons .primary').tap();await $('#editor-save').tap();await wait(300);same([await active(),(await titles()).sort()],[['未分类'],['没放进去的','路上想到的'].sort()],'out of the folders, the list along');
+  await page.locator('#sheet-actions button',{hasText:'编辑'}).tap();await $('#ed-folder').tap();await page.locator('.nb-dialog .nb-pick button',{hasText:'未分类'}).tap();await page.locator('.nb-dialog .nb-buttons .primary').tap();await $('#editor-save').tap();await wait(300);same([await place(),(await titles()).sort()],['未分类',['没放进去的','路上想到的'].sort()],'out of the folders, the list along');
   // Editing something else leaves the folder and its other fields.
-  await chip('全部').tap();await page.locator('#record-list .row',{hasText:'网关调试'}).locator('.row-main').tap();await page.locator('#sheet-actions button',{hasText:'编辑'}).tap();await $('#ed-body').fill('串口 921600');await $('#editor-save').tap();await until(async()=>(await saved('网关调试')).body==='串口 921600','not saved');same([(await saved('网关调试')).folder,(await saved('网关调试')).tag],['f-gate','蓝牙'],'as it was');
+  await go('全部备忘录');await page.locator('#record-list .row',{hasText:'网关调试'}).locator('.row-main').tap();await page.locator('#sheet-actions button',{hasText:'编辑'}).tap();await $('#ed-body').fill('串口 921600');await $('#editor-save').tap();await until(async()=>(await saved('网关调试')).body==='串口 921600','not saved');same([(await saved('网关调试')).folder,(await saved('网关调试')).tag],['f-gate','蓝牙'],'as it was');
   // A version without folders threw the list away and rewrote a memo: the folders stay, only that memo is out.
   await put('folders',{...(await all()).find(value=>value.kind==='note-folders'),deleted:true,updated:Date.now()});await put('week',{...base,title:'周报',body:'旧版本改的',created:now-2000,updated:Date.now()});await sync();
-  same([(await lines())[0],await meta('网关调试'),await meta('周报')],[['全部','未分类','工作','＋ 文件夹'],'工作 › 网关','备忘录'],'the folders stay');
+  await open();same([await tree(),await meta('网关调试'),await meta('周报')],[['全部备忘录','未分类','工作','-手机建的','-网关'],'工作 › 网关','备忘录'],'the folders stay');await $('#drawer-close').tap();await shut();
   // Deleted with what is in it (after asking), undone; the list is there again for good.
-  await chip('工作').tap();accept=false;await page.locator('.memo-place button').tap();await page.locator('.nb-dialog button',{hasText:'删除文件夹'}).tap();await wait(150);same([asked.length,await active()],[1,['工作']],'asked, and stayed');accept=true;
-  await page.locator('.memo-place button').tap();await page.locator('.nb-dialog button',{hasText:'删除文件夹'}).tap();await wait(150);same([await lines(),await titles().then(all=>all.length)],[[['＋ 文件夹']],3],'gone');await page.locator('.nb-toast button').tap();await wait(150);same([(await lines())[0].length,(await titles()).length],[4,4],'undone');
-  await until(async()=>(await all()).some(value=>value.kind==='note-folders'&&!value.deleted&&value.folders.every(f=>!f.gone)),'the list was not saved');
+  await go('工作');accept=false;await page.locator('#memo-folders .text').tap();await page.locator('.nb-dialog button',{hasText:'删除文件夹'}).tap();await wait(150);same([asked.length,await place()],[1,'工作'],'asked, and stayed');accept=true;
+  await page.locator('#memo-folders .text').tap();await page.locator('.nb-dialog button',{hasText:'删除文件夹'}).tap();await wait(150);same([await place(),(await titles()).length],['全部备忘录',3],'gone');await page.locator('.nb-toast button').tap();await wait(150);await open();same([(await tree()).length,(await titles()).length],[5,4],'undone');await $('#drawer-close').tap();await shut();
+  await until(async()=>(await all()).some(value=>value.kind==='note-folders'&&!value.deleted&&value.folders.every(f=>!f.gone===(f.name!=='临时二'))),'the list was not saved');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'fits the screen');
-  await page.reload();await page.locator('#record-chips .chip',{hasText:'备忘录'}).tap();same((await lines())[0],['全部','未分类','工作','＋ 文件夹'],'kept on the phone');
-  await $('.tab-btn[data-tab="me"]').tap();await $('#me-logout').tap();await $('#login-form').waitFor();assert(!(await page.evaluate(()=>document.body.textContent)).includes('工作 ›'),'no names after logging out');same(await $('#memo-folders').innerHTML(),'','no folders either');
+  await page.reload();await page.locator('#record-chips .chip',{hasText:'备忘录'}).tap();await open();same(await tree(),['全部备忘录','未分类','工作','-手机建的','-网关'],'kept on the phone');await $('#drawer-close').tap();await shut();
+  await $('.tab-btn[data-tab="me"]').tap();await $('#me-logout').tap();await $('#login-form').waitFor();assert(!(await page.evaluate(()=>document.body.textContent)).includes('工作 ›'),'no names after logging out');same([await $('#memo-folders').innerHTML(),await $('#drawer-list').innerHTML(),await page.evaluate(()=>localStorage.getItem('tnotes-mobile-folded'))],['','',null],'no folders either');
   same(errors,[],'page errors');console.log('phone memos ok');
  }catch(e){if(shots&&page)await page.screenshot({path:path.join(shots,'phone-memos-failed.png')});throw e;}
  finally{await browser.close();server.close();}

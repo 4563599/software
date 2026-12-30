@@ -35,6 +35,7 @@
 <div id="app" class="app" hidden>
  <main id="tab-records" class="tab" aria-label="记录">
   <header class="tab-head">
+   <button id="open-folders" class="round plain" type="button" aria-label="文件夹"></button>
    <div class="tab-title"><h1>随手记</h1><span id="sync-line" class="sync-line">尚未同步</span></div>
    <button id="sync-now" class="round soft" type="button" aria-label="立即同步"></button>
    <button id="new-record" class="round accent" type="button" aria-label="新建记录"></button>
@@ -152,6 +153,19 @@
   <button class="tab-btn" data-tab="stocks" type="button"><span class="tab-icon" data-icon="trending-up"></span>stocker</button>
   <button class="tab-btn" data-tab="me" type="button"><span class="tab-icon" data-icon="user"></span>我的<span id="me-badge" class="dot" hidden></span></button>
  </nav>
+</div>
+
+<div id="drawer-layer" class="drawer-layer" hidden>
+ <div id="drawer-scrim" class="scrim"></div>
+ <aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+  <header class="drawer-head">
+   <h2 id="drawer-title">文件夹</h2>
+   <button id="drawer-fold" class="round plain" type="button"></button>
+   <button id="drawer-add" class="round plain" type="button" aria-label="新建文件夹"></button>
+   <button id="drawer-close" class="round plain" type="button" aria-label="关闭文件夹"></button>
+  </header>
+  <div id="drawer-list" class="drawer-list"></div>
+ </aside>
 </div>
 
 <div id="sheet-layer" class="sheet-layer" hidden>

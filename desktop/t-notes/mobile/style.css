@@ -55,9 +55,25 @@ h1,h2,p{margin:0}
 .chip.active{background:var(--text);color:#fff;font-weight:600}
 .chip small{color:var(--muted);font-size:12px;margin-left:4px}.chip.active small{color:#cfd6db}
 .chip.danger{background:#fff;border:1px solid #f0caca;color:var(--danger)}
-/* 备忘录 in folders: a line for each level, then what can be done with the chosen one. */
-.memo-folders .chips{padding-top:0}.memo-folders .chip{height:31px;padding:0 12px;font-size:13px}.memo-folders .chip.active{background:var(--tint);color:var(--accent-dark)}.memo-folders .chip.active small{color:var(--accent)}.memo-folders .chip.more{background:#fff;border:1px dashed var(--border);color:var(--accent)}
-.memo-place{display:flex;align-items:center;gap:8px;padding:0 12px 0 20px;font-size:13px;color:var(--muted)}.memo-place span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.memo-place .text{flex:none;font-size:13px}
+/* 备忘录 in folders: which one is shown, a tap opens the drawer with all of them. */
+.memo-folders{display:flex;align-items:center;gap:4px;padding:0 12px 4px 20px}.memo-folders[hidden]{display:none}.memo-folders .text{flex:none;font-size:13px}
+.memo-at{display:flex;align-items:center;gap:7px;min-width:0;min-height:40px;padding:0 10px;border:0;border-radius:12px;background:var(--tint);color:var(--accent-dark);font-size:14px;font-weight:600}.memo-path{display:flex;min-width:0}.memo-path>*{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre}.memo-path i{flex-shrink:9999;font-style:normal;font-weight:400}.memo-at svg{flex:none;width:17px;height:17px}.memo-at svg:last-child{width:15px;height:15px}
+#open-folders{margin-left:-12px}#open-folders svg,.drawer-head svg{width:22px;height:22px}
+/* The drawer: over the left of the page, pulled out and pushed back with a finger. Up and down still scrolls;
+   what scrolls has to say so itself. */
+#tab-records,.drawer-layer,.drawer-list{touch-action:pan-y}
+.drawer-layer{position:fixed;inset:0;z-index:20;overflow:hidden}
+.drawer{position:absolute;top:0;bottom:0;left:0;width:min(84vw,340px);display:flex;flex-direction:column;background:#fff;box-shadow:4px 0 24px rgba(0,0,0,.12);transform:translateX(-100%);transition:transform .25s cubic-bezier(.2,.8,.2,1);user-select:none;-webkit-user-select:none}
+.drawer-layer.show .scrim{opacity:1}.drawer-layer.show .drawer{transform:none}.drawer-layer.dragging :is(.drawer,.scrim){transition:none}
+.drawer-head{flex:none;display:flex;align-items:center;padding:calc(12px + env(safe-area-inset-top,0px)) 6px 6px 20px}.drawer-head h2{flex:1;margin:0;font-size:20px}
+.drawer-list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 8px calc(16px + var(--safe-bottom))}.drawer-list hr{margin:8px 12px;border:0;border-top:1px solid var(--line)}
+.drawer-row{display:flex;align-items:center;min-width:0;border-radius:12px;padding-left:calc(min(var(--depth,0),6)*18px)}.drawer-row.active{background:var(--tint)}
+.drawer-row button{border:0;background:transparent;color:var(--text)}.drawer-row svg{flex:none;width:19px;height:19px;color:var(--muted)}
+.drawer-fold{flex:none;width:36px;height:46px;padding:0;display:grid;place-items:center}.drawer-row .drawer-fold svg{width:16px;height:16px;transition:transform .15s ease}.drawer-fold[aria-expanded=true] svg{transform:rotate(90deg)}
+.drawer-name{flex:1;min-width:0;min-height:46px;padding:0 8px 0 0;display:flex;align-items:center;gap:9px;font-size:16px;text-align:left}.drawer-name:first-child{padding-left:12px;padding-right:14px}.drawer-name span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.drawer-name small{color:var(--muted);font-size:13px}
+.drawer-row.active .drawer-name{color:var(--accent-dark);font-weight:600}.drawer-row.active :is(svg,small){color:var(--accent)}
+.drawer-more{flex:none;width:42px;height:46px;padding:0;display:grid;place-items:center}.drawer-hint{margin:10px 12px;font-size:14px;line-height:1.7;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){.drawer,.drawer-fold svg{transition:none}}
 .folder-field{width:100%;min-height:46px;padding:11px 12px;border:1px solid var(--border);border-radius:12px;background:#fff;font-size:16px;text-align:left;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #todo-chips .chip.active{background:var(--tint);color:var(--accent-dark)}#todo-chips .chip.active small{color:var(--accent)}
 

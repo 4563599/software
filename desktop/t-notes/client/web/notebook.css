@@ -7,7 +7,7 @@
 .nb-icon{width:30px;min-height:30px;height:30px;padding:0;border:0;background:transparent;color:var(--muted)}.nb-icon:hover{background:#eaeef0;color:var(--accent)}
 .nb-tree-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 6px 14px;display:flex;flex-direction:column}.nb-folders{flex:1 0 auto;border-radius:5px}.nb-folders.drop{box-shadow:0 0 0 1.5px var(--accent) inset}
 .nb-row{position:relative;display:flex;align-items:center;min-width:0;border-radius:5px;padding-left:calc(var(--depth,0)*15px)}
-.nb-row:hover{background:#eef1f3}.nb-row.active{background:var(--tint)}.nb-row.drop{background:var(--tint);box-shadow:0 0 0 1.5px var(--accent) inset}
+.nb-row:hover{background:#eef1f3}.nb-row.active{background:var(--tint)}.nb-row.drop{background:var(--tint);box-shadow:0 0 0 1.5px var(--accent) inset}.nb-row:is(.before,.after)::after{content:'';position:absolute;left:calc(var(--depth,0)*15px + 6px);right:4px;top:-1px;height:2px;border-radius:1px;background:var(--accent);pointer-events:none}.nb-row.after::after{top:auto;bottom:-1px}
 .nb-row.menu-target{box-shadow:0 0 0 1px var(--accent) inset}.nb-row.dragging,.nb-item.dragging{opacity:.45}
 .nb-row button{border:0;background:transparent;min-height:32px;padding:0}.nb-row button:hover{background:transparent}
 .nb-fold{flex:none;width:20px;color:var(--muted)}.nb-fold svg{width:13px;height:13px;transition:transform .12s}.nb-fold[aria-expanded=true] svg{transform:rotate(90deg)}.nb-fold.none{visibility:hidden}

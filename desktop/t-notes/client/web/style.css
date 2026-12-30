@@ -113,7 +113,7 @@ pre.code{margin:0;padding:10px 12px 12px 8px;font-family:var(--mono);font-size:1
 #record-view:not([hidden])~#edited{display:none}#read-content{min-height:0}
 /* Lists: every line stays one line; what does not fit ends in …, and the record opens with all of it (its title also
    shows when the pointer rests on the row). */
-.record strong,.record small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.record.todo strong{display:block}
+.record strong,.record small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.record-place{padding:1px 5px 1px 3px;border-radius:4px}.record-place:first-child{margin-left:-3px}.record-place svg{width:12px;height:12px;margin-right:3px;vertical-align:-2px}.record-place:hover{background:var(--tint);color:var(--accent)}.record.active .record-place:hover{background:#fff}.record.todo strong{display:block}
 .record-preview{display:block;-webkit-line-clamp:none;white-space:normal}.record-preview>span{display:block;white-space:pre;overflow:hidden;text-overflow:ellipsis}.record-preview>span:nth-of-type(n+3){display:none}
 .editor-actions{justify-content:center}.editor-actions button{flex:1 1 0;max-width:200px;border-radius:8px}
 /* The error log: a footer button (red while errors are open) and a dialog listing them, newest first; settled ones are

@@ -686,7 +686,7 @@ function renderList(){
  }
  function recordRow([id,r],previews){
    const todo=r.kind==='todo',config=r.kind==='config',question=r.kind==='question',note=r.kind==='page'&&!r.deleted;
-   const folder=r.kind==='note'&&!r.deleted&&memos.shelf.note(id)?.folder;
+   const memo=r.kind==='note'&&!r.deleted,folder=memo&&memos.shelf.note(id)?.folder;
    const b=document.createElement('div');b.className='record'+(todo?' todo':'')+(question?' question':'')+(finished(r)?' done':'')+(id===selected?' active':'');b.dataset.id=id;
    if(todo){
     const check=document.createElement('button'),mark=document.createElement('i'),label=r.done?'标为未完成':'标记完成';
@@ -707,8 +707,11 @@ function renderList(){
     meta.append([placeName(r),r.qtype==='point'?types.point:'',r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':''));
    // A note of the notebook says which folder it is in.
    }else if(note){meta.textContent=[noteShelf?noteShelf.pathText(noteShelf.note(id).folder):names.page,r.tag,r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':'');
-   // So does a memo that is in one.
-   }else if(folder){meta.textContent=[memos.shelf.pathText(folder),r.tag].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':'');
+   // So does a memo, and a click there puts it into another one.
+   }else if(memo){
+    const place=element('span','record-place');place.title='点一下，换一个文件夹';place.append(icon('folder'),folder?memos.shelf.pathText(folder):outside);
+    place.addEventListener('click',event=>{event.stopPropagation();guarded(()=>changeFolder(id))();});
+    meta.append(...(folder?[]:['备忘录 · ']),place,(r.tag?' · '+r.tag:'')+(waiting.has(id)?' · 待同步':''));
    // A config says which format it is in, and previews its 说明, or its code when it has none.
    }else meta.textContent=(config?formatNames[formatOf(r)]:names[r.kind])+' · '+(r.tag||'未分类')+(waiting.has(id)?' · 待同步':'');
    wrap.append(title,meta);
@@ -809,6 +812,8 @@ function chooseMemos(at){
  if(library)openDefaultRecord();else renderList();
  rememberPlace();
 }
+// While the memo is being edited, its folder belongs to the form, as pinning does.
+function changeFolder(id){const n=memos.refresh().note(id);if(editing&&id===selected)$('folder').click();else if(n)return memos.moveTo(n);}
 function newMemo(folder=memoAt){if(!mayLeave())return;editing=false;dirty=false;memoAt=folder;memoTree.reveal(folder);resetEditor();}
 function drawMemoFolders(){
  const open=library&&filter==='note';memoAt=placeOn(memos.refresh(),memoAt);const s=memos.shelf,quick=!library&&quickFilter==='note'&&s.folders.size>0;
@@ -1288,8 +1293,7 @@ function recordMenu(id){
  const items=[view,{icon:'pencil',label:'编辑',run:()=>{if(mayLeave())loadEditor(id,true);}}];
  if(r.kind==='todo')items.push({icon:r.done?'circle':'circle-check',label:r.done?'标为未完成':'标记完成',run:()=>toggleDone(id)});
  if(r.kind==='question')items.push({icon:'folder-input',label:r.inbox?'放到分类里':'改分类',run:()=>openPlace(id)});
- // While the memo is being edited, its folder belongs to the form, as pinning does.
- if(r.kind==='note')items.push({icon:'folder-input',label:'移动到文件夹…',run:()=>editing&&id===selected?$('folder').click():memos.moveTo(memos.refresh().note(id))});
+ if(r.kind==='note')items.push({icon:'folder-input',label:'移动到文件夹…',run:()=>changeFolder(id)});
  items.push({icon:r.pinned?'pin-off':'pin',label:r.pinned?'取消置顶':'置顶',run:()=>togglePin(id)});
  if(r.kind==='password'){
   if(r.account)items.push({icon:'user-round',label:'复制账号',run:()=>copy(r.account)});
@@ -1340,8 +1344,10 @@ document.addEventListener('keydown',event=>{
 document.addEventListener('scroll',closeRowMenu,true);window.addEventListener('blur',closeRowMenu);window.addEventListener('resize',closeRowMenu);
 // Selecting a run of one character says how long it is, in a bubble at the upper right of the selection (of the box while
 // writing: the place of the text inside it is not known). A hidden password is not counted.
+// The bubble is kept here: it goes into an open dialog, and is not in the page any more once that one is taken away.
+const runBox=$('run-count');
 function showRuns(){
- const box=$('run-count'),field=document.activeElement,typing=!!field?.matches('textarea,input')&&field.selectionStart<field.selectionEnd,selection=getSelection();
+ const box=runBox,field=document.activeElement,typing=!!field?.matches('textarea,input')&&field.selectionStart<field.selectionEnd,selection=getSelection();
  const runs=field?.type==='password'?[]:sameRuns(typing?field.value.slice(field.selectionStart,field.selectionEnd):selection.toString());
  const area=!runs.length?null:typing?field.getBoundingClientRect():[...selection.getRangeAt(0).getClientRects()].find(rect=>rect.width);
  box.hidden=!area;if(!area)return;
@@ -1353,7 +1359,7 @@ function showRuns(){
 }
 let runsFrame=0;
 document.addEventListener('selectionchange',()=>{cancelAnimationFrame(runsFrame);runsFrame=requestAnimationFrame(showRuns);});
-for(const [target,type] of [[document,'scroll'],[document,'focusout'],[window,'resize']])target.addEventListener(type,()=>{$('run-count').hidden=true;},true);
+for(const [target,type] of [[document,'scroll'],[document,'focusout'],[window,'resize']])target.addEventListener(type,()=>{runBox.hidden=true;},true);
 // The add box grows with its text up to about seven lines, then scrolls.
 function fitTodoBox(box){box.style.height='';if(box.value&&box.scrollHeight>box.clientHeight)box.style.height=Math.min(box.scrollHeight,180)+'px';}
 // A typed title is the to-do's title and the text box, all of it, its note. Without one, pasted text keeps its line

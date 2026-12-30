@@ -1,7 +1,7 @@
 // Folders with sub-folders, for the notes of the notebook (notebook.js) and for the memos (app.js and mobile/app.js).
 // A record says itself which folder it is in (`folder`). The folders are one record of their own for each of the two,
-// each folder with the time it was last changed: when two devices changed folders at once, the newest word on each
-// folder counts. A deleted folder stays there for a while as gone, and comes back with something restored into it.
+// each folder with the time it was last changed, and its place (`order`) once it was given one: when two devices changed
+// folders at once, the newest word on each folder counts. A deleted folder stays there for a while as gone, and comes back with something restored into it.
 import {folderKind,memoFolderKind,none,pageKind} from './bank.js';
 import {h,icon} from './noteicons.js';
 
@@ -11,7 +11,8 @@ export const noteFolders={kind:pageKind,list:folderKind,title:'笔记本的文�
 export const memoFolders={kind:'note',list:memoFolderKind,title:'备忘录的文件夹（请勿删除）',base:null,some:'条备忘录'};
 export const outside='未分类';
 const blank={body:'',tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',deleted:false};
-const day=864e5,byName=(a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true});
+// Folders that were put somewhere come in that order, the others after them by name.
+const day=864e5,rank=f=>Number.isFinite(f.order)?f.order:Infinity,inOrder=(a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name,'zh-CN',{numeric:true});
 
 // The folders and what is in them, as they are now.
 export function shelf(records,what=noteFolders){
@@ -27,7 +28,7 @@ export function shelf(records,what=noteFolders){
  if(base&&!live.size)raise(base.id);
  // Two devices can have moved two folders into each other: one of them goes back out.
  for(const f of live.values()){const seen=new Set([f.id]);let up=f;while(up&&up.parent){up=live.get(up.parent);if(!up||seen.has(up.id)){if(!up||up===f)f.parent=live.has(f.parent)&&up!==f?f.parent:'';break;}seen.add(up.id);}}
- const kids=new Map();for(const f of live.values())kids.set(f.parent,[...(kids.get(f.parent)||[]),f]);for(const list of kids.values())list.sort(byName);
+ const kids=new Map();for(const f of live.values())kids.set(f.parent,[...(kids.get(f.parent)||[]),f]);for(const list of kids.values())list.sort(inOrder);
  const subs=id=>kids.get(id)||[],below=id=>[id,...subs(id).flatMap(f=>below(f.id))],byId=new Map(notes.map(n=>[n.id,n]));
  const path=id=>{const out=[];for(let f=live.get(id);f;f=live.get(f.parent))out.unshift(f);return out;};
  return {notes,lists,known,folders:live,subs,below,path,folder:id=>live.get(id),note:id=>byId.get(id),pathText:id=>path(id).map(f=>f.name).join(' › ')||'最外层',count:id=>{const all=new Set(below(id));return notes.filter(n=>all.has(n.folder)).length;}};
@@ -133,7 +134,7 @@ export function folderTools(hooks,draw,what){
  function folderEntries(changes){
   refresh();const now=Date.now(),all=new Map(s.known);
   for(const change of changes){const old=all.get(change.id);all.set(change.id,{...old,...change,at:Math.max(now,(old?.at||0)+1)});}
-  const folders=[...all.values()].filter(f=>!f.gone||now-f.at<200*day).map(({id,name,parent,at,gone})=>({id,name,parent,at,...(gone?{gone}:{})}));
+  const folders=[...all.values()].filter(f=>!f.gone||now-f.at<200*day).map(({id,name,parent,at,gone,order})=>({id,name,parent,at,...(gone?{gone}:{}),...(Number.isFinite(order)?{order}:{})}));
   const [first,...others]=s.lists;
   return [{id:first?.[0]||crypto.randomUUID(),previous:first?.[1]||null,value:{...blank,kind:what.list,title:what.title,folders,created:first?.[1].created||now,updated:now}},...others.map(([id,r])=>({id,previous:r,value:{...r,deleted:true,updated:now}}))];
  }
@@ -144,7 +145,14 @@ export function folderTools(hooks,draw,what){
   const id=crypto.randomUUID();changeFolders([{id,name,parent}]);toast(`已新建「${name}」`);return id;
  }
  async function renameFolder(f){const name=await ask('重命名文件夹',f.name);if(name&&name!==f.name)changeFolders([{id:f.id,name}]);}
- function moveFolder(id,parent){const f=s.folder(id),before=f.parent;changeFolders([{id,parent}]);toast(`「${f.name}」已移到${parent?`「${s.folder(parent).name}」里`:'最外层'}`,()=>changeFolders([{id,parent:before}]));}
+ function moveFolder(id,parent){const f=s.folder(id),before=f.parent;changeFolders([{id,parent,order:undefined}]);toast(`「${f.name}」已移到${parent?`「${s.folder(parent).name}」里`:'最外层'}`,()=>changeFolders([{id,parent:before,order:f.order}]));}
+ // Puts a folder right before or after another one, also out of a third. All beside it get a place of their own then.
+ function placeFolder(id,near,after){
+  const f=s.folder(id),{parent}=s.folder(near),list=s.subs(parent).filter(x=>x.id!==id);list.splice(list.findIndex(x=>x.id===near)+after,0,f);
+  if(f.parent===parent&&list.every((x,i)=>x.id===s.subs(parent)[i].id))return;
+  const old=list.map(x=>({id:x.id,parent:x.parent,order:x.order})),moved=list.map((x,i)=>({id:x.id,parent,order:i+1})).filter((x,i)=>x.parent!==old[i].parent||x.order!==old[i].order);
+  changeFolders(moved);toast(`「${f.name}」已移到「${s.folder(near).name}」${after?'后面':'前面'}`,()=>changeFolders(old.filter(x=>moved.some(({id})=>id===x.id))));
+ }
  async function moveFolderTo(f){const to=await pick('把「'+f.name+'」移动到',f.parent,s.below(f.id),'最外层');if(to!==undefined&&to!==f.parent)moveFolder(f.id,to);}
  function dropFolder(f){
   const ids=s.below(f.id),inside=new Set(ids),notes=s.notes.filter(n=>inside.has(n.folder)),now=Date.now();
@@ -154,9 +162,10 @@ export function folderTools(hooks,draw,what){
  function move(id,folder){const before=s.note(id).r.folder;write([put(id,{folder})]);toast(folder?`已移到「${s.folder(folder).name}」`:'已移出文件夹',()=>{refresh();if(s.note(id))write([put(id,{folder:before})]);});}
  async function moveTo(n){const to=await pick('移动到哪个文件夹',n.folder,[],what.base?'':outside);if(to!==undefined&&to!==n.folder&&s.note(n.id))move(n.id,to);}
  // What can be done with a folder. added(id) hears of a new one inside it, may() can keep it from being deleted.
- const actions=(f,{added=()=>{},may=()=>true}={})=>[{icon:'folder-plus',label:'新建子文件夹',run:async()=>{const id=await addFolder(f.id);if(id)added(id);}},null,
-  {icon:'pencil',label:'重命名',run:()=>renameFolder(f)},{icon:'folder-input',label:'移动到…',run:()=>moveFolderTo(f)},null,
-  {icon:'trash-2',label:'删除文件夹',danger:true,run:()=>{if(may())dropFolder(f);}}];
+ const actions=(f,{added=()=>{},may=()=>true}={})=>{const beside=s.subs(f.parent),at=beside.findIndex(x=>x.id===f.id),up=beside[at-1],down=beside[at+1];return [{icon:'folder-plus',label:'新建子文件夹',run:async()=>{const id=await addFolder(f.id);if(id)added(id);}},null,
+  {icon:'pencil',label:'重命名',run:()=>renameFolder(f)},{icon:'folder-input',label:'移动到…',run:()=>moveFolderTo(f)},
+  ...(up?[{icon:'chevron-up',label:'上移',run:()=>placeFolder(f.id,up.id,0)}]:[]),...(down?[{icon:'chevron-down',label:'下移',run:()=>placeFolder(f.id,down.id,1)}]:[]),null,
+  {icon:'trash-2',label:'删除文件夹',danger:true,run:()=>{if(may())dropFolder(f);}}];};
  // The same as a dialog, for the phone.
  async function manage(f,options){
   const run=await dialog(done=>[heading(s.pathText(f.id),done),h('div',{class:'nb-pick'},actions(f,options).filter(Boolean).map(({icon:name,label,run})=>h('div',{class:'nb-row'},h('button',{class:'nb-name',onclick:()=>done(run)},icon(name),h('span',{text:label})))))]);
@@ -164,7 +173,7 @@ export function folderTools(hooks,draw,what){
  }
  // Logged out: nothing of the records stays here or on the screen.
  const close=()=>{s=shelf([],what);clearTimeout(toastTimer);document.querySelector('.nb-toast')?.remove();};
- return {get shelf(){return s;},refresh,close,toast,ask,pick,write,put,folderFor,addFolder,renameFolder,moveFolder,moveFolderTo,dropFolder,move,moveTo,actions,manage};
+ return {get shelf(){return s;},refresh,close,toast,ask,pick,write,put,folderFor,addFolder,renameFolder,moveFolder,moveFolderTo,placeFolder,dropFolder,move,moveTo,actions,manage};
 }
 
 // The desktop's tree of folders, drawn into `host`. `tree` has: open, the set of unfolded folders; rows(), what stands
@@ -183,8 +192,8 @@ export function folderTree(t,host,tree){
   const all=[...t.shelf.folders.values()],f=all.find(f=>tree.active(f.id)),inner=all.filter(f=>t.shelf.subs(f.id).length),menu=[{icon:'folder-plus',label:'新建文件夹',run:()=>make('')}];
   const drop=async()=>{const id=await t.pick('删除哪个文件夹','',[],'',true),f=id&&t.shelf.folder(id);if(f&&tree.may(f))t.dropFolder(f);};
   if(f){
-   const [note,sub,,,path,,rename,move,,gone]=items(f),name='「'+(f.name.length>12?f.name.slice(0,12)+'…':f.name)+'」';
-   menu.push({...sub,label:'在'+name+'里新建子文件夹'},note,null,{...path,label:'复制'+name+'的路径'},{...rename,label:'重命名'+name},{...move,label:'移动'+name},{...gone,label:'删除'+name});
+   const its=Object.fromEntries(items(f).filter(Boolean).map(item=>[item.label,item])),name='「'+(f.name.length>12?f.name.slice(0,12)+'…':f.name)+'」',say=(label,text)=>its[label]?[{...its[label],label:text}]:[];
+   menu.push(...say('新建子文件夹','在'+name+'里新建子文件夹'),its[tree.add],null,...say('复制路径','复制'+name+'的路径'),...say('重命名','重命名'+name),...say('移动到…','移动'+name),...say('上移','上移'+name),...say('下移','下移'+name),...say('删除文件夹','删除'+name));
   }else menu.push({icon:'square-pen',label:tree.add,run:()=>tree.create()},...(all.length?[null,{icon:'trash-2',label:'删除文件夹…',danger:true,run:drop}]:[]));
   if(inner.length)menu.push(null);
   if(inner.some(f=>!open.has(f.id)))menu.push({icon:'chevrons-up-down',label:'全部展开',run:()=>foldAll(true)});
@@ -203,11 +212,21 @@ export function folderTree(t,host,tree){
   element.ondragstart=e=>{dragged=what;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',text);element.classList.add('dragging');};
   element.ondragend=()=>{dragged=null;element.classList.remove('dragging');tree.draw();};
  }
- function dropOn(element,target,takes={item:true,folder:true}){
-  const can=()=>dragged&&(dragged.item?takes.item&&t.shelf.note(dragged.item)?.folder!==target:takes.folder&&!t.shelf.below(dragged.folder).includes(target)&&t.shelf.folder(dragged.folder)?.parent!==target);
-  element.ondragover=e=>{e.stopPropagation();if(!can())return;e.preventDefault();element.classList.add('drop');};
-  element.ondragleave=()=>element.classList.remove('drop');
-  element.ondrop=e=>{e.stopPropagation();if(!can())return;e.preventDefault();element.classList.remove('drop');const {item,folder}=dragged;dragged=null;if(item)t.move(item,target);else{if(target)open.add(target);t.moveFolder(folder,target);}};
+ // Over the row of a folder `f`, another folder goes before it at the upper edge, after it at the lower one, else into it.
+ function dropOn(element,target,takes={item:true,folder:true},f=null){
+  const where=e=>{
+   if(!dragged)return '';
+   if(dragged.item)return takes.item&&t.shelf.note(dragged.item)?.folder!==target?'drop':'';
+   const below=t.shelf.below(dragged.folder),box=element.getBoundingClientRect(),y=(e.clientY-box.top)/box.height;
+   if(f&&(y<.3||y>.7&&!(open.has(f.id)&&t.shelf.subs(f.id).length)))return below.includes(f.id)?'':y<.3?'before':'after';
+   return takes.folder&&!below.includes(target)&&t.shelf.folder(dragged.folder)?.parent!==target?'drop':'';
+  },mark=how=>{for(const name of ['drop','before','after'])element.classList.toggle(name,name===how);};
+  element.ondragover=e=>{e.stopPropagation();const how=where(e);mark(how);if(how)e.preventDefault();};
+  element.ondragleave=()=>mark('');
+  element.ondrop=e=>{
+   e.stopPropagation();const how=where(e);mark('');if(!how)return;e.preventDefault();const {item,folder}=dragged;dragged=null;
+   if(item)t.move(item,target);else if(how!=='drop')t.placeFolder(folder,f.id,how==='after'?1:0);else{if(target)open.add(target);t.moveFolder(folder,target);}
+  };
  }
  dropOn(folders,'',{folder:true});
  function folderRow(f,depth){
@@ -216,7 +235,7 @@ export function folderTree(t,host,tree){
    h('button',{class:'nb-fold'+(has?'':' none'),'aria-label':(unfolded?'收起':'展开')+f.name,'aria-expanded':String(unfolded),onclick:()=>fold(f.id)},icon('chevron-right')),
    h('button',{class:'nb-name',title:f.name,onclick:()=>tree.select(f.id),ondblclick:()=>has&&fold(f.id)},icon(unfolded&&has?'folder-open':'folder'),h('span',{text:f.name}),h('small',{text:t.shelf.count(f.id)||''})),
    h('button',{class:'nb-more',title:'更多','aria-label':f.name+'的更多操作',onclick:menu},icon('ellipsis')));
-  row.style.setProperty('--depth',depth);row.oncontextmenu=menu;drag(row,{folder:f.id},f.name);dropOn(row,f.id);return row;
+  row.style.setProperty('--depth',depth);row.oncontextmenu=menu;drag(row,{folder:f.id},f.name);dropOn(row,f.id,undefined,f);return row;
  }
  function draw(){
   const rows=(parent,depth)=>t.shelf.subs(parent).flatMap(f=>[folderRow(f,depth),...(open.has(f.id)?rows(f.id,depth+1):[])]),all=rows('',0);

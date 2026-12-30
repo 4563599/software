@@ -267,13 +267,14 @@ parts.folders=async(one,browser)=>{
  same(two.errors,[],'errors on the second computer');
 };
 
+// The folders beside the memos, and the list.
+const tree=on=>{
+ const row=name=>on.page.locator('#memo-tree .nb-row').filter({has:on.page.locator('.nb-name span',{hasText:new RegExp('^'+name+'$')})});
+ return {row,pick:async name=>{await row(name).locator('.nb-name').click();await wait(60);},names:()=>on.page.locator('#memo-tree .nb-folders .nb-name span').allInnerTexts(),count:name=>row(name).locator('small').innerText(),list:()=>on.page.locator('#record-list .record strong').allInnerTexts(),meta:title=>on.page.locator('#record-list .record',{hasText:title}).locator('small').innerText().then(text=>text.replace(' · 待同步','')),active:()=>on.page.locator('#memo-tree .nb-row.active .nb-name span').innerText()};
+};
 // The memos have folders of the same kind, beside their list in the library and as chips in the quick window.
 parts.memos=async(one,browser)=>{
  const memo=async(on,title,body)=>{await on.page.locator('#title').fill(title);await on.page.locator('#body').fill(body);await on.page.locator('#save').click();await on.page.locator('#read-content').waitFor();await wait(80);};
- const tree=on=>{
-  const row=name=>on.page.locator('#memo-tree .nb-row').filter({has:on.page.locator('.nb-name span',{hasText:new RegExp('^'+name+'$')})});
-  return {row,pick:async name=>{await row(name).locator('.nb-name').click();await wait(60);},names:()=>on.page.locator('#memo-tree .nb-folders .nb-name span').allInnerTexts(),count:name=>row(name).locator('small').innerText(),list:()=>on.page.locator('#record-list .record strong').allInnerTexts(),meta:title=>on.page.locator('#record-list .record',{hasText:title}).locator('small').innerText().then(text=>text.replace(' · 待同步','')),active:()=>on.page.locator('#memo-tree .nb-row.active .nb-name span').innerText()};
- };
  const {page,$}=one,here=tree(one),{row,pick,names,list,meta}=here,choose=async name=>{await page.locator('.nb-dialog .nb-pick button',{hasText:name}).click();await page.locator('.nb-dialog .nb-buttons .primary').click();await wait(80);};
  // Two memos from before there were folders.
  await $('#view').click();await page.locator('[data-filter="note"]').click();
@@ -408,6 +409,50 @@ parts.mem=async(one,browser)=>{
  await one.login();for(let i=0;i<60&&fs.existsSync(file);i++)await wait(100);assert(!fs.existsSync(file),'not taken after the login');await one.sync();
  const two=await computer(browser,'two');await two.page.locator('#view').click();await two.page.locator('[data-filter="note"]').click();await two.page.waitForFunction(()=>document.querySelectorAll('#record-list .record').length===9);
  same(await two.page.locator('#record-list .record strong',{hasText:'冲突副本'}).count(),0,'no copies');assert(![...vault.items.values()].some(row=>JSON.stringify(row).includes('串口')),'only sealed on the server');same(fs.readdirSync(folder),[],'no plain copy left');same(two.errors,[],'errors on the second computer');
+};
+
+// Folders stand where the user puts them, by the menu or dragged; a memo changes its folder right in the list.
+parts.order=async(one,browser)=>{
+ const {page,$}=one,here=tree(one),{row}=here,names=here.names,toast=page.locator('.nb-toast span'),undo=async()=>{await page.locator('.nb-toast button').click();await wait(120);};
+ const labels=async name=>{await row(name).click({button:'right'});const all=await page.locator('#row-menu button').allInnerTexts();await page.keyboard.press('Escape');return ['上移','下移'].filter(label=>all.includes(label)).join();};
+ const step=async(name,label)=>{await one.menu(row(name),label);await wait(120);},drop=async(name,to,y)=>{await row(name).dragTo(row(to),{targetPosition:{x:70,y}});await wait(150);};
+ await $('#view').click();await page.locator('[data-filter="note"]').click();
+ for(const name of ['A','B','C','D']){await page.locator('#memo-tree .nb-tree-head button[title="新建文件夹"]').click();await one.answerName(name);await wait(80);}
+ same([await names(),await labels('A'),await labels('B'),await labels('D')],[['A','B','C','D'],'下移','上移,下移','上移'],'by name at first');
+ await step('C','上移');same([await names(),await toast.innerText()],[['A','C','B','D'],'「C」已移到「B」前面'],'up');await undo();same(await names(),['A','B','C','D'],'taken back');
+ await step('A','下移');await step('A','下移');same([await names(),await toast.innerText()],[['B','C','A','D'],'「A」已移到「C」后面'],'down twice');
+ // Dragged to the upper edge, to the lower one, and back to where it is.
+ await drop('D','B',3);same(await names(),['D','B','C','A'],'before the first');await drop('B','A',29);same(await names(),['D','C','A','B'],'after the last');await drop('C','D',29);same(await names(),['D','C','A','B'],'already there');
+ // The line that shows where it would go.
+ const from=await row('B').boundingBox(),to=await row('C').boundingBox();await page.mouse.move(from.x+70,from.y+16);await page.mouse.down();await page.mouse.move(from.x+75,from.y+10,{steps:3});await page.mouse.move(to.x+70,to.y+4,{steps:5});await wait(80);same(await page.locator('#memo-tree .nb-row.before .nb-name span').allInnerTexts(),['C'],'shown before C');await one.shot('80-between');
+ await page.mouse.move(to.x+70,to.y+16,{steps:3});await wait(60);same([await page.locator('#memo-tree .nb-row.drop').count(),await page.locator('#memo-tree .nb-row.before').count()],[1,0],'the middle is into it');await page.mouse.up();await wait(150);
+ same([await names(),await toast.innerText()],[['D','C','B','A'],'「B」已移到「C」里'],'into the folder');
+ // Beside a folder in another one it goes in there; the unfolded one takes nothing below its row; not into itself.
+ await drop('A','B',3);same([await names(),await toast.innerText()],[['D','C','A','B'],'「A」已移到「B」前面'],'beside the inner one');same(await labels('A'),'下移','first inside');
+ await drop('D','C',29);same(await names(),['C','A','B','D'],'an open folder takes it in');await drop('C','A',3);same(await names(),['C','A','B','D'],'not into itself');
+ // One that was never put anywhere comes after those that were, by name; a new name changes no place.
+ await one.menu(row('C'),'新建子文件夹');await one.answerName('AA');await wait(100);await one.menu(row('B'),'重命名');await one.answerName('Z');await wait(100);same(await names(),['C','A','Z','AA','D'],'new ones last');
+ await drop('D','C',3);await one.sync();same(await names(),['D','C','A','Z','AA'],'out again, before the outer one');
+ // The same order on a second computer, after a reload, in the dialog and as chips. Changed on both, both end up alike.
+ const two=await computer(browser,'two'),there=tree(two);await two.page.locator('#view').click();await two.page.locator('[data-filter="note"]').click();await there.row('C').waitFor();await there.row('C').locator('.nb-fold').click();same(await there.names(),['D','C','A','Z','AA'],'on the second computer');
+ await two.menu(there.row('AA'),'上移');await one.menu(row('D'),'下移');await wait(150);for(const which of [two,one,two,one])await which.sync();await wait(200);same([await names(),await there.names()],[['C','A','AA','Z','D'],['C','A','AA','Z','D']],'both changes on both');
+
+ // How often a character is repeated is still said after the dialog that said it is gone.
+ await one.menu(row('AA'),'重命名');await page.locator('.nb-dialog input').selectText();await page.locator('.nb-dialog #run-count:not([hidden])').waitFor();await page.locator('.nb-dialog .nb-buttons button',{hasText:'取消'}).click();
+ await $('#search').fill('AAA');await $('#search').selectText();await page.locator('#run-count:not([hidden])').waitFor();same(await $('#run-count').innerText(),'连续 3 个 A','said again');await $('#search').fill('');await wait(80);
+ // The folder of a memo, changed in the list: a click there opens no memo.
+ const line=title=>page.locator('#record-list .record',{hasText:title}),place=title=>line(title).locator('.record-place'),choose=async name=>{await page.locator('.nb-dialog .nb-pick button',{hasText:name}).first().click();await page.locator('.nb-dialog .nb-buttons .primary').click();await wait(120);};
+ await page.locator('#memo-tree .nb-quick .nb-name',{hasText:'全部备忘录'}).click();for(const title of ['第一条','第二条']){await $('#new-record').click();await $('#title').fill(title);await $('#body').fill('正文');await $('#save').click();await wait(150);}
+ same(await place('第一条').innerText(),'未分类','in no folder');await place('第一条').click();same(await page.locator('.nb-dialog .nb-pick .nb-name span').allInnerTexts(),['未分类','C','A','AA','Z','D'],'the dialog in the same order');await choose('Z');
+ same([await place('第一条').innerText(),await line('第一条').getAttribute('class'),await $('#read-title').innerText()],['C › Z','record','第二条'],'moved, the other one still open');await one.shot('81-place');
+ await place('第一条').click();await choose('未分类');same(await line('第一条').locator('small').innerText(),'备忘录 · 未分类 · 待同步','and out');
+ // The one being edited: the choice belongs to the form.
+ await line('第二条').locator('.record-open').click();await $('#edit').click();await $('#title').fill('第二条改');await place('第二条').click();await choose('D');same([await $('#folder').innerText(),await $('#title').inputValue()],['D','第二条改'],'the form has it');await $('#save').click();await wait(200);same(await place('第二条改').innerText(),'D','saved');
+ // In the quick window, among all records, and in the trash.
+ await page.locator('[data-filter="all"]').click();same(await place('第二条改').innerText(),'D','among all records');await one.menu(line('第一条'),'删除');await page.locator('[data-filter="trash"]').click();same(await page.locator('#record-list .record-place').count(),0,'not in the trash');
+ await page.locator('[data-filter="note"]').click();await $('#view').click();await page.setViewportSize({width:470,height:810});await page.locator('[data-quick-filter="note"]').click();await wait(100);same((await page.locator('#memo-quick button').allInnerTexts()).map(text=>text.replace(/\s*\d+$/,'').trim()).filter(text=>/^[A-Z]+$/.test(text)),['C','D'],'the chips');
+ await page.locator('#recent-list .record-place').click();await choose('C');same(await page.locator('#recent-list .record-place').innerText(),'C','from the quick window');await one.shot('82-quick');
+ same(two.errors,[],'errors on the second computer');
 };
 
 // Bringing a memo up to date (skills/mem): it is asked for with a file, read beside it, and comes back as one.

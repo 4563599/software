@@ -5,7 +5,7 @@
 import {derive,encrypt,decrypt,serverRecords,unb64} from './crypto.js';
 import {detectLang,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderRich,renderSite,richPaste,shortTime,tabCells} from './rich.js';
 import {entrySummary,fetchBooks,groupEntries,readBooks,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {folderTools,inPlace,memoFolders,outside,placeOn} from './folders.js';
+import {folderTools,inPlace,looksSecret,memoFolders,outside,placeOn} from './folders.js';
 import {icon as noteIcon} from './noteicons.js';
 import {catalogOf,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,renderNote,splitQuestion,types} from './bank.js';
 
@@ -35,6 +35,7 @@ const ICONS={
  layers:'<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>',
  'list-checks':'<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
  'arrow-left':'<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+ share:'<path d="M12 2v13"/><path d="m16 6-4-4-4 4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>',
  'chevron-right':'<path d="m9 18 6-6-6-6"/>',
  'chevron-left':'<path d="m15 18-6-6 6-6"/>',
  refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
@@ -309,8 +310,9 @@ function attachSwipe(row,main,onTap){
   if(!start||event.pointerId!==start.id)return;
   const dx=event.clientX-start.x,dy=event.clientY-start.y;
   if(!axis){if(Math.abs(dx)<8&&Math.abs(dy)<8)return;axis=Math.abs(dx)>Math.abs(dy)?'x':'y';if(axis==='x'){moved=true;
-   // A shut row has nothing at its left: there the finger pulls the drawer out, if anything.
-   if(dx>0&&!base)axis='right';else{try{main.setPointerCapture(event.pointerId);}catch{}row.classList.add('dragging');}}}
+   // A shut row has nothing at its left: there the finger pulls the folders out, if anything. With them out, a finger
+   // moving left pushes them back.
+   if(!base&&(dx>0||foldersOut()))axis='other';else{try{main.setPointerCapture(event.pointerId);}catch{}row.classList.add('dragging');}}}
   if(axis!=='x')return;
   moved=true;offset=Math.max(-190,Math.min(0,base+dx));main.style.transform='translateX('+offset+'px)';
  });
@@ -382,6 +384,7 @@ function markPart(){document.querySelectorAll('.parts button').forEach(b=>{const
 function openTab(name){showTab(name);render();}
 function showTab(name){
  if(name!=='stocks')closeStockChart();
+ if(name!=='records')closeDrawer();
  currentTab=name;
  if(Object.hasOwn(parts,name)){part=name;markPart();try{localStorage.setItem('tnotes-mobile-part',part);}catch{}}
  for(const tab of ['records','todo','notebook','vault','bank','grammar','stocks','me'])$('tab-'+tab).hidden=tab!==name;
@@ -408,7 +411,7 @@ function renderRecords(){
  fillList('record-list',recordFilter+' '+memoAt+' '+query,rows,recordRow,query?'没有找到匹配的记录':here.folder?'这个文件夹里还没有备忘录，点右上角“＋”写一条':'暂无记录');
 }
 // ---- 备忘录 in folders with sub-folders (folders.js): a line under 备忘录 says which place is shown, and the folders are
-// a tree in the drawer at the left. `memoAt` is the place shown (placeOn), `memoFolded` are the folders folded in the tree;
+// a tree beside the page (the drawer). `memoAt` is the place shown (placeOn), `memoFolded` are the folders folded in the tree;
 // `memoFolder` is what the editor says, which counts once it was chosen there.
 let memoAt='',memoFolder='',memoMoved=false,memoFolded=new Set();
 try{const kept=JSON.parse(localStorage.getItem('tnotes-mobile-folded')||'[]');if(Array.isArray(kept))memoFolded=new Set(kept);}catch{}
@@ -423,29 +426,32 @@ async function newFolder(){const id=await memos.addFolder('');if(id)chooseMemos(
 // Draws the line and the open drawer, and says which records belong to the chosen place.
 function drawMemoFolders(){
  const s=memos.refresh(),box=$('memo-folders'),shown=recordFilter==='note';memoAt=placeOn(s,memoAt);const folder=shown?s.folder(memoAt):null;
- if(!$('drawer-layer').hidden)drawFolderTree();
+ if(!$('drawer').hidden)drawFolderTree();
  box.hidden=!shown;$('record-search').placeholder=folder?'在「'+folder.name+'」里搜索':'搜索标题、正文、标签、网站';if(!shown){box.replaceChildren();return ()=>true;}
  // Where there is no room for all of it, the folders around the shown one are cut short first.
  const around=folder?.parent?s.pathText(folder.parent)+' › ':'',path=el('span',{class:'memo-path'},around?el('i',{text:around}):null,el('b',{text:folder?folder.name:memoAt===none?outside:'全部备忘录'}));
- box.replaceChildren(button({class:'memo-at',onClick:openDrawer},noteIcon(folder?'folder-open':memoAt===none?'sticky-note':'files'),path,icon('chevron-right')),
+ box.replaceChildren(button({class:'memo-at',onClick:toggleDrawer},noteIcon(folder?'folder-open':memoAt===none?'sticky-note':'files'),path,icon('chevron-right')),
   ...(folder?[button({class:'text',onClick:()=>folderMenu(folder)},'管理文件夹')]:[]));
  return Object.assign(inPlace(s,memoAt),{folder});
 }
-// The tree in the drawer. A tap on a name shows that folder, on the arrow before it folds it, on “…” says what can be done.
+// The tree in the drawer. A tap on a name shows that folder beside it, on the arrow before it folds it. “…” says what can
+// be done; for want of room only the shown folder has it, holding a finger on another one does the same.
 function drawFolderTree(){
  const s=memos.shelf,at=recordFilter==='note'?memoAt:null,parents=[...s.folders.values()].filter(f=>s.subs(f.id).length),unfolded=parents.some(f=>!memoFolded.has(f.id));
- const row=(place,sign,text,count,depth=0,before=null,after=null)=>{
-  const line=el('div',{class:'drawer-row'+(place===at?' active':'')},before,button({class:'drawer-name','aria-current':place===at?'true':null,onClick:()=>{chooseMemos(place);closeDrawer();}},noteIcon(sign),el('span',{text}),count?el('small',{text:String(count)}):null),after);
+ const row=(place,text,count,depth=0,before=null,after=null)=>{
+  const line=el('div',{class:'drawer-row'+(place===at?' active':'')},before,button({class:'drawer-name','aria-current':place===at?'true':null,onClick:()=>{chooseMemos(place);closeSheet();}},el('span',{text}),count?el('small',{text:String(count)}):null),after);
   line.style.setProperty('--depth',depth);return line;
  };
  const inside=(parent,depth)=>s.subs(parent).flatMap(f=>{
   const has=s.subs(f.id).length>0,open=has&&!memoFolded.has(f.id);
   const fold=has?button({class:'drawer-fold','aria-label':(open?'收起':'展开')+f.name,'aria-expanded':String(open),onClick:()=>{if(open)memoFolded.add(f.id);else memoFolded.delete(f.id);keepFolded();drawFolderTree();}},noteIcon('chevron-right')):el('span',{class:'drawer-fold'});
-  return [row(f.id,open?'folder-open':'folder',f.name,s.count(f.id),depth,fold,button({class:'drawer-more','aria-label':f.name+'的更多操作',onClick:()=>folderMenu(f)},noteIcon('ellipsis'))),...(open?inside(f.id,depth+1):[])];
+  const line=row(f.id,f.name,s.count(f.id),depth,fold,f.id===at?button({class:'drawer-more','aria-label':f.name+'的更多操作',onClick:()=>folderMenu(f)},noteIcon('ellipsis')):null);
+  line.addEventListener('contextmenu',event=>{event.preventDefault();void folderMenu(f);});
+  return [line,...(open?inside(f.id,depth+1):[])];
  }),tree=inside('',0);
  const all=$('drawer-fold');all.hidden=!parents.length;all.setAttribute('aria-label',unfolded?'全部收起':'全部展开');all.replaceChildren(noteIcon(unfolded?'chevrons-down-up':'list-chevrons-up-down'));
  all.onclick=()=>{memoFolded=new Set(unfolded?parents.map(f=>f.id):[]);keepFolded();drawFolderTree();};
- $('drawer-list').replaceChildren(row('','files','全部备忘录',s.notes.length),row(none,'sticky-note',outside,s.notes.filter(n=>!n.folder).length),el('hr'),
+ $('drawer-list').replaceChildren(row('','全部备忘录',s.notes.length),row(none,outside,s.notes.filter(n=>!n.folder).length),el('hr'),
   ...(tree.length?tree:[el('p',{class:'drawer-hint',text:'还没有文件夹，点上面的“＋”新建一个。'})]));
 }
 function setMemoFolder(id,moved=false){memoFolder=id;memoMoved=moved;$('ed-folder').textContent=id?memos.shelf.pathText(id):outside;}
@@ -922,7 +928,7 @@ function renderNotebook(){
  notebookLoading||=(async()=>{
   const mine=keys,[{createPhoneNotebook},ready]=await Promise.all([import('./notebook.js'),openPictures()]);if(keys!==mine)return;
   notebook=createPhoneNotebook($('tab-notebook'),{title:partButtons(),
-   records:()=>plain,record:id=>plain.get(id),waiting:id=>isWaiting(id)||unsaved.has(id),apply:applyLocal,pictures:ready,copy:text=>copyText(text,null),error:text=>{toast(text);logError(text);},
+   records:()=>plain,record:id=>plain.get(id),waiting:id=>isWaiting(id)||unsaved.has(id),apply:applyLocal,pictures:ready,copy:text=>copyText(text,null),share:exportRecord,error:text=>{toast(text);logError(text);},
    push:pushOverlay,back:(name,close)=>{if(overlays[overlays.length-1]?.name===name)closeOverlay(name);else close();}
   });notebook.draw();markPart();
  })().catch(e=>{if(keys)logError(e.message);}).finally(()=>{notebookLoading=null;});
@@ -933,36 +939,40 @@ function renderNotebook(){
 const overlays=[];
 function pushOverlay(name,close){overlays.push({name,close});history.pushState({tnotes:overlays.length},'');}
 function closeOverlay(name){const top=overlays[overlays.length-1];if(top&&top.name===name)history.back();}
+// Two of them side by side, a record and the folders, are closed in any order: the one named becomes the last.
+function raiseOverlay(name){const at=overlays.findIndex(overlay=>overlay.name===name);if(at>=0)overlays.push(...overlays.splice(at,1));return at>=0;}
 function replaceOverlay(name,close){const top=overlays[overlays.length-1];if(top){top.close(true);top.name=name;top.close=close;}else pushOverlay(name,close);}
 window.addEventListener('popstate',()=>{const top=overlays.pop();if(top)top.close();});
 
-// ---- The drawer at the left with the folders. It follows a finger that moves sideways: to the right over the list it comes
-// out, to the left it goes back. Let go past a third of its width, or with a flick, and it goes all the way; otherwise it
-// returns to where it was.
+// ---- The drawer: the folders beside the page. A finger moving right over the list or over an open record brings them out,
+// one moving left anywhere puts them back. Let go past a third of their width, or with a flick, and they go all the way;
+// otherwise they return to where they were. They stay while folders and records are looked at.
+const foldersOut=()=>$('drawer').classList.contains('show');
 function openDrawer(){
- const layer=$('drawer-layer');if(layer.hidden){layer.hidden=false;drawFolderTree();void $('drawer').offsetWidth;}
- layer.classList.remove('dragging');layer.classList.add('show');$('drawer').style.transform=$('drawer-scrim').style.opacity='';
+ const panel=$('drawer');if(panel.hidden){panel.hidden=false;drawFolderTree();void panel.offsetWidth;}
+ panel.classList.remove('dragging');panel.classList.add('show');panel.style.transform='';document.body.classList.add('beside');
  if(!overlays.some(overlay=>overlay.name==='drawer'))pushOverlay('drawer',hideDrawer);
 }
 function hideDrawer(){
- const layer=$('drawer-layer');layer.classList.remove('show','dragging');$('drawer').style.transform=$('drawer-scrim').style.opacity='';
- setTimeout(()=>{if(!layer.matches('.show,.dragging'))layer.hidden=true;},280);
+ const panel=$('drawer');panel.classList.remove('show','dragging');panel.style.transform='';document.body.classList.remove('beside');
+ setTimeout(()=>{if(!panel.matches('.show,.dragging'))panel.hidden=true;},250);
 }
-function closeDrawer(){if(!$('drawer-layer').classList.contains('show'))return;hideDrawer();closeOverlay('drawer');}
-function slideDrawer(host,opening,may){
- const layer=$('drawer-layer'),panel=$('drawer');let start=null,dragged=false,x=0,speed=0,last=null;
- host.addEventListener('pointerdown',event=>{dragged=false;if(event.isPrimary)start=event.button===0&&may(event)?{x:event.clientX,y:event.clientY,id:event.pointerId}:null;});
+function closeDrawer(){if(!foldersOut())return;hideDrawer();if(raiseOverlay('drawer'))closeOverlay('drawer');}
+const toggleDrawer=()=>foldersOut()?closeDrawer():openDrawer();
+function slideDrawer(host,may){
+ const panel=$('drawer');let start=null,opening=true,dragged=false,x=0,speed=0,last=null;
+ host.addEventListener('pointerdown',event=>{dragged=false;if(!event.isPrimary)return;opening=!foldersOut();start=event.button===0&&may(event)?{x:event.clientX,y:event.clientY,id:event.pointerId}:null;});
  document.addEventListener('pointermove',event=>{
   if(!start||event.pointerId!==start.id)return;
   const dx=event.clientX-start.x,dy=event.clientY-start.y;
   if(!dragged){
    if(Math.abs(dx)<8&&Math.abs(dy)<8)return;
    if(Math.abs(dx)<=Math.abs(dy)||dx>0!==opening){start=null;return;}
-   dragged=true;speed=0;last={x:start.x,at:event.timeStamp-16};if(opening){layer.hidden=false;drawFolderTree();}layer.classList.add('dragging');
+   dragged=true;speed=0;last={x:start.x,at:event.timeStamp-16};if(opening){panel.hidden=false;drawFolderTree();}panel.classList.add('dragging');
   }
   const width=panel.offsetWidth,at=Math.max(-width,Math.min(0,(opening?-width:0)+dx));x=dx;
   if(event.timeStamp>last.at){speed=(event.clientX-last.x)/(event.timeStamp-last.at);last={x:event.clientX,at:event.timeStamp};}
-  panel.style.transform='translateX('+at+'px)';$('drawer-scrim').style.opacity=String(1+at/width);
+  panel.style.transform='translateX('+at+'px)';
  });
  const end=event=>{
   if(!start||event.pointerId!==start.id)return;start=null;if(!dragged)return;
@@ -973,10 +983,12 @@ function slideDrawer(host,opening,may){
  // What was dragged is not tapped as well.
  host.addEventListener('click',event=>{if(dragged){dragged=false;event.preventDefault();event.stopPropagation();}},true);
 }
-slideDrawer($('tab-records'),true,event=>!openRow&&$('drawer-layer').hidden&&!event.target.closest('.chips,input'));
-slideDrawer($('drawer-layer'),false,()=>true);
-$('drawer-scrim').addEventListener('click',closeDrawer);$('drawer-close').addEventListener('click',closeDrawer);
-$('drawer-add').addEventListener('click',newFolder);$('open-folders').addEventListener('click',openDrawer);
+slideDrawer($('tab-records'),event=>!openRow&&!event.target.closest('.chips,input'));
+// In a record, code and tables wider than the page are moved by the finger themselves.
+slideDrawer($('sheet'),event=>{const box=event.target.closest('pre,.md-table-wrap');return currentTab==='records'&&event.pointerType!=='mouse'&&!event.target.closest('input,textarea,select,.sheet-grip')&&!(box&&box.scrollWidth>box.clientWidth);});
+slideDrawer($('drawer'),()=>true);
+$('drawer-close').addEventListener('click',closeDrawer);
+$('drawer-add').addEventListener('click',newFolder);$('open-folders').addEventListener('click',toggleDrawer);
 
 // ---- The sheet: slides up with the record; its top edge drags down to close or up to full height.
 let sheetId=null,sheetFill=false;
@@ -996,7 +1008,7 @@ function hideSheet(immediate=false){
  if(immediate){$('sheet-layer').hidden=true;return;}
  setTimeout(()=>{if(!$('sheet-layer').classList.contains('show'))$('sheet-layer').hidden=true;},300);
 }
-function closeSheet(){if(!$('sheet-layer').hidden&&overlays[overlays.length-1]?.name==='sheet')closeOverlay('sheet');else if(!$('sheet-layer').hidden)hideSheet();}
+function closeSheet(){if($('sheet-layer').hidden)return;if(raiseOverlay('sheet'))closeOverlay('sheet');else hideSheet();}
 function refreshSheet(){
  if(!sheetId||$('sheet-layer').hidden)return;
  if(!plain.get(sheetId)){closeSheet();return;}
@@ -1015,6 +1027,24 @@ $('sheet-scrim').addEventListener('click',closeSheet);
  $('sheet-body').addEventListener('pointermove',move);$('sheet-body').addEventListener('pointerup',up);$('sheet-body').addEventListener('pointercancel',up);
 })();
 const copyCode=text=>copyText(text,'已复制代码');
+// 导出: a record as a PDF, a picture or its text, to keep on the phone or to hand on (export.js). Of a note of the notebook
+// the pictures come along.
+async function exportRecord(r){
+ try{
+  const title=r.title||'未命名记录',config=r.kind==='config',page=r.kind==='page',body=r.body||'',own=body.match(/^\s*#\s+(.+)/)?.[1].trim()===title.trim();
+  const [{openExport},{drawBody,noteText},ready]=await Promise.all([import('./export.js'),page?import('./notedoc.js'):{},page?openPictures():null]);
+  const plainWords=page?noteText(r):config?body:null;
+  openExport({title,plain:plainWords,text:plainWords??(own?'':'# '+title+'\n\n')+body,secret:looksSecret([title,page?plainWords:body,r.note||''].join('\n')),async draw(box){
+   if(page){box.classList.add('nb-body');drawBody(box,body,{pictures:ready,copy:()=>{}});await picturesIn(box);return;}
+   box.classList.add('rich');
+   if(r.kind==='question')renderAnswer(box,body);
+   else if(config){const code=el('pre',{class:'code'}),frame=el('div',{class:'code-box'},code);renderCode(code,body,formatOf(r));box.append(frame);if(r.note){const note=el('div');renderNote(note,r.note);box.append(note);}}
+   else renderNote(box,body);
+  }},{toast,error:text=>{toast(text);logError(text);}});
+ }catch(e){toast('导出没有成功');logError(e.message);}
+}
+// Its pictures are fetched when they are first shown; a file waits for them, but not for ever.
+async function picturesIn(box){for(let i=0;i<80&&[...box.querySelectorAll('img')].some(img=>!img.src&&!img.classList.contains('gone'));i++)await new Promise(resolve=>setTimeout(resolve,100));}
 function actionButton(label,iconName,run,extra=''){return button({class:extra,onClick:run},icon(iconName),label);}
 function buildSheet(){
  const id=sheetId,r=plain.get(id);if(!r)return;
@@ -1058,13 +1088,13 @@ function buildSheet(){
  body.replaceChildren(...parts);
  const edit=actionButton('编辑','pencil',()=>openEditor(id));
  const pin=actionButton(r.pinned?'取消置顶':'置顶',r.pinned?'pin-off':'pin',()=>togglePin(id),r.pinned?'on':'');
- const remove=actionButton('删除','trash',()=>trashRecord(id),'danger');
+ const remove=actionButton('删除','trash',()=>trashRecord(id),'danger'),out=actionButton('导出','share',()=>void exportRecord(plain.get(id)||r));
  if(r.deleted)actions.replaceChildren(actionButton('恢复','undo',()=>restoreRecord(id),'main'));
  else if(r.kind==='todo')actions.replaceChildren(actionButton(r.done?'已完成':'完成',r.done?'circle-check':'circle',()=>toggleDone(id),'main'),edit,pin,remove);
  else if(r.kind==='password')actions.replaceChildren(actionButton('复制密码','key',()=>copyText(r.password,'已复制密码'),'main'),edit,pin,remove);
- else if(variables.length)actions.replaceChildren(actionButton('复制结果','copy',()=>copyText(fillResult),'main'),edit,pin,remove);
- else actions.replaceChildren(actionButton(r.kind==='config'?'复制配置':'复制','copy',()=>copyRecord(r),'main'),edit,pin,remove);
- actions.classList.toggle('single',!!r.deleted);
+ else if(variables.length)actions.replaceChildren(actionButton('复制结果','copy',()=>copyText(fillResult),'main'),out,edit,pin,remove);
+ else actions.replaceChildren(actionButton(r.kind==='config'?'复制配置':'复制','copy',()=>copyRecord(r),'main'),...(r.kind==='page'||!(r.body||'').trim()?[]:[out]),edit,pin,remove);
+ actions.classList.toggle('single',!!r.deleted);actions.style.setProperty('--buttons',actions.childElementCount);
 }
 
 // ---- The editor: a full screen for a new record or a change, the same fields as the desktop.
@@ -1108,7 +1138,7 @@ function openEditor(id=null,kind='note'){
  $('ed-password').type='password';
  $('ed-tag-list').replaceChildren(...[...new Set([...plain.values()].filter(x=>!x.deleted&&x.tag).map(x=>x.tag))].map(tag=>el('option',{value:tag})));
  $('editor').hidden=false;editorKind();$('editor-form').scrollTop=0;
- if(!$('sheet-layer').hidden&&overlays[overlays.length-1]?.name==='sheet')replaceOverlay('editor',hideEditor);
+ if(!$('sheet-layer').hidden&&raiseOverlay('sheet'))replaceOverlay('editor',hideEditor);
  else pushOverlay('editor',hideEditor);
  if(!r)setTimeout(()=>$('ed-title').focus(),50);
 }

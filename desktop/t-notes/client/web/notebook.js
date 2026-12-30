@@ -206,7 +206,7 @@ export function createPhoneNotebook(host,hooks){
   const top=layer.querySelector('.nb-scroll')?.scrollTop||0,body=h('div',{class:'nb-body'});drawBody(body,n.r.body,{pictures:hooks.pictures,copy:hooks.copy,openLink:hooks.openLink,tick:doc=>t.tick(n.id,doc)});
   const now=()=>t.shelf.note(n.id)||n;
   over(h('div',{class:'nb-sub'},round('arrow-left','返回',shut),h('h2',{class:'path',text:t.shelf.pathText(n.folder)}),round('pencil','编辑',()=>openEdit(now())),
-   round('ellipsis-vertical','更多',e=>menu(e.currentTarget,[n.r.pinned?'pin-off':'pin',n.r.pinned?'取消置顶':'置顶',()=>t.pin(now())],['folder-input','移动到…',()=>t.moveTo(now())],['copy','复制全文',()=>t.copyNote(now())],null,['trash-2','删除',()=>{const gone=now();shut();t.drop(gone);}]))),
+   round('ellipsis-vertical','更多',e=>menu(e.currentTarget,[n.r.pinned?'pin-off':'pin',n.r.pinned?'取消置顶':'置顶',()=>t.pin(now())],['folder-input','移动到…',()=>t.moveTo(now())],['copy','复制全文',()=>t.copyNote(now())],['share','导出',()=>hooks.share(now().r)],null,['trash-2','删除',()=>{const gone=now();shut();t.drop(gone);}]))),
    h('div',{class:'nb-scroll'},h('article',{},h('h1',{text:n.r.title}),h('div',{class:'nb-meta'},n.r.tag&&h('span',{class:'nb-tag',text:n.r.tag}),h('span',{text:'更新于 '+shortTime(n.r.updated)+(hooks.waiting(n.id)?' · 待同步':'')})),body)));
   if(drawn)layer.querySelector('.nb-scroll').scrollTop=top;drawn=n.r;
  }

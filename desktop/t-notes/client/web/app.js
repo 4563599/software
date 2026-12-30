@@ -792,7 +792,7 @@ const memoTree=folderTree(memos,$('memo-tree'),{open:memoOpen,add:'新建备忘�
  },
  // A memo being written in a folder that goes: the form closes first.
  may:f=>{if(!editing||!memos.shelf.below(f.id).includes(memoFolder))return true;if(!mayLeave())return false;editing=false;dirty=false;return true;},
- menu:openRowMenu,kept:rememberPlaceSoon,draw:renderList,empty:'还没有文件夹。点右上角的按钮新建一个，再把备忘录拖进去。'});
+ menu:openRowMenu,kept:rememberPlaceSoon,draw:renderList,empty:'还没有文件夹。在这里点右键，或者点右上角的按钮新建一个，再把备忘录拖进去。'});
 const memoPlaceName=()=>memoAt===none?outside:memos.shelf.folder(memoAt)?.name||'';
 function memoFilter(category){
  if(category!=='note')return ()=>true;
@@ -809,7 +809,7 @@ function chooseMemos(at){
  if(library)openDefaultRecord();else renderList();
  rememberPlace();
 }
-function newMemo(folder){if(!mayLeave())return;editing=false;dirty=false;memoAt=folder;memoTree.reveal(folder);resetEditor();}
+function newMemo(folder=memoAt){if(!mayLeave())return;editing=false;dirty=false;memoAt=folder;memoTree.reveal(folder);resetEditor();}
 function drawMemoFolders(){
  const open=library&&filter==='note';memoAt=placeOn(memos.refresh(),memoAt);const s=memos.shelf,quick=!library&&quickFilter==='note'&&s.folders.size>0;
  document.body.classList.toggle('memos-open',open);$('memo-tree').hidden=!open;$('memo-quick').hidden=!quick;

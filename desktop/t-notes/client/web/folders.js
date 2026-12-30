@@ -86,13 +86,14 @@ export function folderTools(hooks,draw,what){
   const input=h('input',{value,maxLength:most,autocomplete:'off'});setTimeout(()=>input.select());
   return [h('form',{onsubmit:e=>{e.preventDefault();if(input.value.trim())done(input.value.trim());}},h('label',{},label,input),h('div',{class:'nb-buttons'},h('button',{text:'取消',onclick:()=>done()}),h('button',{class:'primary',type:'submit',text:'确定'})))];
  });
- // `out` names the choice of no folder at all. Memos may have no folder yet, so theirs offers to make one.
- const pick=(title,current,without=[],out='')=>dialog(done=>{
-  let chosen=current;const list=h('div',{class:'nb-pick'}),row=(id,name,depth)=>{const e=h('div',{class:'nb-row'+(chosen===id?' active':'')},h('button',{class:'nb-name','aria-pressed':String(chosen===id),onclick:()=>{chosen=id;fill();},ondblclick:()=>done(id)},icon(id?'folder':what.base?'notebook-text':'files'),h('span',{text:name}),chosen===id&&icon('check')));e.style.setProperty('--depth',depth);return e;};
+ // `out` names the choice of no folder at all, `drop` asks which one goes. Memos may have no folder yet, so theirs offers to
+ // make one.
+ const pick=(title,current,without=[],out='',drop=false)=>dialog(done=>{
+  let chosen=current;const list=h('div',{class:'nb-pick'}),row=(id,name,depth)=>{const e=h('div',{class:'nb-row'+(chosen===id?' active':'')},h('button',{class:'nb-name','aria-pressed':String(chosen===id),onclick:()=>{chosen=id;fill();},ondblclick:()=>!drop&&done(id)},icon(id?'folder':what.base?'notebook-text':'files'),h('span',{text:name}),chosen===id&&icon('check')));e.style.setProperty('--depth',depth);return e;};
   const all=(parent,depth)=>s.subs(parent).filter(f=>!without.includes(f.id)).flatMap(f=>[row(f.id,f.name,depth),...all(f.id,depth+1)]);
-  const fill=()=>list.replaceChildren(...(out?[row('',out,0)]:[]),...all('',out?1:0));fill();
-  const more=!what.base&&h('button',{class:'nb-another',onclick:async()=>{const id=await addFolder(s.folder(chosen)?chosen:'');if(id){chosen=id;fill();}}},icon('folder-plus'),'新建文件夹');
-  return [heading(title,done),list,h('div',{class:'nb-buttons'},more,h('button',{text:'取消',onclick:()=>done()}),h('button',{class:'primary',text:'放到这里',onclick:()=>done(chosen)}))];
+  const go=h('button',{class:drop?'primary danger':'primary',text:drop?'删除':'放到这里',onclick:()=>done(chosen)}),fill=()=>{list.replaceChildren(...(out?[row('',out,0)]:[]),...all('',out?1:0));go.disabled=drop&&!chosen;};fill();
+  const more=!what.base&&!drop&&h('button',{class:'nb-another',onclick:async()=>{const id=await addFolder(s.folder(chosen)?chosen:'');if(id){chosen=id;fill();}}},icon('folder-plus'),'新建文件夹');
+  return [heading(title,done),list,h('div',{class:'nb-buttons'},more,h('button',{text:'取消',onclick:()=>done()}),go)];
  });
  // ---- Changes
  const write=entries=>{const saved=hooks.apply(entries);saved.catch(()=>{});refresh();draw();return saved;};
@@ -143,8 +144,22 @@ export function folderTree(t,host,tree){
  const top=h('div',{class:'nb-quick'}),folders=h('div',{class:'nb-folders'}),{open}=tree;let dragged=null;
  const make=async parent=>{const id=await t.addFolder(parent);if(id)tree.added?.(id);};
  host.replaceChildren(h('div',{class:'nb-tree-head'},h('strong',{text:'文件夹'}),
-  h('button',{class:'nb-icon',title:'全部展开或收起','aria-label':'全部展开或收起',onclick:()=>{if(open.size)open.clear();else for(const id of t.shelf.folders.keys())open.add(id);draw();tree.kept();}},icon('chevrons-down-up')),
-  h('button',{class:'nb-icon',title:'新建文件夹','aria-label':'新建文件夹',onclick:()=>make('')},icon('folder-plus'))),h('div',{class:'nb-tree-scroll'},top,folders));
+  h('button',{class:'nb-icon',title:'全部展开或收起','aria-label':'全部展开或收起',onclick:()=>foldAll(!open.size)},icon('chevrons-down-up')),
+  h('button',{class:'nb-icon',title:'新建文件夹','aria-label':'新建文件夹',onclick:()=>make('')},icon('folder-plus'))),h('div',{class:'nb-tree-scroll',oncontextmenu:e=>{if(!e.defaultPrevented)tree.menu(e,folders,around());}},top,folders));
+ const foldAll=unfold=>{open.clear();if(unfold)for(const id of t.shelf.folders.keys())open.add(id);draw();tree.kept();};
+ // The menu beside the folders: a new one, what the chosen one allows, by name, and all of them.
+ const around=()=>{
+  const all=[...t.shelf.folders.values()],f=all.find(f=>tree.active(f.id)),inner=all.filter(f=>t.shelf.subs(f.id).length),menu=[{icon:'folder-plus',label:'新建文件夹',run:()=>make('')}];
+  const drop=async()=>{const id=await t.pick('删除哪个文件夹','',[],'',true),f=id&&t.shelf.folder(id);if(f&&tree.may(f))t.dropFolder(f);};
+  if(f){
+   const [note,sub,,rename,move,,gone]=items(f),name='「'+(f.name.length>12?f.name.slice(0,12)+'…':f.name)+'」';
+   menu.push({...sub,label:'在'+name+'里新建子文件夹'},note,null,{...rename,label:'重命名'+name},{...move,label:'移动'+name},{...gone,label:'删除'+name});
+  }else menu.push({icon:'square-pen',label:tree.add,run:()=>tree.create()},...(all.length?[null,{icon:'trash-2',label:'删除文件夹…',danger:true,run:drop}]:[]));
+  if(inner.length)menu.push(null);
+  if(inner.some(f=>!open.has(f.id)))menu.push({icon:'chevrons-up-down',label:'全部展开',run:()=>foldAll(true)});
+  if(inner.some(f=>open.has(f.id)))menu.push({icon:'chevrons-down-up',label:'全部收起',run:()=>foldAll(false)});
+  return menu;
+ };
  const fold=id=>{open.has(id)?open.delete(id):open.add(id);draw();tree.kept();};
  const items=f=>{
   const [sub,...others]=t.actions(f,{added:tree.added,may:()=>tree.may(f)});

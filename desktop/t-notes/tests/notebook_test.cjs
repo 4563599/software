@@ -66,6 +66,8 @@ async function computer(browser,name){
   sync:async()=>{await $('#sync-now').click();await page.waitForFunction(()=>!document.getElementById('sync-label').textContent.startsWith('同步中'),null,{timeout:8000});await wait(400);},
   folder:name=>$('.nb-folders .nb-row',{hasText:name}).filter({hasText:name}).first(),
   open:title=>page.locator('.nb-item',{hasText:title}).first().click(),
+  // Below the folders of a tree, where none of them is.
+  blank:async tree=>{const box=await page.locator(tree+' .nb-tree-scroll').boundingBox();await page.mouse.click(box.x+box.width/2,box.y+box.height-30,{button:'right'});return page.locator('#row-menu button').allInnerTexts();},
   menu:async(target,label)=>{await target.click({button:'right'});await page.locator('#row-menu button',{hasText:label}).click();},
   answerName:async name=>{await $('.nb-dialog input').fill(name);await $('.nb-dialog .primary').click();},
   titles:()=>page.locator('.nb-item-title').allInnerTexts(),
@@ -221,6 +223,7 @@ parts.folders=async(one,browser)=>{
  const {page,$}=one,row=name=>page.locator('.nb-folders .nb-row').filter({has:page.locator('.nb-name span',{hasText:new RegExp('^'+name+'$')})});
  const write=async(folder,title,text)=>{await one.menu(row(folder),'新建笔记');await page.keyboard.type(title);await page.keyboard.press('Enter');await page.keyboard.type(text);await one.save();};
  await one.notebook();
+ same((await one.blank('#notebook-page')).slice(0,2),['新建文件夹','新建笔记'],'the menu beside the folders');await page.keyboard.press('Escape');
  await page.locator('#notebook-page .nb-tree-head button[title="新建文件夹"]').click();await one.answerName('Android');await one.menu(row('Android'),'新建子文件夹');await one.answerName('四大组件');await one.menu(row('四大组件'),'新建子文件夹');await one.answerName('Service');
  await write('Android','Handler','主线程的消息机制 looper');await write('四大组件','Activity 启动模式','singleTop 和 singleTask');await write('Service','前台服务','startForeground');await write('我的笔记','杂记','随便写写');
  // A folder shows what is in its sub-folders too, or only its own.
@@ -277,11 +280,27 @@ parts.memos=async(one,browser)=>{
  for(const [title,body] of [['旧的一条','没有文件夹'],['会议','周一上午']]){await $('#new-record').click();await memo(one,title,body);}
  same([await names(),await page.locator('#memo-tree .nb-hint').isVisible(),await meta('会议'),await $('#read-bank').isVisible()],[[],true,'备忘录 · 未分类',false],'no folders yet');
  // A folder, a folder in it, and memos written there.
- await page.locator('#memo-tree button[title="新建文件夹"]').click();await one.answerName('工作');await wait(80);same([await here.active(),await list()],['工作',[]],'the new folder is shown');
+ // Beside the folders the right button makes one as well.
+ same(await one.blank('#memo-tree'),['新建文件夹','新建备忘录'],'the menu without folders');await one.shot('54-blank-menu');await page.keyboard.press('Escape');assert(await $('#row-menu').isHidden(),'closed by Esc');
+ await one.blank('#memo-tree');await page.locator('#row-menu button',{hasText:'新建文件夹'}).click();await one.answerName('工作');await wait(80);same([await here.active(),await list()],['工作',[]],'the new folder is shown');
  assert((await $('#record-list').innerText()).startsWith('这里还没有备忘录'),'says it is empty');
  await one.menu(row('工作'),'新建子文件夹');await one.answerName('网关');await wait(80);same([await names(),await here.active()],[['工作','网关'],'网关'],'a folder in the folder');
  await $('#new-record').click();same(await $('#folder').innerText(),'工作 › 网关','the form says where');await memo(one,'网关调试','串口 115200');
  same([await list(),await meta('网关调试'),await $('#read-bank').innerText()],[['网关调试'],'工作 › 网关','工作 › 网关'],'written into the sub-folder');
+ // The chosen folder is named there with what can be done to it; all of them fold and unfold; a folder keeps its own menu.
+ const beside=async label=>{const labels=await one.blank('#memo-tree');await page.locator('#row-menu button',{hasText:label}).click();await wait(80);return labels;};
+ same([await beside('全部收起'),await names()],[['新建文件夹','在「网关」里新建子文件夹','新建备忘录','重命名「网关」','移动「网关」','删除「网关」','全部收起'],['工作']],'all folded');
+ await one.blank('#memo-tree');await one.shot('55-blank-menu-folder');await page.keyboard.press('Escape');
+ same([(await beside('全部展开')).at(-1),await names()],['全部展开',['工作','网关']],'all unfolded');
+ await beside('新建备忘录');same(await $('#folder').innerText(),'工作 › 网关','into the folder shown');await $('#cancel-edit').click();await wait(80);
+ await row('工作').click({button:'right'});assert((await page.locator('#row-menu button').allInnerTexts()).includes('重命名'),'the menu of the folder');await page.keyboard.press('Escape');
+ // Deleting from there: the chosen one at once, or one picked by name; both can be taken back.
+ const undo=async()=>{const text=await page.locator('.nb-toast span').innerText();await page.locator('.nb-toast button').click();await wait(150);return text;};
+ await beside('删除「网关」');same([await names(),await undo(),await names()],[['工作'],'「网关」和里面的 1 条备忘录已放进回收站',['工作','网关']],'the chosen folder goes and comes back');
+ await pick('全部备忘录');same(await beside('删除文件夹'),['新建文件夹','新建备忘录','删除文件夹…','全部收起'],'the menu with none chosen');
+ const go=page.locator('.nb-dialog .nb-buttons .primary');same([await go.innerText(),await go.isDisabled()],['删除',true],'nothing goes unnamed');await page.locator('.nb-dialog .nb-pick button',{hasText:'网关'}).dblclick();assert(await page.locator('.nb-dialog').isVisible(),'not by a double click');await one.shot('56-delete-which');
+ await go.click();await wait(150);same([await names(),(await list()).includes('网关调试'),await undo(),await names(),(await list()).includes('网关调试')],[['工作'],false,'「网关」和里面的 1 条备忘录已放进回收站',['工作','网关'],true],'the picked folder goes and comes back');
+ await beside('删除文件夹');await page.locator('.nb-dialog .nb-buttons button',{hasText:'取消'}).click();await wait(80);same(await names(),['工作','网关'],'thought better of it');await pick('网关');
  await one.menu(row('工作'),'新建备忘录');await memo(one,'周报','本周做了什么');same([(await list()).sort(),await here.count('工作'),await here.count('网关')],[['周报','网关调试'],'2','1'],'the outer folder shows what is inside too');
  await one.shot('50-memos');
  await pick('未分类');same((await list()).sort(),['会议','旧的一条'],'what is in no folder');await pick('全部备忘录');same((await list()).length,4,'everything');

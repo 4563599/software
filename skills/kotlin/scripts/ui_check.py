@@ -1,7 +1,10 @@
 # 界面验证：检查手机、读控件位置、量图片。只读取，不点手机。
 #   python -I ui_check.py check   仓库目录 [包名]
 #   python -I ui_check.py dump    输出目录 名字 [倍率]
-#   python -I ui_check.py measure 图片.png x0 y0 x1 y1 [倍率]
+#   python -I ui_check.py measure 图片.png x0 y0 x1 y1 [再写几组 x0 y0 x1 y1] [倍率]
+#   python -I ui_check.py bands   图片.png x y0 y1 [倍率]    沿一条竖线量每张卡片的高度和间距
+#   python -I ui_check.py png     图片.webp 输出.png
+# 连着多台设备时，自动用正在显示 App 的那台；也可以用环境变量 ANDROID_SERIAL 指定。
 import datetime
 import os
 import re
@@ -13,6 +16,7 @@ import zlib
 
 sys.stdout.reconfigure(encoding="utf-8")
 SCALE = 1.44  # 750 宽设计图 → 1080 宽手机
+PKG = "cn.enplus.chargein"
 
 
 def adb(*args):
@@ -24,11 +28,21 @@ def text(*args):
     return adb(*args).decode("utf-8", "replace")
 
 
-def check(repo, pkg="cn.enplus.chargein"):
+def pick(pkg=PKG):
     devices = re.findall(r"^(\S+)\s+(device|unauthorized|offline)\b", text("devices"), re.M)
-    print("手机：", devices or "没有连接")
-    if len(devices) != 1 or devices[0][1] != "device":
-        return
+    serial = os.environ.get("ANDROID_SERIAL")
+    ready = [d for d, state in devices if state == "device" and serial in (None, "", d)]
+    if len(ready) > 1:
+        ready = [d for d in ready if re.search(r"mCurrentFocus=.* " + re.escape(pkg) + "/",
+                                               text("-s", d, "shell", "dumpsys", "window"))]
+    if len(ready) != 1:
+        sys.exit(f"手机：{devices or '没有连接'}，没找到唯一一台正在显示 {pkg} 的，请打开页面或设置 ANDROID_SERIAL")
+    os.environ["ANDROID_SERIAL"] = ready[0]
+    return ready[0]
+
+
+def check(repo, pkg=PKG):
+    print("手机：", pick(pkg))
     print("屏幕：", text("shell", "wm", "size").split()[-1], "（宽不是 1080 时倍率按 宽/750 算）")
     window = text("shell", "dumpsys", "window")
     print("锁屏：", "是" if "isKeyguardShowing=true" in window else "否")
@@ -53,6 +67,7 @@ def check(repo, pkg="cn.enplus.chargein"):
 
 
 def dump(out, name, scale=SCALE):
+    pick()
     os.makedirs(out, exist_ok=True)
     png = os.path.join(out, name + ".png")
     with open(png, "wb") as f:
@@ -76,7 +91,7 @@ def dump(out, name, scale=SCALE):
 def load(path):
     data = open(path, "rb").read()
     if data[:4] != b"\x89PNG":
-        sys.exit("只能量 PNG 图片")
+        sys.exit("只能量 PNG 图片，先用 png 命令转换")
     pos, body = 8, b""
     while pos < len(data):
         size, kind = struct.unpack(">I4s", data[pos:pos + 8])
@@ -113,8 +128,50 @@ def load(path):
     return w, h, lambda x, y: tuple(rows[y][x * bpp:x * bpp + 3])
 
 
-def measure(path, x0, y0, x1, y1, scale=SCALE):
+def to_png(src, dst):
+    code = ("$ErrorActionPreference='Stop'; Add-Type -AssemblyName PresentationCore; $s=[IO.File]::OpenRead($env:UI_SRC);"
+            "$d=[Windows.Media.Imaging.BitmapDecoder]::Create($s,'PreservePixelFormat','OnLoad');"
+            "$f=New-Object Windows.Media.Imaging.FormatConvertedBitmap $d.Frames[0],([Windows.Media.PixelFormats]::Bgr24),$null,0;"
+            "$e=New-Object Windows.Media.Imaging.PngBitmapEncoder; $e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($f));"
+            "$w=[IO.File]::Create($env:UI_DST); $e.Save($w); $w.Close(); $s.Close(); \"$($f.PixelWidth)x$($f.PixelHeight)\"")
+    env = dict(os.environ, UI_SRC=os.path.abspath(src), UI_DST=os.path.abspath(dst))
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", code], env=env, capture_output=True)
+    if done.returncode:
+        sys.exit("转换失败：" + done.stderr.decode("gbk", "replace")[:300])
+    size = done.stdout.decode().strip()
+    print("已转成 PNG：", dst, size, f"倍率 {1080 / int(size.split('x')[0]):.3f}（整张图就是屏幕宽时）")
+
+
+def bands(path, x, y0, y1, scale=SCALE):
     w, h, px = load(path)
+    y1 = min(y1, h)
+
+    def near(a, b):  # 压缩过的设计图有杂点，差 4 以内算同一种颜色
+        return max(abs(a[i] - b[i]) for i in range(3)) <= 4
+
+    parts = []  # [颜色, 上, 下]
+    for y in range(y0, y1):
+        row = [px(min(max(x + d, 0), w - 1), y) for d in range(-2, 3)]
+        c = tuple(sorted(p[i] for p in row)[2] for i in range(3))
+        if parts and near(parts[-1][0], c):
+            parts[-1][2] = y + 1
+        else:
+            parts.append([c, y, y + 1])
+    merged = []
+    for part in parts:  # 边缘过渡和杂点不到 3 行，去掉后把同色的连起来
+        if part[2] - part[1] < 3:
+            continue
+        if merged and near(merged[-1][0], part[0]):
+            merged[-1][2] = part[2]
+        else:
+            merged.append(part)
+    print("颜色 | 上 下 | 高 | 换算成手机的高")
+    for c, top, bottom in merged:
+        print(f"#{'%02X%02X%02X' % c} | {top} {bottom} | {bottom - top} | {(bottom - top) * scale:.0f}")
+
+
+def measure(image, x0, y0, x1, y1, scale=SCALE):
+    w, h, px = image
     x1, y1 = min(x1, w), min(y1, h)
     bg = px(x0, y0)
     blocks, ink = [], bg
@@ -134,7 +191,7 @@ def measure(path, x0, y0, x1, y1, scale=SCALE):
             last[0], last[2], last[3] = min(last[0], hit[0]), max(last[2], hit[-1] + 1), y + 1
         else:
             blocks.append([hit[0], y, hit[-1] + 1, y + 1])
-    print(f"图片 {w}x{h}，背景 #{'%02X%02X%02X' % bg}，内容颜色 #{'%02X%02X%02X' % ink}")
+    print(f"区域 {x0} {y0} {x1} {y1}，图片 {w}x{h}，背景 #{'%02X%02X%02X' % bg}，内容颜色 #{'%02X%02X%02X' % ink}")
     for b in blocks:
         print("左 上 右 下", *b, f"宽高 {b[2] - b[0]}x{b[3] - b[1]}", f"× {scale} =", *(round(v * scale) for v in b))
 
@@ -146,6 +203,16 @@ if __name__ == "__main__":
     elif cmd == "dump" and len(rest) >= 2:
         dump(rest[0], rest[1], *map(float, rest[2:3]))
     elif cmd == "measure" and len(rest) >= 5:
-        measure(rest[0], *map(int, rest[1:5]), *map(float, rest[5:6]))
+        nums = rest[1:]
+        rate = float(nums.pop()) if len(nums) % 4 == 1 else SCALE
+        if len(nums) % 4:
+            sys.exit("每组要 4 个数：x0 y0 x1 y1")
+        image = load(rest[0])
+        for i in range(0, len(nums), 4):
+            measure(image, *map(int, nums[i:i + 4]), rate)
+    elif cmd == "bands" and len(rest) >= 4:
+        bands(rest[0], *map(int, rest[1:4]), *map(float, rest[4:5]))
+    elif cmd == "png" and len(rest) == 2:
+        to_png(*rest)
     else:
         sys.exit("用法见文件开头")

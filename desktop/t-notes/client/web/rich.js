@@ -126,6 +126,8 @@ function tableBlock(head,rows,full=false){
   const lines=[name,...rows.map(row=>row[index]||'')].flatMap(cell=>cell.split(/<br\s*\/?>/i)).map(cellLineWidth);
   return Math.min(380,Math.max(30,...lines))+40;
  }),total=weights.reduce((sum,weight)=>sum+weight,0);table.dataset.width=String(Math.ceil(total+2));
+ // Too much to stand side by side on a phone: there its rows become cards.
+ if(head.length>3||head.length>2&&total>760)table.classList.add('wide');
  for(const weight of weights){const col=document.createElement('col');col.style.width=(weight/total*100).toFixed(1)+'%';colgroup.append(col);}
  table.append(colgroup,thead,tbody);wrap.append(table);return wrap;
 }

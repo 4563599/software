@@ -131,7 +131,7 @@ export function drawBody(element,doc,{pictures,copy,openLink,tick}){
  element.replaceChildren();tidy(parse(doc),element);dress(element,pictures);
  for(const pre of element.querySelectorAll('pre'))pre.replaceWith(codeBlock(pre.textContent,pre.dataset.lang,pre.dataset.file,copy));
  for(const table of element.querySelectorAll('table')){
-  const names=[...table.querySelectorAll('thead th')].map(th=>th.textContent);table.className='md-table';for(const row of table.querySelectorAll('tbody tr'))[...row.children].forEach((cell,i)=>{if(names[i])cell.dataset.label=names[i];});
+  const names=[...table.querySelectorAll('thead th')].map(th=>th.textContent);table.className='md-table'+(names.length>3?' wide':'');for(const row of table.querySelectorAll('tbody tr'))[...row.children].forEach((cell,i)=>{if(names[i])cell.dataset.label=names[i];});
   const box=h('div',{class:'md-table-wrap'});table.replaceWith(box);box.append(table);
  }
  for(const a of element.querySelectorAll('a')){a.className='web-link';a.target='_blank';a.rel='noopener noreferrer';}

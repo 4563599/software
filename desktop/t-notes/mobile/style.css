@@ -217,11 +217,9 @@ button.check svg{width:23px;height:23px}button.check.on{color:var(--accent)}
 .sheet-actions button.danger{border-color:#f0caca;color:var(--danger)}
 .sheet-actions button.on{border-color:#c7d7fb;background:var(--tint);color:var(--accent-dark)}
 .sheet-actions.single{grid-template-columns:1fr}
-/* The text of a note, prompt or to-do on a soft card; at the end of the sheet it fills the space down to the buttons,
-   so a short note still reads as a page rather than one line on white. */
-.note-card{flex:none;padding:14px 16px;border-radius:16px;background:#f7f8fa}
+/* The text of a note, prompt or to-do, over the whole width: tables and code are boxes of their own in it. */
+.note-card{flex:none;padding-top:16px;border-top:1px solid var(--line)}
 .note-card:last-child{flex-grow:1}
-.note-card .md-table tr,.note-card .md-table td{background:#fff}
 @media (min-width:720px){.sheet{margin:0 auto;max-width:680px}}
 .secret-field{display:flex;align-items:center;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
 .secret-field>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
@@ -246,12 +244,17 @@ button.check svg{width:23px;height:23px}button.check.on{color:var(--accent)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .toast.error{background:var(--danger)}
 
-/* Rich text in records (shared with the desktop, rich.js): tables, code, headings, rules, links. On a phone a table
-   becomes cards: the first cell as the heading, the others under the names of their columns. */
-.rich{font-size:16px;line-height:1.8;overflow-wrap:anywhere;container-type:inline-size;user-select:text;-webkit-user-select:text}
+/* Rich text in records (shared with the desktop, rich.js and bank.js): tables, code, headings, rules, links. On a phone a
+   table with more than it can show side by side becomes cards: the first cell as the heading, the others beside the names
+   of their columns. */
+.rich{font-size:16px;line-height:1.75;overflow-wrap:anywhere;container-type:inline-size;user-select:text;-webkit-user-select:text}
 .md-text{white-space:pre-wrap}
 .md-code{font-family:var(--mono);font-size:.86em;background:#f1f3f6;color:#24292f;border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
-.md-h{font-weight:600;line-height:1.5;margin:14px 0 6px}.md-h1{font-size:20px}.md-h2{font-size:18px}.md-h3{font-size:16px}.rich>.md-h:first-child{margin-top:0}
+.md-h{font-weight:600;line-height:1.5;margin:14px 0 6px}.md-h1{font-size:20px}.md-h2{font-size:18px}.md-h3{font-size:16px}.rich .md-h{font-weight:700;line-height:1.4;margin:22px 0 8px}.rich .md-h1{font-size:22px}.rich .md-h2{font-size:19px;margin-top:28px;padding-bottom:7px;border-bottom:1px solid var(--border)}.rich .md-h3{font-size:17px}.rich>.md-h:first-child{margin-top:0}
+/* Lines of a note, as they were written. */
+.note-text{margin:0 0 14px}.note-line{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}.note-line+.note-line{margin-top:5px}
+.note-title{font-weight:700}.note-label{color:var(--muted)}.note-line.hang{padding-left:var(--hang);text-indent:calc(var(--hang)*-1)}
+.note-text+.note-text:has(>.note-title){margin-top:22px}.rich>:last-child{margin-bottom:0}
 .md-hr{border:0;border-top:1px solid var(--border);margin:14px 0}
 .md-pre{margin:10px 0;padding:10px 12px;background:#f7f9fa;border:1px solid var(--border);border-radius:8px;font-family:var(--mono);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .md-table-wrap{margin:12px 0;overflow-x:auto;border:1px solid var(--border);border-radius:10px}
@@ -260,14 +263,17 @@ button.check svg{width:23px;height:23px}button.check.on{color:var(--accent)}
 .md-table th{font-size:13px;font-weight:600;color:#4b5963;background:#f7f9fa}
 .md-table tbody tr:last-child td{border-bottom:0}
 @container (max-width:560px){
- .md-table-wrap{border:0;border-radius:0;overflow:visible}
- .md-table colgroup,.md-table thead{display:none}
- .md-table,.md-table tbody,.md-table tr,.md-table td{display:block;width:auto}
- .md-table tr{margin:0 0 10px;padding:12px 14px;border:1px solid var(--border);border-radius:12px}
- .md-table td{padding:3px 0;border:0}
- .md-table td:first-child{font-size:15px;font-weight:600}
- .md-table td:not(:first-child)::before{content:attr(data-label);display:block;font-size:12px;font-weight:400;color:var(--muted)}
- .md-table td:not(:first-child):empty{display:none}
+ .md-table colgroup{display:none}
+ .md-table:not(.wide){table-layout:auto}.md-table:not(.wide) :is(th,td){padding:8px 10px;overflow-wrap:break-word}.md-table:not(.wide) :is(th,td)+:is(th,td){border-left:1px solid #edf0f2}
+ .md-table:not(.wide) td:first-child{min-width:5em}.md-table:not(.wide) th{white-space:nowrap}.md-table:not(.wide) .md-code{overflow-wrap:break-word}
+ .md-table-wrap:has(.wide){border:0;border-radius:0;overflow:visible}
+ .md-table.wide thead{display:none}
+ .md-table.wide,.md-table.wide :is(tbody,tr){display:block;width:auto}
+ .md-table.wide tr{margin:0 0 10px;padding:11px 14px;border:1px solid var(--border);border-radius:12px;background:#fff}
+ .md-table.wide td{display:flow-root;width:auto;padding:3px 0 3px 6.4em;border:0}
+ .md-table.wide td:first-child{padding:0 0 5px;font-size:15px;font-weight:600}
+ .md-table.wide td:not(:first-child)::before{content:attr(data-label);float:left;width:5.8em;margin-left:-6.4em;font-weight:400;color:var(--muted)}
+ .md-table.wide td:not(:first-child):empty{display:none}
 }
 .web-link{color:var(--accent);text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
 .md-file{border-bottom:1px dotted #9aa6ad}
@@ -333,10 +339,13 @@ pre.code{margin:0;padding:10px 12px 12px 8px;font-family:var(--mono);font-size:1
 .bank-chip.active{border-color:var(--accent);background:var(--tint);color:var(--accent);font-weight:600}.bank-chip.add{border-style:dashed;background:transparent;color:var(--muted)}
 .bank-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-6px 0 -10px;font-size:13px}.bank-tools .text{display:flex;align-items:center;gap:5px;flex:none}.bank-tools svg{width:17px;height:17px}
 .bank-answer{font-size:16px}
-.bank-answer .bank-p{margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}.bank-answer .md-h{margin:24px 0 9px}.bank-answer>.md-h:first-child{margin-top:0}
-.bank-answer .md-h1{font-size:21px}.bank-answer .md-h2{font-size:19px}.bank-answer .md-h3{font-size:17px}.bank-answer .md-hr{margin:20px 0}
-.bank-list{margin:0 0 14px;padding-left:24px}.bank-list li{margin:5px 0;padding-left:2px}.bank-list li::marker{color:var(--muted)}.bank-list li>.bank-p{margin:0 0 6px}.bank-list .bank-list{margin:4px 0 6px;padding-left:20px}
-.bank-quote{margin:0 0 14px;padding:2px 0 2px 14px;border-left:3px solid var(--border);color:var(--muted)}.bank-quote>:last-child{margin-bottom:0}
+.bank-answer .bank-p{margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}.rich .md-hr{margin:22px 0}
+.bank-list{margin:0 0 14px;padding-left:24px}.bank-list li{margin:6px 0;padding-left:2px}.bank-list li::marker{color:#7d8a93}.bank-list li>:is(.bank-p,.note-text){margin:0 0 6px}.bank-list li>:last-child{margin-bottom:0}.bank-list .bank-list{margin:4px 0 6px;padding-left:20px}
+.bank-list.long{padding-left:46px}
+/* A list written further in, below lines that are no list, stands further in. */
+.note-text+.bank-list{margin-left:calc(var(--indent,0)*.28em)}
+.bank-list li.task{list-style:none;margin-left:-22px;padding-left:22px}.bank-list li.task>:first-child{text-indent:-22px}.bank-list li.task.done>:first-child{color:var(--muted)}
+.bank-quote{margin:0 0 14px;padding:10px 14px;border-left:3px solid #a9c1f5;border-radius:0 10px 10px 0;background:#f5f8ff;color:#3a4750}.bank-quote>:last-child{margin-bottom:0}
 .bank-code{margin:4px 0 16px;border:1px solid var(--border);border-radius:8px;background:#f7f9fa;overflow:hidden}
 .bank-code-head{display:flex;align-items:center;justify-content:space-between;min-height:38px;padding:0 4px 0 14px;border-bottom:1px solid var(--border);font-size:13px;color:var(--muted)}.bank-code-copy{min-height:36px;padding:0 12px;border:0;background:transparent;color:var(--muted);font-size:13px}
 .bank-pre{margin:0;padding:10px 14px 12px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;white-space:pre;overflow-wrap:normal;font-family:var(--mono);font-size:12.5px;line-height:1.65;tab-size:4}

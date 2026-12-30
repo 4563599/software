@@ -234,9 +234,10 @@ function codeBox(code,lang,copy){
  for(const [type,text] of codeTokens(code,name))pre.append(type?make('span','tk-'+type,text):text);
  pre.tabIndex=0;box.append(head,pre);return box;
 }
-function drawBlocks(parent,lines,copy){
+// `how` has copy, and text(parent,rows,more) which draws lines of plain text; `more` says that a block follows at once.
+function drawBlocks(parent,lines,how){
  let text=[];
- const flush=()=>{while(text.length&&!text[text.length-1].trim())text.pop();if(text.length){const p=make('p','bank-p');renderInline(p,text.join('\n'),true);parent.append(p);}text=[];};
+ const flush=(more=false)=>{while(text.length&&!text[text.length-1].trim())text.pop();if(text.length)how.text(parent,text,more);text=[];};
  for(let i=0;i<lines.length;){
   const line=lines[i];
   if(!line.trim()){flush();i++;continue;}
@@ -244,38 +245,40 @@ function drawBlocks(parent,lines,copy){
   if(fence){
    let j=i+1;const code=[];while(j<lines.length&&!lines[j].trim().startsWith(fence[2]))code.push(lines[j++]);
    const pad=fence[1].length,cut=row=>row.slice(0,pad).trim()?row.trimStart():row.slice(pad);
-   flush();parent.append(codeBox(code.map(cut).join('\n'),fence[3],copy));i=j+1;continue;
+   flush(true);parent.append(codeBox(code.map(cut).join('\n'),fence[3],how.copy));i=j+1;continue;
   }
   if(line.includes('|')&&tableRule(lines[i+1]||'')){
    let j=i+2;const rows=[];while(j<lines.length&&lines[j].includes('|')&&lines[j].trim())rows.push(splitRow(lines[j++]));
-   flush();parent.append(tableBlock(splitRow(line),rows,true));i=j;continue;
+   flush(true);parent.append(tableBlock(splitRow(line),rows,true));i=j;continue;
   }
   const cells=tabCells(line);
   if(cells>=2&&tabCells(lines[i+1]||'')===cells){
    let j=i;const rows=[];while(j<lines.length&&tabCells(lines[j])===cells)rows.push(lines[j++].split('\t').map(cell=>cell.trim()));
-   flush();parent.append(tableBlock(rows[0],rows.slice(1),true));i=j;continue;
+   flush(true);parent.append(tableBlock(rows[0],rows.slice(1),true));i=j;continue;
   }
   const heading=line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
   if(heading){flush();const h=make('div','md-h md-h'+Math.min(heading[1].length,3));h.setAttribute('role','heading');h.setAttribute('aria-level',String(heading[1].length));renderInline(h,heading[2],true);parent.append(h);i++;continue;}
   if(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)){flush();parent.append(make('hr','md-hr'));i++;continue;}
   if(/^\s*>/.test(line)){
    const inner=[];while(i<lines.length&&/^\s*>/.test(lines[i]))inner.push(lines[i++].replace(/^\s*> ?/,''));
-   flush();const quote=make('blockquote','bank-quote');drawBlocks(quote,inner,copy);parent.append(quote);continue;
+   flush(true);const quote=make('blockquote','bank-quote');drawBlocks(quote,inner,how);parent.append(quote);continue;
   }
-  if(itemLine.test(line)){flush();i=drawList(parent,lines,i,copy);continue;}
+  // A line of a crontab starts with a star too, and is no item.
+  if(itemLine.test(line)&&!/^\s*\*(?:\s+[\d*/,-]+){4}\s/.test(line)){flush(true);i=drawList(parent,lines,i,how);continue;}
   text.push(line);i++;
  }
  flush();
 }
 // One list and what belongs to its items: lines indented further, nested lists, code and tables, blank lines between.
-function drawList(parent,lines,start,copy){
+// An ordered list keeps the numbers written, unless they are all the same.
+function drawList(parent,lines,start,how){
  const first=lines[start].match(itemLine),indent=first[1].length,ordered=/\d/.test(first[2]),list=make(ordered?'ol':'ul','bank-list');
  if(ordered)list.start=parseInt(first[2],10);
- let i=start;
+ let i=start;const numbers=[];
  while(i<lines.length){
   const item=lines[i].match(itemLine);
   if(!item||item[1].length>indent+1||item[1].length<indent||/\d/.test(item[2])!==ordered)break;
-  const inset=item[1].length+item[2].length+Math.min(item[3].length,4),inner=[item[4].replace(/^\[([ xX])\]\s+/,(_,mark)=>mark===' '?'☐ ':'☑ ')];
+  const inset=item[1].length+item[2].length+Math.min(item[3].length,4),task=item[4].match(/^\[([ xX])\]\s+/),inner=[task?(task[1]===' '?'☐ ':'☑ ')+item[4].slice(task[0].length):item[4]];
   i++;
   while(i<lines.length){
    if(!lines[i].trim()){
@@ -287,14 +290,44 @@ function drawList(parent,lines,start,copy){
    if(depth<=indent)break;
    inner.push(lines[i++].slice(Math.min(depth,inset)));
   }
-  const li=make('li');drawBlocks(li,inner,copy);list.append(li);
+  const li=make('li',task?'task'+(task[1]===' '?'':' done'):'');drawBlocks(li,inner,how);list.append(li);numbers.push(parseInt(item[2],10));
   let next=i;while(next<lines.length&&!lines[next].trim())next++;
   if(next>i&&next<lines.length&&itemLine.test(lines[next]))i=next;
  }
+ if(ordered&&numbers.some(n=>n!==numbers[0]))numbers.forEach((n,at)=>{list.children[at].value=n;});
+ if(numbers.some(n=>n>99))list.classList.add('long');
+ if(indent)list.style.setProperty('--indent',indent);
  parent.append(list);return i;
 }
+const textLines=text=>(text||'').replace(/\r\n?/g,'\n').split('\n');
+const answerText=(parent,rows)=>{const p=make('p','bank-p');renderInline(p,rows.join('\n'),true);parent.append(p);};
 // copy(text) puts a code block on the clipboard; without it the blocks have no copy button.
-export function renderAnswer(element,text,copy){element.replaceChildren();drawBlocks(element,(text||'').replace(/\r\n?/g,'\n').split('\n'),copy);}
+export function renderAnswer(element,text,copy){element.replaceChildren();drawBlocks(element,textLines(text),{copy,text:answerText});}
+// A note on the phone: full Markdown as well, and every line written stays a line of its own, so that a long one that wraps
+// is not taken for two. A note without Markdown gets some order from the way such notes are written: the short first line of
+// a block is its title, what stands before a colon is a label, and lines numbered “1、” or “（1）” wrap beside their number.
+// The words themselves stay as they are.
+const numberedLine=/^\s*(?:\d{1,3}[、．]|[（(]\d{1,3}[)）]|[①-⑳])\s*/,chinese=/[\u4e00-\u9fff]/;
+function labelOf(row){
+ const m=row.match(/^\s*([^\s:：,，。;；、!?！？()（）[\]{}"'`=<>/\\|#$][^:：,，。;；!?！？"'`=<>/\\|]{0,11})([:：])(?=\s*\S)/);
+ return m&&(m[2]==='：'||/^\s/.test(row.slice(m[0].length))||chinese.test(m[1].trim().slice(-1))&&!row.startsWith('//',m[0].length))?m[0]:'';
+}
+const isTitle=(row,parts)=>{const bare=row.replace(/^[一二三四五六七八九十]{1,3}、/,'').trimEnd();return !/^\s/.test(row)&&bare.length<=18&&!/[，。,;；!！?？、]|\.$|:\/\//.test(bare)&&(/[:：]$/.test(bare)&&/^[A-Z]|[\u4e00-\u9fff]/.test(bare)||parts&&chinese.test(bare)&&!labelOf(row));};
+export function renderNote(element,text,copy){
+ const lines=textLines(text),marked=/^(?:#{1,6}\s+\S|\s*(?:`{3}|~{3}|>\s))|\*\*\S|\]\(https?:/m.test(text||'')||lines.some((line,i)=>line.includes('|')&&tableRule(lines[i+1]||'')),parts=/\S[^\n]*\n\s*\n\s*\S/.test(text||'');
+ const draw=(parent,rows,more)=>{
+  const box=make('div','note-text');
+  rows.forEach((row,i)=>{
+   const line=make('div','note-line'),number=row.match(numberedLine),label=marked||number?'':labelOf(row);
+   if(!marked&&!i&&(more||rows.length>1)&&!number&&parent.tagName!=='LI'&&isTitle(row,parts))line.classList.add('note-title');
+   else if(number){line.classList.add('hang');line.style.setProperty('--hang',[...number[0]].reduce((sum,c)=>sum+(c.charCodeAt(0)<128?.56:1),0).toFixed(2)+'em');}
+   else if(label)line.append(make('span','note-label',label));
+   renderInline(line,row.slice(label.length),marked);box.append(line);
+  });
+  parent.append(box);
+ };
+ element.replaceChildren();drawBlocks(element,lines,{copy,text:draw});
+}
 
 // ---- Choosing a category, its sub-categories (any number) and the type, as chips. ask(title) resolves to a new name or
 // null. Returns {value(), set(value)}; changed() runs after every choice.

@@ -114,10 +114,11 @@ const {fakeServer}=require('./fake_phone.cjs');
   await page.locator('#record-search').fill('someone');assert(JSON.stringify(await titles('record-list'))==='["公司邮箱"]','Search by account failed');
   await page.locator('#record-search').fill('');
 
-  // A tap opens the record in the sheet: a table becomes cards on the phone; copying puts the Markdown on the clipboard.
+  // A tap opens the record in the sheet: a table of three short columns stays one (memo_mobile_test.cjs has a big one);
+  // copying puts the Markdown on the clipboard.
   await row('record-list','TODO 总结').locator('.row-text').click();await sheetOpen();
   const cards=await page.evaluate(()=>{const td=document.querySelector('#sheet-body .md-table td:nth-child(2)');return {rows:document.querySelectorAll('#sheet-body tbody tr').length,display:td&&getComputedStyle(td).display,label:td?.dataset.label};});
-  assert(cards.rows===2&&cards.display==='block'&&cards.label==='位置','The table is not shown as cards: '+JSON.stringify(cards));
+  assert(cards.rows===2&&cards.display==='table-cell'&&cards.label==='位置'&&await page.evaluate(()=>{const body=document.getElementById('sheet-body');return body.scrollWidth<=body.clientWidth;}),'The table is not shown whole: '+JSON.stringify(cards));
   await shot('03-sheet-table');
   await page.locator('#sheet-actions button',{hasText:'复制'}).click();await toast('已复制');
   { const got=await clipboard(); assert(got===seed.summary.body,'Copy did not give the Markdown text: '+JSON.stringify(got).slice(0,200)); }
@@ -127,7 +128,7 @@ const {fakeServer}=require('./fake_phone.cjs');
   await sheetClosed();
   await row('record-list','部署笔记').locator('.row-text').click();await sheetOpen();
   assert(await page.locator('#sheet-body a.web-link').getAttribute('href')==='https://example.com/health','A web address in a note is not a link');
-  // A short note still opens a sheet of some height, its text on a card reaching down to the buttons.
+  // A short note still opens a sheet of some height, its text reaching down to the buttons.
   await page.waitForTimeout(350);
   { const size=await page.evaluate(()=>{const sheet=document.getElementById('sheet').getBoundingClientRect(),body=document.getElementById('sheet-body').getBoundingClientRect(),card=document.querySelector('#sheet-body .note-card').getBoundingClientRect();return {sheet:sheet.height,view:innerHeight,gap:body.bottom-card.bottom};});
     assert(size.sheet>=size.view*0.55&&size.gap>=0&&size.gap<=20,'A short note does not fill the sheet: '+JSON.stringify(size)); }

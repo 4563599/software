@@ -7,7 +7,7 @@ import {detectLang,formatNames,formatOf,formats,longList,pasteRich,plainText,pro
 import {entrySummary,fetchBooks,groupEntries,readBooks,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
 import {folderTools,inPlace,memoFolders,outside,placeOn} from './folders.js';
 import {icon as noteIcon} from './noteicons.js';
-import {catalogOf,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,splitQuestion,types} from './bank.js';
+import {catalogOf,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,renderAnswer,renderNote,splitQuestion,types} from './bank.js';
 
 const $=id=>document.getElementById(id);
 const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目',page:'笔记'};
@@ -285,6 +285,8 @@ function matches(r,query){return !query||[r.title,r.body,r.note,r.account,r.tag,
 const ordered=()=>[...plain].filter(([,r])=>!hiddenKinds.has(r.kind)).sort((a,b)=>Number(!!b[1].pinned)-Number(!!a[1].pinned)||b[1].updated-a[1].updated);
 const isWaiting=id=>!!cache?.items.find(x=>x.id===id)?.pending;
 const firstLine=text=>(text||'').split('\n').find(line=>line.trim())||'';
+// The first line of a text, without the sign of a list, a box to tick or a quotation before it.
+const opening=text=>firstLine(plainText(text)).replace(/^\s*(?:>\s?)*(?:[-*+•]\s+(?:\[[ xX]\]\s+)?)?/,'');
 function todoTime(r){return r.done?'完成于 '+shortTime(r.doneAt||r.updated):shortTime(r.created||r.updated);}
 
 // ---- Rows: a row slides left to show 置顶 and 删除; a tap opens the record in the sheet.
@@ -337,7 +339,7 @@ function recordRow(id,r){
  const config=r.kind==='config',code=config&&!r.note;
  const folder=r.kind==='note'&&!r.deleted&&memos.shelf.note(id)?.folder;
  const meta=[config?formatNames[formatOf(r)]:folder?memos.shelf.pathText(folder):names[r.kind],r.tag,shortTime(r.updated)].filter(Boolean).join(' · ')+(isWaiting(id)?' · 待同步':'');
- const preview=r.kind==='password'?(r.account||'未填写账户'):code?firstLine(r.body):firstLine(plainText(config?r.note:r.body));
+ const preview=r.kind==='password'?(r.account||'未填写账户'):code?firstLine(r.body):opening(config?r.note:r.body);
  main.append(el('span',{class:'mark '+r.kind,'aria-hidden':'true',text:marks[r.kind]||'记'}),
   el('div',{class:'row-text'},titleLine(r),el('span',{class:'row-meta',text:meta}),preview?el('span',{class:'row-preview'+(code?' code':''),text:preview}):null));
  const quick=el('div',{class:'row-quick'});
@@ -357,7 +359,7 @@ function todoRow(id,r){
  const meta=el('span',{class:'row-meta'});
  if(r.tag)meta.append(el('span',{class:'pill',text:r.tag}));
  meta.append(todoTime(r)+(isWaiting(id)?' · 待同步':''));
- const preview=firstLine(plainText(r.body));
+ const preview=opening(r.body);
  main.append(el('div',{class:'row-text'},titleLine(r),meta,preview?el('span',{class:'row-preview',text:preview}):null));
  attachSwipe(row,main,()=>openSheet(id));
  return row;
@@ -546,7 +548,7 @@ function placePanel(id,r){
  return box;
 }
 function questionParts(id,r){
- const answer=el('div',{class:'rich bank-answer'});renderAnswer(answer,r.body,text=>copyText(text,'已复制代码'));
+ const answer=el('div',{class:'rich bank-answer'});renderAnswer(answer,r.body,copyCode);
  const change=()=>{sheetPlacing=true;buildSheet();$('sheet-body').scrollTop=0;};
  const place=button({class:'bank-crumb',disabled:r.deleted||sheetPlacing,'aria-label':'改分类：'+placeName(r),onClick:change},placeName(r));
  const about=el('div',{class:'read-bank'},place,el('span',{class:'bank-pill',text:types[r.qtype]||types.interview}),r.from?sourceBadge(r.from):null);
@@ -1012,6 +1014,7 @@ $('sheet-scrim').addEventListener('click',closeSheet);
  $('sheet-body').addEventListener('pointerdown',event=>{if(event.target.closest('.sheet-head'))down(event);});
  $('sheet-body').addEventListener('pointermove',move);$('sheet-body').addEventListener('pointerup',up);$('sheet-body').addEventListener('pointercancel',up);
 })();
+const copyCode=text=>copyText(text,'已复制代码');
 function actionButton(label,iconName,run,extra=''){return button({class:extra,onClick:run},icon(iconName),label);}
 function buildSheet(){
  const id=sheetId,r=plain.get(id);if(!r)return;
@@ -1031,17 +1034,17 @@ function buildSheet(){
    el('div',{class:'secret-field'},el('div',{},el('span',{class:'label',text:'账户'}),el('span',{class:'value',text:r.account||'未填写'})),r.account?button({'aria-label':'复制账户',onClick:()=>copyText(r.account,'已复制账户')},icon('copy')):null),
    el('div',{class:'secret-field'},el('div',{},el('span',{class:'label',text:'密码'}),password),button({'aria-label':'显示或隐藏密码',onClick:()=>{password.type=password.type==='password'?'text':'password';}},icon('eye')),button({'aria-label':'复制密码',onClick:()=>copyText(r.password,'已复制密码')},icon('copy'))));
   if(r.site){const site=el('span',{class:'value'});renderSite(site,r.site);parts.push(el('div',{class:'secret-field'},el('div',{},el('span',{class:'label',text:'网站'}),site)));}
-  if(r.body){const rich=el('div',{class:'rich'});renderRich(rich,r.body);parts.push(el('span',{class:'section-label',text:'备注'}),rich);}
+  if(r.body){const rich=el('div',{class:'rich'});renderNote(rich,r.body,copyCode);parts.push(el('span',{class:'section-label',text:'备注'}),rich);}
  }else if(r.kind==='config'){
   if(r.body){
    const code=el('pre',{class:'code','aria-label':'配置内容'});const format=formatOf(r);const lines=renderCode(code,r.body,format);
    parts.push(el('div',{class:'code-box'},el('div',{class:'code-head'},el('strong',{text:formatNames[format]}),el('span',{text:lines+' 行'}),button({class:'text',onClick:()=>copyText(r.body,'已复制配置')},'复制')),code));
   }
-  if(r.note){const rich=el('div',{class:'rich'});renderRich(rich,r.note);parts.push(el('span',{class:'section-label',text:'说明'}),rich);}
+  if(r.note){const rich=el('div',{class:'rich'});renderNote(rich,r.note,copyCode);parts.push(el('span',{class:'section-label',text:'说明'}),rich);}
  }else if(r.kind==='page'){
   const rich=el('div',{class:'nb-body'});parts.push(rich);
   void Promise.all([import('./notedoc.js'),openPictures()]).then(([{drawBody},ready])=>drawBody(rich,r.body,{pictures:ready,copy:copyText})).catch(e=>logError(e.message));
- }else if(r.body&&r.kind!=='question'){const rich=el('div',{class:'rich note-card'});renderRich(rich,r.body);parts.push(rich);}
+ }else if(r.body&&r.kind!=='question'){const rich=el('div',{class:'rich note-card'});renderNote(rich,r.body,copyCode);parts.push(rich);}
  const variables=r.kind==='prompt'?promptVariables(r.body):[];
  let fillResult=null;
  if(variables.length){

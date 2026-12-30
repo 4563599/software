@@ -1,7 +1,7 @@
 import {derive,restore,encrypt,decrypt,randomSalt,serverRecords} from './crypto.js';
 import {detectLang,firstLink,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {folderLines,folderTools,folderTree,inPlace,memoFolders,outside,placeOn,shelf} from './folders.js';
+import {folderLines,folderTools,folderTree,inPlace,memoFolders,outside,placeOn,shelf,writtenMemo} from './folders.js';
 import {icon} from './noteicons.js';
 import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
@@ -1092,6 +1092,37 @@ async function takeRounds(fresh=false){
   notice([entries.length&&'收到 '+entries.length+' 道从对话加入的题目，在“笔记本 › 题库 › 待整理”里',added&&'题库新增 '+added+' 道题，已放进各自的分类',changed&&'更新了 '+changed+' 道题的答案'].filter(Boolean).join('；'));
  }catch(e){if(fresh&&e.status!==404)notice(e.message,'error');}
 }
+// Memos that Claude or Codex wrote for a folder (skills/mem) come over into the vault, with the folders they name. The file
+// goes only once the memo is saved here, and then no plain copy is left. The id comes from the file, so one that could not
+// be deleted yet is not taken twice.
+let takingMemos=false;const memosTold=new Set();
+async function takeMemos(){
+ // On a new computer the folders come with the first sync; before that they would be made again.
+ if(!keys||takingMemos||config.remote&&!cache.data.lastSync)return;
+ takingMemos=true;const mine=keys,taken=[];
+ try{
+  for(const {name,at,text} of (await api('/api/memos')).memos){
+   const id=await bankId(profile().id,'memo|'+name+'|'+at);if(keys!==mine)return;
+   if(!plain.has(id)){
+    const {folder,title,body}=writtenMemo(name,text||''),trouble=text===null?'读不出来，可能被加密了':body.length>50000?'超过 5 万字，请分成几条':'';
+    if(trouble&&!memosTold.has(id)){memosTold.add(id);notice('备忘录文件“'+name+'”没有收进来：'+trouble,'keep');}
+    if(trouble||!text.trim())continue;
+    const place=memos.folderFor(folder);
+    await applyLocal([...place.entries,{id,value:{kind:'note',title,body,folder:place.id,tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',deleted:false,created:at,updated:Date.now()}}]);
+    taken.push('「'+title+'」→ '+(place.id?memos.refresh().pathText(place.id):outside));
+   }
+   if(keys!==mine)return;
+   await api('/api/memos',{method:'POST',body:{name,at}});
+  }
+ }catch{/* The files are still there and come over the next time. */}
+ finally{
+  takingMemos=false;
+  if(taken.length&&keys===mine){
+   if(inMemos()&&!editing&&!selected)openDefaultRecord();else renderList();
+   notice('已收进备忘录：'+(taken.length>1?taken.length+' 条':taken[0]));
+  }
+ }
+}
 function doneHeading(ids){
  const head=document.createElement('div'),toggle=document.createElement('button'),chevron=document.createElement('i'),text=document.createElement('span'),clear=document.createElement('button');
  head.className='todo-done-heading';toggle.className='text';clear.className='text';
@@ -1397,6 +1428,7 @@ async function finishLogin(){
  for(const id of ['view','lock','sync-now','export','import','backup-now'])$(id).disabled=false;
  restorePlace();status('本机已登录');
  if(!library)$('quick-search').focus({preventScroll:true});
+ void takeMemos();
 }
 $('auth-form').addEventListener('submit',async event=>{
  event.preventDefault();if(busy)return;busy=true;$('auth-submit').disabled=true;$('auth-error').textContent='';
@@ -1596,6 +1628,8 @@ document.addEventListener('keydown',event=>{
  }
 });
 setInterval(()=>{if(keys&&config.remote&&!syncing)void sync();},30000);
+setInterval(()=>void takeMemos(),15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void takeMemos();});
 // Rounds marked for the bank since the page opened show up while it is open.
 setInterval(()=>{if(keys&&inBank()&&!document.hidden)void takeRounds(true);},120000);
 // Lessons from conversations held since the page opened show up while 语法学习 is open.

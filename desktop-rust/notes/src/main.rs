@@ -6,6 +6,7 @@ mod blobs;
 mod codex;
 mod files;
 mod grammar;
+mod memos;
 mod pictures;
 mod relay;
 #[cfg(windows)]
@@ -32,6 +33,7 @@ use axum::Router;
 use serde_json::{json, Value};
 use tokio::time::{sleep, timeout};
 
+use memos::Memos;
 use pictures::Pictures;
 use relay::Relay;
 #[cfg(windows)]
@@ -54,6 +56,7 @@ struct Backend {
     enrollment: PathBuf,
     store: Arc<Mutex<Store>>,
     pictures: Arc<Pictures>,
+    memos: Arc<Memos>,
     relay: Option<Arc<Relay>>,
     stock_status: Option<tokio::sync::watch::Receiver<stocks::Upload>>,
     worker: Option<Worker>,
@@ -300,6 +303,10 @@ impl Backend {
                 })
                 .await?
             }
+            memos::ROUTE => {
+                let (memos, method) = (self.memos.clone(), method.clone());
+                tokio::task::spawn_blocking(move || memos.request(&method, &input)).await?
+            }
             "/api/open-url" => {
                 if method != Method::POST {
                     return Ok(error(405, "Method not allowed"));
@@ -427,7 +434,8 @@ async fn run() -> io::Result<()> {
         .as_ref()
         .filter(|_| normal || env_path("TNOTES_STOCK_DIR").is_some())
         .map(|relay| stocks::start(store.clone(), relay.clone()));
-    let worker = if normal || env_path("TNOTES_AI_RECORDS").is_some() {
+    let records = normal || env_path("TNOTES_AI_RECORDS").is_some();
+    let worker = if records {
         Some(Worker::start(store.clone(), relay.clone()))
     } else {
         None
@@ -444,6 +452,7 @@ async fn run() -> io::Result<()> {
         csrf,
         store: store.clone(),
         pictures: Arc::new(Pictures::new(&data)),
+        memos: Arc::new(Memos::new(records.then(archive::records_root).flatten())),
         web: client.join("web"),
         open_log: env_path("TNOTES_OPEN_LOG"),
         enrollment: data.join("enrollment.once"),

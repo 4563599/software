@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Local, TimeZone};
@@ -69,10 +69,10 @@ struct Round {
 /// Questions written straight into the bank: a Markdown file in the bank folder, which the notes page takes apart.
 /// Without text it could not be read, as when the company's encryption took the file.
 #[derive(Debug, PartialEq, Serialize)]
-struct Written {
-    name: String,
-    at: i64,
-    text: Option<String>,
+pub struct Written {
+    pub name: String,
+    pub at: i64,
+    pub text: Option<String>,
 }
 
 struct Scanned {
@@ -137,35 +137,31 @@ impl Bank {
         rounds
     }
 
-    fn written(&self) -> Vec<Written> {
-        let files = fs::read_dir(self.root.join("bank"));
-        let read = |file: fs::DirEntry| {
-            let name = file.file_name().into_string().ok()?;
-            if !name.to_lowercase().ends_with(".md") {
-                return None;
-            }
-            let time = file.metadata().and_then(|meta| meta.modified()).ok()?;
-            Some(Written {
-                name,
-                at: DateTime::<Local>::from(time).timestamp_millis(),
-                text: fs::read_to_string(file.path()).ok(),
-            })
-        };
-        let mut written: Vec<_> = files
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(read)
-            .collect();
-        written.sort_by(|a, b| a.name.cmp(&b.name));
-        written
-    }
-
     /// The answer for the notes page.
     pub fn page(&self, updating: bool) -> String {
-        json!({"rounds": self.rounds(), "written": self.written(), "updating": updating})
-            .to_string()
+        let written = written(&self.root.join("bank"));
+        json!({"rounds": self.rounds(), "written": written, "updating": updating}).to_string()
     }
+}
+
+/// The Markdown files of a folder, by name.
+pub fn written(folder: &Path) -> Vec<Written> {
+    let read = |file: fs::DirEntry| {
+        let name = file.file_name().into_string().ok()?;
+        if !name.to_lowercase().ends_with(".md") {
+            return None;
+        }
+        let time = file.metadata().and_then(|meta| meta.modified()).ok()?;
+        Some(Written {
+            name,
+            at: DateTime::<Local>::from(time).timestamp_millis(),
+            text: fs::read_to_string(file.path()).ok(),
+        })
+    };
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut written: Vec<_> = files.filter_map(read).collect();
+    written.sort_by(|a, b| a.name.cmp(&b.name));
+    written
 }
 
 fn marked(archive: &[u8], picked: &[f64]) -> io::Result<Vec<Round>> {
@@ -524,17 +520,17 @@ mod tests {
     #[test]
     fn written_questions_are_passed_on_as_they_are() {
         let root = std::env::temp_dir().join(format!("tnotes-written-{}", std::process::id()));
-        let bank = Bank::new(root.clone());
-        assert_eq!(bank.written(), []);
-        fs::create_dir_all(root.join("bank")).unwrap();
+        let folder = root.join("bank");
+        assert_eq!(written(&folder), []);
+        fs::create_dir_all(&folder).unwrap();
         for (name, bytes) in [
             ("2.md", "@@ Java / 集合\n# HashMap\n数组".as_bytes()),
             ("1.md", b"\xff\xfe%TSD"),
             ("notes.txt", b"no question"),
         ] {
-            fs::write(root.join("bank").join(name), bytes).unwrap();
+            fs::write(folder.join(name), bytes).unwrap();
         }
-        let written = bank.written();
+        let written = written(&folder);
         let text = Some("@@ Java / 集合\n# HashMap\n数组".to_owned());
         assert_eq!(written.len(), 2);
         assert_eq!(

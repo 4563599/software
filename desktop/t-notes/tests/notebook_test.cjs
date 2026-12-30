@@ -329,12 +329,59 @@ parts.memos=async(one,browser)=>{
  await $('#view').click();await page.setViewportSize({width:470,height:810});const chip=name=>page.locator('#memo-quick button',{hasText:name}),lines=()=>page.locator('#memo-quick .todo-tags').evaluateAll(all=>all.map(line=>[...line.children].map(b=>b.firstChild.textContent)));
  await page.locator('[data-quick-filter="note"]').click();same([await lines(),await page.locator('#memo-quick .active').evaluateAll(all=>all.map(b=>b.firstChild.textContent))],[[['全部','未分类','工作'],['周报月报']],['工作','周报月报']],'both levels');await one.shot('52-quick');
  same(await page.locator('#recent-list .record strong').allInnerTexts(),['会议'],'its memos');await chip('周报月报').click();same(await page.locator('#memo-quick .active').evaluateAll(all=>all.map(b=>b.firstChild.textContent)),['工作'],'one up');
- await $('#quick-new').click();same(await $('#folder').innerText(),'工作','goes into the folder shown');await one.shot('53-quick-form');await $('#title').fill('小窗写的');await $('#save').click();await wait(200);assert((await page.locator('#recent-list .record strong').allInnerTexts()).includes('小窗写的'),'and is listed there');
+ await $('#quick-new').click();same(await $('#folder').innerText(),'工作','goes into the folder shown');await one.shot('53-quick-form');await $('#title').fill('小窗写的');await $('#save').click();await page.locator('#recent-list .record',{hasText:'小窗写的'}).waitFor();
  await one.menu(chip('工作'),'重命名');await one.answerName('公司');await wait(100);await chip('公司').waitFor();
  // Logging out leaves no name of a folder behind, not even in what was just said.
  await one.menu(chip('公司'),'新建子文件夹');await one.answerName('公司档案');await wait(80);assert((await page.locator('.nb-toast').innerText()).includes('公司档案'),'says what was made');
  await $('#lock').click();await $('#auth-screen').waitFor();assert(!(await page.evaluate(()=>document.body.textContent)).includes('公司'),'no names after logging out');
  same(two.errors,[],'errors on the second computer');
+};
+
+// Memos written as files by Claude or Codex (skills/mem) come into the folder they name, which is made when it is not there;
+// the file goes once the memo is saved, and only then.
+parts.mem=async(one,browser)=>{
+ const {folderAt,writtenMemo}=await import('file:///'+path.join(repo,'desktop/t-notes/client/web/folders.js').replace(/\\/g,'/'));
+ // What a file says.
+ same(writtenMemo('a.md','\uFEFF文件夹：工作 / 网关\r\n标题: 甲\r\n\r\n  缩进的\r\n标题：正文里的\r\n'),{folder:'工作 / 网关',title:'甲',body:'  缩进的\n标题：正文里的'},'a file with both lines');
+ same([writtenMemo('a.md','## 第一行\n正文'),writtenMemo('记一下.md','文件夹：工作\n')],[{folder:'',title:'第一行',body:'## 第一行\n正文'},{folder:'工作',title:'记一下',body:''}],'without a title');
+ // Where a place is, among 工作 › 网关, 归档 › 网关, 工作 › 串口 and 蓝牙/WiFi.
+ const all=[['w','工作',''],['g','网关','w'],['a','归档',''],['h','网关','a'],['s','串口','w'],['b','蓝牙/WiFi','']].map(([id,name,parent])=>({id,name,parent})),shelf={folders:new Map(all.map(f=>[f.id,f])),subs:id=>all.filter(f=>f.parent===id)};
+ const at=text=>{const {id,make}=folderAt(shelf,text);return make.length?make.map((f,i)=>f.name+'<'+(i?f.parent===make[i-1].id:f.parent)).join()+(make.at(-1).id===id):id;};
+ same(['','未分类','工作','工作 / 网关','归档›网关','工作／ 网 关 / ','串口','蓝牙 / wifi'].map(at),['','','w','g','h','g','s','b'],'folders that are there');
+ same(['生活','工作 > 蓝牙','网关','串口/日志/2026'].map(at),['生活<true','蓝牙<wtrue','网关<true','日志<s,2026<truetrue'],'folders to make');
+
+ const {page,$}=one,folder=path.join(work,'records','memo'),meta=async title=>(await page.locator('#record-list .record',{hasText:title}).locator('small').innerText()).replace(' · 待同步',''),names=()=>page.locator('#memo-tree .nb-folders .nb-name span').allInnerTexts();
+ fs.mkdirSync(folder,{recursive:true});let age=100;
+ // `time` is when the file was written; looked at again as when the window comes back to the front.
+ const write=(name,text,time=new Date(Date.now()-1000*age--))=>{const file=path.join(folder,name);fs.writeFileSync(file,text);fs.utimesSync(file,time,time);return {file,time};};
+ const look=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange'))),gone=async file=>{for(let i=0;i<60;i++){if(!fs.existsSync(file))return;if(i%10===0)await look();await wait(100);}throw Error('still there: '+file);};
+ await $('#view').click();await page.locator('[data-filter="note"]').click();
+ // Folder and sub-folder are made, and the text is what was written, down to lines that start like a mark.
+ const body='## 步骤\n\n1. 接线\n2. 打开串口\n\n| 参数 | 值 |\n| --- | --- |\n| 波特率 | 115200 |\n\n```diff\n@@ -1,2 +1,2 @@\n-旧\n+新\n```\n\n文件夹：正文里的字';
+ let {file,time}=write('1.md','文件夹：工作 / 网关\n标题：串口调试步骤\n\n'+body+'\n');await gone(file);
+ await $('#notice',{hasText:'「串口调试步骤」→ 工作 › 网关'}).waitFor();await page.locator('#memo-tree .nb-row',{hasText:'工作'}).locator('.nb-fold').click();
+ same([await names(),await meta('串口调试步骤')],[['工作','网关'],'工作 › 网关'],'made and placed');await page.locator('#record-list .record-open',{hasText:'串口调试步骤'}).click();
+ await $('#edit').click();same(await $('#body').inputValue(),body,'word for word');await $('#cancel-edit').click();await one.shot('60-mem');
+ // The same file once more, as if it could not be deleted: no second memo.
+ write('1.md','文件夹：工作 / 网关\n标题：串口调试步骤\n\n'+body+'\n',time);await gone(file);await wait(150);same(await page.locator('#record-list .record').count(),1,'taken once');
+ // The inner folder alone, one more level, and no folder; several at once.
+ const files=[write('2.md','文件夹：网关\n标题：只写里层\n\n二'),write('3.md','文件夹：工作／网关／日志\n标题：再深一层\n\n三'),write('4.md','文件夹：工作/网关/日志\n标题：同一个新文件夹\n\n四'),write('5.md','标题：没写文件夹\n\n五')];
+ for(const {file} of files)await gone(file);await $('#notice',{hasText:'已收进备忘录：'}).waitFor();await wait(200);
+ for(const title of ['只写里层','再深一层','同一个新文件夹'])assert((await meta(title)).startsWith('工作 › 网关'),title+': '+await meta(title));
+ same([await meta('再深一层'),await meta('同一个新文件夹'),await meta('没写文件夹')],['工作 › 网关 › 日志','工作 › 网关 › 日志','备忘录 · 未分类'],'their folders');
+ await page.locator('#memo-tree .nb-row',{hasText:'网关'}).locator('.nb-fold').click();same(await names(),['工作','网关','日志'],'made once');
+ // What cannot be read, or is too long, stays where it is and is named; an empty one just stays.
+ const kept=[write('坏的.md',Buffer.from([0xff,0xfe,0x25,0x54])),write('长的.md','标题：太长\n\n'+'长'.repeat(50001)),write('空的.md','')];await look();
+ await $('#notice',{hasText:/坏的\.md|长的\.md/}).waitFor();await wait(500);for(const {file} of kept)assert(fs.existsSync(file),'was deleted: '+file);same(await page.locator('#record-list .record').count(),5,'nothing half taken');for(const {file} of kept)fs.rmSync(file);
+ // Someone writing is left alone; in the notebook they come in as well.
+ await $('#new-record').click();await $('#title').fill('正在写');await $('#body').fill('写到一半');({file}=write('6.md','文件夹：生活\n标题：别打扰\n\n六'));await gone(file);await wait(150);
+ same([await $('#title').inputValue(),await $('#body').inputValue(),await $('#edit-fields').isVisible()],['正在写','写到一半',true],'the form is as it was');await $('#save').click();await wait(200);
+ await one.notebook();({file}=write('7.md','文件夹：生活\n标题：在笔记本里\n\n七'));await gone(file);await wait(150);assert(await $('.nb').isVisible(),'still in the notebook');await page.locator('[data-filter="note"]').click();same(await meta('在笔记本里'),'生活','came in');
+ // Nobody logged in: the file waits. After the login it comes in by itself, and after a reload nothing is there twice.
+ await one.sync();await $('#lock').click();await $('#auth-screen').waitFor();({file}=write('8.md','文件夹：生活\n标题：等登录\n\n八'));await look();await wait(500);assert(fs.existsSync(file),'taken without a login');
+ await one.login();for(let i=0;i<60&&fs.existsSync(file);i++)await wait(100);assert(!fs.existsSync(file),'not taken after the login');await one.sync();
+ const two=await computer(browser,'two');await two.page.locator('#view').click();await two.page.locator('[data-filter="note"]').click();await two.page.waitForFunction(()=>document.querySelectorAll('#record-list .record').length===9);
+ same(await two.page.locator('#record-list .record strong',{hasText:'冲突副本'}).count(),0,'no copies');assert(![...vault.items.values()].some(row=>JSON.stringify(row).includes('串口')),'only sealed on the server');same(fs.readdirSync(folder),[],'no plain copy left');same(two.errors,[],'errors on the second computer');
 };
 
 // The notes, 题库 and 语法学习 are the parts of the notebook, in the library and in the quick window.

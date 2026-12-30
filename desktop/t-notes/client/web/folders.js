@@ -39,6 +39,31 @@ export function inPlace(s,at){
  if(!at)return ()=>true;
  const ids=new Set(at===none?['']:s.below(at));return id=>ids.has(s.note(id)?.folder);
 }
+// Where "工作 / 网关" is, and which folders have to be made for it. A folder inside another one can be named alone while
+// there is only one of that name, and a name may hold a slash itself.
+export function folderAt(s,text){
+ const key=name=>name.replace(/[／›>\\]/g,'/').replace(/\s+/g,'').toLowerCase(),names=text.replace(/[／›>\\]/g,'/').split('/').map(name=>name.trim().slice(0,40)).filter(Boolean);
+ if(!names.length||names.length===1&&names[0]===outside)return {id:'',make:[]};
+ const down=(id,rest)=>{
+  for(let n=rest.length;n;n--){const f=s.subs(id).find(f=>key(f.name)===key(rest.slice(0,n).join('/')));if(f)return down(f.id,rest.slice(n));}
+  return {id,rest};
+ };
+ let {id,rest}=down('',names);
+ if(!id){const inner=[...s.folders.values()].filter(f=>key(f.name)===key(names[0]));if(inner.length===1)({id,rest}=down(inner[0].id,names.slice(1)));}
+ const make=[];for(const name of rest){const next=crypto.randomUUID();make.push({id:next,name,parent:id});id=next;}
+ return {id,make};
+}
+// A memo that Claude or Codex wrote as a file (skills/mem): "文件夹：工作 / 网关" and "标题：…" on top, then the text.
+export function writtenMemo(name,text){
+ const lines=text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n'),said={};
+ while(lines.length){
+  const head=lines[0].match(/^\s*(文件夹|标题)\s*[:：]\s*(.*)$/);
+  if(head&&!(head[1] in said))said[head[1]]=head[2].trim();else if(lines[0].trim())break;
+  lines.shift();
+ }
+ const body=lines.join('\n').trimEnd(),first=(lines[0]||'').replace(/^\s*#+\s*/,'').trim();
+ return {folder:said['文件夹']||'',title:(said['标题']||first||name.replace(/\.md$/i,'')).slice(0,200),body};
+}
 // The folders as lines of buttons, where there is no room for a tree: the outermost, then those inside each chosen one.
 export function folderLines(s,at){
  const path=s.path(at).map(f=>f.id);
@@ -72,13 +97,16 @@ export function folderTools(hooks,draw,what){
  // ---- Changes
  const write=entries=>{const saved=hooks.apply(entries);saved.catch(()=>{});refresh();draw();return saved;};
  const put=(id,change)=>({id,previous:s.note(id)?.r||null,value:{...s.note(id).r,...change}});
- function changeFolders(changes,more=[]){
+ const changeFolders=(changes,more=[])=>write([...folderEntries(changes),...more]);
+ function folderEntries(changes){
   refresh();const now=Date.now(),all=new Map(s.known);
   for(const change of changes){const old=all.get(change.id);all.set(change.id,{...old,...change,at:Math.max(now,(old?.at||0)+1)});}
   const folders=[...all.values()].filter(f=>!f.gone||now-f.at<200*day).map(({id,name,parent,at,gone})=>({id,name,parent,at,...(gone?{gone}:{})}));
   const [first,...others]=s.lists;
-  return write([{id:first?.[0]||crypto.randomUUID(),previous:first?.[1]||null,value:{...blank,kind:what.list,title:what.title,folders,created:first?.[1].created||now,updated:now}},...others.map(([id,r])=>({id,previous:r,value:{...r,deleted:true,updated:now}})),...more]);
+  return [{id:first?.[0]||crypto.randomUUID(),previous:first?.[1]||null,value:{...blank,kind:what.list,title:what.title,folders,created:first?.[1].created||now,updated:now}},...others.map(([id,r])=>({id,previous:r,value:{...r,deleted:true,updated:now}}))];
  }
+ // The folder that is named, with what has to be saved for it: nothing when it is there already.
+ function folderFor(text){refresh();const {id,make}=folderAt(s,text);return {id,entries:make.length?folderEntries(make):[]};}
  async function addFolder(parent=''){
   const name=await ask(parent?`在「${s.folder(parent).name}」里新建子文件夹`:'新建文件夹');if(!name)return null;
   const id=crypto.randomUUID();changeFolders([{id,name,parent}]);toast(`已新建「${name}」`);return id;
@@ -104,7 +132,7 @@ export function folderTools(hooks,draw,what){
  }
  // Logged out: nothing of the records stays here or on the screen.
  const close=()=>{s=shelf([],what);clearTimeout(toastTimer);document.querySelector('.nb-toast')?.remove();};
- return {get shelf(){return s;},refresh,close,toast,ask,pick,write,put,addFolder,renameFolder,moveFolder,moveFolderTo,dropFolder,move,moveTo,actions,manage};
+ return {get shelf(){return s;},refresh,close,toast,ask,pick,write,put,folderFor,addFolder,renameFolder,moveFolder,moveFolderTo,dropFolder,move,moveTo,actions,manage};
 }
 
 // The desktop's tree of folders, drawn into `host`. `tree` has: open, the set of unfolded folders; rows(), what stands

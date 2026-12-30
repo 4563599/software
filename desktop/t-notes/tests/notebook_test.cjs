@@ -403,6 +403,59 @@ parts.mem=async(one,browser)=>{
  same(await two.page.locator('#record-list .record strong',{hasText:'冲突副本'}).count(),0,'no copies');assert(![...vault.items.values()].some(row=>JSON.stringify(row).includes('串口')),'only sealed on the server');same(fs.readdirSync(folder),[],'no plain copy left');same(two.errors,[],'errors on the second computer');
 };
 
+// Bringing a memo up to date (skills/mem): it is asked for with a file, read beside it, and comes back as one.
+parts.update=async one=>{
+ const {findMemos,looksSecret,memoFolders,memoReply,shelf,writtenMemo}=await import('file:///'+path.join(repo,'desktop/t-notes/client/web/folders.js').replace(/\\/g,'/'));
+ // What the files say, and what stays an ordinary memo.
+ same([writtenMemo('a.md','\uFEFF取出：工作 / 网关 / 甲\r\n'),writtenMemo('a.md','取出：现金\n还有一行').wanted],[{wanted:'工作 / 网关 / 甲'},undefined],'asking');
+ same(writtenMemo('a.md','状态：已取出\n编号：n1\n版本：v1\n标题：甲\n改于：今天\n\n标题：正文里的\n\n版本：2\n'),{id:'n1',version:'v1',folder:'',title:'甲',body:'标题：正文里的\n\n版本：2'},'the new text');
+ same(writtenMemo('a.md','标题：甲\n\n版本：2\n编号：7'),{folder:'',title:'甲',body:'版本：2\n编号：7'},'an ordinary memo');same(writtenMemo('a.md','状态：很好\n\n正文').body,'状态：很好\n\n正文','no number, no update');
+ // Which memo is meant.
+ const memo=(id,title,folder='')=>[id,{kind:'note',title,folder,body:'',updated:0}],tree=[['w','工作',''],['g','网关','w'],['l','生活','']].map(([id,name,parent])=>({id,name,parent,at:1}));
+ const s=shelf([['list',{kind:memoFolders.list,folders:tree}],memo('1','串口调试步骤','g'),memo('2','串口','w'),memo('3','串口','l'),memo('4','TCP/IP 笔记'),['5',{...memo('5','串口')[1],deleted:true}]],memoFolders),find=text=>findMemos(s,text).map(n=>n.id).join();
+ same(['串口调试步骤','串口','工作 / 网关 / 串口调试步骤','工作›串口','工作 / 串口调试','调试','tcp/ip笔记','未分类 / 串口','3','5','生活 / 调试','没有的',''].map(find),['1','2,3','1','2','1','1','4','','3','','','',''],'found');
+ const several=memoReply(s,findMemos(s,'串口'));assert(several.startsWith('状态：找到 2 条')&&several.includes('- 工作 / 串口（编号：2，')&&several.includes('- 生活 / 串口（编号：3，'),several);
+ same(['密码：abc','| Password | x |','api_key = 1','**密码**：x','忘记密码怎么办','tokenizer','改密码的步骤'].map(looksSecret),[true,true,true,true,false,false,false],'passwords');
+
+ const {page,$}=one,folder=path.join(work,'records','memo'),read=path.join(folder,'read');fs.mkdirSync(folder,{recursive:true});let age=100;
+ const write=(name,text,old=age--)=>{const file=path.join(folder,name),time=new Date(Date.now()-1000*old);fs.writeFileSync(file,text);fs.utimesSync(file,time,time);return file;};
+ const look=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange'))),until=async(ok,what)=>{for(let i=0;i<60;i++){if(await ok())return;if(i%10===0)await look();await wait(100);}throw Error('not yet: '+what);};
+ const send=async(name,text)=>{const file=write(name,text);await until(()=>!fs.existsSync(file),name);},answer=name=>fs.readFileSync(path.join(read,name),'utf8'),said=(text,what)=>text.match(new RegExp('^\\uFEFF?'+what+'：(.*)$','m'))?.[1],ask=$('.memo-ask');
+ const titles=()=>page.locator('#record-list .record strong').allInnerTexts(),row=title=>page.locator('#record-list .record-open').filter({has:page.locator('strong',{hasText:title})}).first(),body=async title=>{await row(title).click();await $('#edit').click();const text=await $('#body').inputValue();await $('#cancel-edit').click();return text;};
+ await $('#view').click();await page.locator('[data-filter="note"]').click();
+ // Written by Claude or Codex before: given at once, word for word, and nothing asked.
+ const first='## 步骤\n\n1. 接线\n\n标题：正文里的';await send('0.md','文件夹：工作 / 网关\n标题：串口调试步骤\n\n'+first);
+ await send('1.md','取出：工作 / 串口调试');let text=answer('1.md');
+ assert(text.startsWith('\uFEFF状态：已取出\n')&&text.includes('\n文件夹：工作 / 网关\n标题：串口调试步骤\n')&&text.endsWith('\n\n'+first+'\n'),text);same(await ask.count(),0,'not asked');
+ // The new text under the same name: the memo has it, the old one is in the trash, and no plain copy is left.
+ const head=()=>'编号：'+said(text,'编号')+'\n版本：'+said(text,'版本')+'\n';let next=first+'\n2. 波特率 115200';
+ await send('1.md',head()+'标题：串口调试步骤\n\n'+next+'\n');await $('#notice',{hasText:'已更新备忘录「串口调试步骤」，更新前的内容在回收站'}).waitFor();await one.shot('70-updated');
+ same([fs.readdirSync(folder),await titles(),await body('串口调试步骤')],[[],['串口调试步骤'],next],'updated in its place');
+ await page.locator('[data-filter="trash"]').click();same((await titles()).map(title=>title.replace(/\d{4}-\d\d-\d\d \d\d:\d\d/,'时间')),['串口调试步骤（时间 更新前）'],'what was there');
+ // That one can come back, beside the new one.
+ await page.locator('#record-list .record-open').first().click();await $('#delete').click();await page.locator('[data-filter="note"]').click();same([(await titles()).length,await body('更新前')],[2,first],'restored');
+ // Changed by hand in the meantime: nothing is lost, and the memo of the user stays.
+ await send('2.md','取出：'+said(text,'编号'));text=answer('2.md');await row(/^串口调试步骤$/).click();await $('#edit').click();await $('#body').fill('自己改的');
+ const file=write('2.md',head()+'文件夹：生活\n标题：新名字\n\n整理过的');await look();await wait(400);assert(fs.existsSync(file),'taken while the memo is being edited');
+ await $('#save').click();await until(()=>!fs.existsSync(file),'2.md');await $('#notice',{hasText:'没有覆盖。更新稿另存为「新名字（更新稿）」'}).waitFor();same([await body(/^串口调试步骤$/),await body('更新稿')],['自己改的','整理过的'],'both are there');
+ // A memo changed by hand, or with a password in it: only when the user says so.
+ let request=write('3.md','取出：串口调试步骤（');await until(()=>!fs.existsSync(request),'3.md');same(said(answer('3.md'),'状态'),'已取出','the restored one');
+ request=write('4.md','取出：编号不对');await until(()=>!fs.existsSync(request),'4.md');same(said(answer('4.md'),'状态'),'没有找到','nothing found');
+ const mine=async(name,button)=>{request=write(name,'取出：我自己写的');await until(()=>ask.isVisible(),'asked');await wait(300);assert(fs.existsSync(request)&&!fs.existsSync(path.join(read,name)),'given without a word');if(button){await ask.locator('button',{hasText:button}).click();await until(()=>!fs.existsSync(request),name);}};
+ await $('#new-record').click();await $('#title').fill('我自己写的');await $('#body').fill('服务器密码：不能说');await $('#save').click();await wait(200);
+ await mine('5.md','不允许');same([answer('5.md'),await ask.count()],['\uFEFF状态：不允许读取\n',0],'refused');
+ await mine('6.md');assert((await ask.innerText()).includes('里面好像有密码'),await ask.innerText());await one.shot('71-ask');await page.setViewportSize({width:470,height:810});await one.shot('72-ask-small');await page.setViewportSize({width:1440,height:900});
+ await ask.locator('button',{hasText:/^允许$/}).click();await until(()=>!fs.existsSync(request),'6.md');text=answer('6.md');assert(text.includes('服务器密码：不能说'),text);
+ // An update without a text wipes nothing; one that moves the memo and names it anew does. With the password it is asked again.
+ const empty=write('6.md',head()+'\n');await look();await $('#notice',{hasText:'没有正文'}).waitFor();assert(fs.existsSync(empty),'taken without a text');fs.rmSync(empty);
+ await send('6.md',head()+'文件夹：生活\n标题：服务器\n\n服务器密码：不能说\n系统：Linux');assert((await page.locator('#record-list .record',{hasText:'服务器'}).first().locator('small').innerText()).startsWith('生活'),'moved');
+ request=write('7.md','取出：服务器');await until(()=>ask.isVisible(),'asked again');
+ // Withdrawn, the question goes. Asked long ago, nobody waits any more. Logged out, nothing is given or asked.
+ fs.rmSync(request);await until(async()=>!await ask.count(),'question withdrawn');request=write('8.md','取出：更新稿',700);await until(()=>!fs.existsSync(request),'8.md');assert(!fs.existsSync(path.join(read,'8.md')),'answered too late');
+ request=write('9.md','取出：服务器');await until(()=>ask.isVisible(),'asked');await one.sync();await $('#lock').click();await $('#auth-screen').waitFor();same(await ask.count(),0,'question gone with the login');await look();await wait(300);assert(fs.existsSync(request),'answered without a login');fs.rmSync(request);
+ assert(![...vault.items.values()].some(row=>JSON.stringify(row).includes('串口')),'only sealed on the server');
+};
+
 // The notes, 题库 and 语法学习 are the parts of the notebook, in the library and in the quick window.
 parts.parts=async one=>{
  const {page,$}=one,part=name=>page.locator('#notebook-parts button',{hasText:name}),quick=name=>page.locator('#quick-parts button',{hasText:name}),active=async selector=>(await page.locator(selector+' .active').allInnerTexts()).join();

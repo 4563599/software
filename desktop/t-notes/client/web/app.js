@@ -1,7 +1,7 @@
 import {derive,restore,encrypt,decrypt,randomSalt,serverRecords} from './crypto.js';
 import {detectLang,firstLink,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
-import {folderLines,folderTools,folderTree,inPlace,memoFolders,outside,placeOn,shelf,writtenMemo} from './folders.js';
+import {findMemos,folderLines,folderTools,folderTree,inPlace,looksSecret,memoFolders,memoReply,minute,outside,placeOn,shelf,writtenMemo} from './folders.js';
 import {icon} from './noteicons.js';
 import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
@@ -1094,32 +1094,82 @@ async function takeRounds(fresh=false){
 }
 // Memos that Claude or Codex wrote for a folder (skills/mem) come over into the vault, with the folders they name. The file
 // goes only once the memo is saved here, and then no plain copy is left. The id comes from the file, so one that could not
-// be deleted yet is not taken twice.
+// be deleted yet is not taken twice. A file can also ask for a memo, and bring the new text for it.
 let takingMemos=false;const memosTold=new Set();
+const memoVersion=r=>bankId(profile().id,'version|'+r.title+'|'+r.body);
+// What was asked for goes to Claude or Codex in the clear. What they wrote is given at once; a memo written or changed by
+// hand, or one that seems to hold a password, only once the user allows it here. Undefined while that is open; null when
+// nobody waits for the answer any more.
+let memoAsk=null;const memoAnswers=new Map();
+function closeMemoAsk(){memoAsk?.box.remove();memoAsk=null;}
+async function memoFor(wanted,request,at){
+ if(Date.now()-at>6e5)return null;
+ const s=memos.refresh(),found=findMemos(s,wanted),[n]=found;if(found.length!==1)return memoReply(s,found);
+ const secret=looksSecret(n.r.title+'\n'+n.r.body),answer=memoAnswers.get(request);
+ if(answer==='no')return '状态：不允许读取\n';
+ if(answer!==n.id&&(secret||!n.r.ai)){
+  if(!memoAsk){
+   const box=element('div','memo-ask'),say=value=>{memoAnswers.set(request,value);closeMemoAsk();void takeMemos();},button=(label,value)=>{const b=element('button','',label);b.type='button';b.addEventListener('click',()=>say(value));return b;};
+   box.setAttribute('role','alert');box.append(element('p','','Claude 或 Codex 要读取备忘录「'+n.r.title+'」来更新它，内容会发给 AI。'+(secret?'里面好像有密码。':'')),button('不允许','no'),button('允许',n.id));
+   document.body.append(box);memoAsk={request,box};
+  }
+  return undefined;
+ }
+ return memoReply(s,found,await memoVersion(n.r));
+}
+// The new text for a memo. What was there goes to the trash as a memo of its own. Changed here since it was read, or gone,
+// the new text becomes a memo beside it. Undefined while the memo is being edited.
+async function updateMemo(id,{id:number,version,folder,title,body}){
+ const n=memos.refresh().note(number),same=n&&await memoVersion(n.r)===version;
+ if(!keys||n&&plain.get(number)!==n.r||same&&editing&&selected===number)return undefined;
+ const now=Date.now(),place=folder&&folder!==outside?memos.folderFor(folder):{id:folder?'':n?.folder||'',entries:[]},name=title||n?.r.title||'未命名记录';
+ if(!same){
+  const beside=name.slice(0,190)+'（更新稿）';
+  await applyLocal([...place.entries,{id,value:{...newMemoFrom(beside,body,place.id),created:now}}]);
+  return {keep:true,text:n?'「'+n.r.title+'」在更新期间改过，没有覆盖。更新稿另存为「'+beside+'」。':'要更新的备忘录已经不在了，内容另存为「'+beside+'」。'};
+ }
+ if(name===n.r.title&&body===n.r.body&&place.id===n.folder)return {text:'「'+name+'」的内容没有变化'};
+ await applyLocal([...place.entries,{id,value:{...n.r,title:n.r.title.slice(0,170)+'（'+minute(now)+' 更新前）',pinned:false,deleted:true,updated:now}},{id:number,previous:n.r,value:{...n.r,title:name,body,folder:place.id,ai:true,updated:now}}]);
+ if(selected===number&&!editing)showViewer();
+ return {text:'已更新备忘录「'+name+'」，更新前的内容在回收站'};
+}
+const newMemoFrom=(title,body,folder)=>({kind:'note',title,body,folder,tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',ai:true,deleted:false,updated:Date.now()});
 async function takeMemos(){
  // On a new computer the folders come with the first sync; before that they would be made again.
  if(!keys||takingMemos||config.remote&&!cache.data.lastSync)return;
  takingMemos=true;const mine=keys,taken=[];
  try{
-  for(const {name,at,text} of (await api('/api/memos')).memos){
+  const files=(await api('/api/memos')).memos,requests=new Set();
+  for(const {name,at,text} of files){
+   const done=more=>api('/api/memos',{method:'POST',body:{name,at,...more}});
    const id=await bankId(profile().id,'memo|'+name+'|'+at);if(keys!==mine)return;
    if(!plain.has(id)){
-    const {folder,title,body}=writtenMemo(name,text||''),trouble=text===null?'读不出来，可能被加密了':body.length>50000?'超过 5 万字，请分成几条':'';
+    const memo=writtenMemo(name,text||''),{folder,title,body}=memo;
+    if(memo.wanted){
+     requests.add(id);const reply=await memoFor(memo.wanted,id,at);if(keys!==mine)return;
+     if(reply!==undefined)await done(reply===null?{}:{reply});
+     continue;
+    }
+    const trouble=text===null?'读不出来，可能被加密了':body.length>50000?'超过 5 万字，请分成几条':memo.id&&!body.trim()?'没有正文':'';
     if(trouble&&!memosTold.has(id)){memosTold.add(id);notice('备忘录文件“'+name+'”没有收进来：'+trouble,'keep');}
     if(trouble||!text.trim())continue;
-    const place=memos.folderFor(folder);
-    await applyLocal([...place.entries,{id,value:{kind:'note',title,body,folder:place.id,tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',deleted:false,created:at,updated:Date.now()}}]);
-    taken.push('「'+title+'」→ '+(place.id?memos.refresh().pathText(place.id):outside));
+    if(memo.id){const told=await updateMemo(id,memo);if(!told)continue;taken.push(told);}
+    else{
+     const place=memos.folderFor(folder);await applyLocal([...place.entries,{id,value:{...newMemoFrom(title,body,place.id),created:at}}]);
+     taken.push({text:'已收进备忘录：「'+title+'」→ '+(place.id?memos.refresh().pathText(place.id):outside)});
+    }
    }
    if(keys!==mine)return;
-   await api('/api/memos',{method:'POST',body:{name,at}});
+   await done();
   }
+  if(memoAsk&&!requests.has(memoAsk.request))closeMemoAsk();
  }catch{/* The files are still there and come over the next time. */}
  finally{
   takingMemos=false;
   if(taken.length&&keys===mine){
    if(inMemos()&&!editing&&!selected)openDefaultRecord();else renderList();
-   notice('已收进备忘录：'+(taken.length>1?taken.length+' 条':taken[0]));
+   const kept=taken.filter(told=>told.keep);
+   if(kept.length)notice(kept.map(told=>told.text).join('\n'),'keep');else notice(taken.length>1?'已收进备忘录：'+taken.length+' 条':taken[0].text);
   }
  }
 }
@@ -1398,7 +1448,7 @@ function clearUnlocked(){
  $('master').value='';$('master-confirm').value='';$('workspace').hidden=true;$('auth-screen').hidden=false;$('lock-state').textContent='未登录';
  for(const id of [...fields,'prompt-output','view-password','search','quick-search','tag-filter','todo-add-quick','todo-add-library','todo-title-quick','todo-title-library','todo-tag-quick','todo-tag-library'])$(id).value='';
  todoTag='';for(const id of ['todo-add-quick','todo-add-library'])fitTodoBox($(id));
- memoAt='';memos.close();memoTree.clear();$('memo-quick').replaceChildren();$('folder').replaceChildren();
+ memoAt='';closeMemoAsk();memoAnswers.clear();memos.close();memoTree.clear();$('memo-quick').replaceChildren();$('folder').replaceChildren();
  bankPlace={inbox:false,category:'',sub:''};placeForm.set({});roundsAt=0;writtenSeen='';clearTimeout(roundsTimer);
  for(const id of ['bank-tree','bank-quick','bank-place','bank-count','read-bank','read-inbox-text','place-fields','bank-hint'])$(id).replaceChildren();
  for(const id of ['todo-tags-quick','todo-tags-library','todo-tag-list'])$(id).replaceChildren();

@@ -39,10 +39,11 @@ export function inPlace(s,at){
  if(!at)return ()=>true;
  const ids=new Set(at===none?['']:s.below(at));return id=>ids.has(s.note(id)?.folder);
 }
+const slashes=text=>text.replace(/[／›>\\]/g,'/'),key=name=>slashes(name).replace(/\s+/g,'').toLowerCase(),steps=text=>slashes(text).split('/').map(name=>name.trim()).filter(Boolean);
 // Where "工作 / 网关" is, and which folders have to be made for it. A folder inside another one can be named alone while
 // there is only one of that name, and a name may hold a slash itself.
 export function folderAt(s,text){
- const key=name=>name.replace(/[／›>\\]/g,'/').replace(/\s+/g,'').toLowerCase(),names=text.replace(/[／›>\\]/g,'/').split('/').map(name=>name.trim().slice(0,40)).filter(Boolean);
+ const names=steps(text).map(name=>name.slice(0,40));
  if(!names.length||names.length===1&&names[0]===outside)return {id:'',make:[]};
  const down=(id,rest)=>{
   for(let n=rest.length;n;n--){const f=s.subs(id).find(f=>key(f.name)===key(rest.slice(0,n).join('/')));if(f)return down(f.id,rest.slice(n));}
@@ -53,9 +54,37 @@ export function folderAt(s,text){
  const make=[];for(const name of rest){const next=crypto.randomUUID();make.push({id:next,name,parent:id});id=next;}
  return {id,make};
 }
-// A memo that Claude or Codex wrote as a file (skills/mem): "文件夹：工作 / 网关" and "标题：…" on top, then the text.
+// The memos meant by "工作 / 网关 / 串口调试步骤": by the number, by the title, or else by a part of it. Folders in front narrow
+// it down, and need not all be named.
+export function findMemos(s,text){
+ const one=s.note(text.trim()),names=steps(text);if(one)return [one];
+ const inside=(n,place)=>!place.length||place.length===1&&place[0]===outside&&!n.folder||('/'+s.path(n.folder).map(f=>key(f.name)).join('/')+'/').includes('/'+place.map(key).join('/')+'/');
+ for(const fits of [(title,wanted)=>title===wanted,(title,wanted)=>title.includes(wanted)])for(let at=0;at<names.length;at++){
+  const wanted=key(names.slice(at).join('/')),found=s.notes.filter(n=>fits(key(n.r.title),wanted)&&inside(n,names.slice(0,at)));if(found.length)return found;
+ }
+ return [];
+}
+export const minute=at=>{const d=new Date(at),two=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate())+' '+two(d.getHours())+':'+two(d.getMinutes());};
+// The answer to a file that asks for a memo: the memo, or which ones it could be.
+export function memoReply(s,found,version=''){
+ const place=n=>s.path(n.folder).map(f=>f.name).join(' / ')||outside;
+ if(!found.length)return '状态：没有找到\n';
+ if(found.length>1)return '状态：找到 '+found.length+' 条，请写编号再取一次\n\n'+found.slice(0,20).map(n=>'- '+place(n)+' / '+n.r.title+'（编号：'+n.id+'，改于 '+minute(n.r.updated)+'）\n').join('');
+ const [n]=found;return '状态：已取出\n编号：'+n.id+'\n版本：'+version+'\n文件夹：'+place(n)+'\n标题：'+n.r.title+'\n改于：'+minute(n.r.updated)+'\n\n'+n.r.body+'\n';
+}
+// Whether a password or the like seems to be in there.
+export const looksSecret=text=>/(密码|口令|密钥|令牌|password|passwd|pwd|secret|token|api[ _-]?key)["'`*]*\s*(是|为|[:：=|])\s*\S/i.test(text);
+// A memo that Claude or Codex wrote as a file (skills/mem): "文件夹：工作 / 网关" and "标题：…" on top, then the text. With only
+// "取出：…" it asks for a memo; with the number and version of that answer on top it is the new text for it.
 export function writtenMemo(name,text){
- const lines=text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n'),said={};
+ const clean=text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'),wanted=clean.trim().match(/^取出\s*[:：]\s*(.+)$/);if(wanted)return {wanted:wanted[1]};
+ const lines=clean.split('\n'),said={};
+ if(/^\s*(状态|编号)\s*[:：]/.test(clean)){
+  const end=lines.findIndex((line,i)=>i&&!line.trim()),top=end<0?lines.splice(0):lines.splice(0,end+1),say={};
+  for(const line of top){const head=line.match(/^\s*(编号|版本|文件夹|标题)\s*[:：]\s*(.*)$/);if(head)say[head[1]]=head[2].trim();}
+  if(say['编号'])return {id:say['编号'],version:say['版本']||'',folder:say['文件夹']||'',title:(say['标题']||'').slice(0,200),body:lines.join('\n').replace(/^\n+/,'').trimEnd()};
+  lines.unshift(...top);
+ }
  while(lines.length){
   const head=lines[0].match(/^\s*(文件夹|标题)\s*[:：]\s*(.*)$/);
   if(head&&!(head[1] in said))said[head[1]]=head[2].trim();else if(lines[0].trim())break;

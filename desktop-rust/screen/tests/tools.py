@@ -28,9 +28,7 @@ for library, name, result, takes in [
     (user, "PostMessageW", w.BOOL, [HANDLE, w.UINT, c.c_size_t, c.c_ssize_t]),
     (user, "SendMessageW", c.c_ssize_t, [HANDLE, w.UINT, c.c_size_t, POINTER]),
     (user, "CreateWindowExW", HANDLE, [w.DWORD, TEXT, TEXT, w.DWORD] + [NUMBER] * 4 + [HANDLE] * 3 + [POINTER]),
-    (user, "SetWindowPos", w.BOOL, [HANDLE, HANDLE] + [NUMBER] * 4 + [w.UINT]),
     (user, "GetWindowRect", w.BOOL, [HANDLE, POINTER]),
-    (user, "GetWindowLongW", c.c_long, [HANDLE, NUMBER]),
     (user, "GetWindow", HANDLE, [HANDLE, w.UINT]),
     (user, "GetWindowThreadProcessId", w.DWORD, [HANDLE, POINTER]),
     (user, "GetGUIThreadInfo", w.BOOL, [w.DWORD, POINTER]),
@@ -55,11 +53,11 @@ for library, name, result, takes in [
     function.restype, function.argtypes = result, takes
 
 OVERLAY, CARD, HOSTS = "DesktopTools.Overlay", "DesktopTools.Card", "DesktopTools.Hosts"
-MENU, HOST, FRAME, QUESTION = "#32768", "DesktopTools.Host", "DesktopTools.Frame", "#32770"
+QUESTION = "#32770"
 MOVE, DOWN, UP, RIGHT_DOWN, RIGHT_UP = 0x200, 0x201, 0x202, 0x204, 0x205
 KEY, CHAR, CLOSE, COMMAND, SET_TEXT, GET_TEXT = 0x100, 0x102, 0x10, 0x111, 0x0C, 0x0D
-ESC, ENTER, ARROW_DOWN = 0x1B, 0x0D, 0x28
-SHOW, MINIMIZE, RESTORE = 5, 6, 9
+ESC, ENTER = 0x1B, 0x0D
+SHOW, RESTORE = 5, 9
 CANCEL, NO = 2, 7
 
 
@@ -169,7 +167,7 @@ class Stage:
     def start(self, job, *words, tools=True):
         line = [str(self.program), job]
         if tools:
-            line += ["--tools", f"{self.main},{self.more}", "--near", str(self.more)]
+            line += ["--tools", f"{self.main},{self.more}"]
         line += words
         # subprocess has no word for the desktop, so STARTUPINFO is filled by hand: its size and the desktop's name.
         name = c.create_unicode_buffer(self.name)
@@ -472,39 +470,6 @@ def text(stage):
     user.ShowWindow(stage.more, SHOW)
 
 
-def pin(stage):
-    def choose():
-        """The first window of the menu, under its title."""
-        job = stage.start("pin")
-        window(MENU)
-        for key in ARROW_DOWN, ARROW_DOWN, ENTER:
-            post(user.FindWindowW(HOST, None), KEY, key)
-        post(window(CARD), CLOSE)
-        stage.ended(job)
-
-    def pinned():
-        return bool(user.GetWindowLongW(stage.other, -20) & 8)
-
-    def framed():
-        x, y, wide, high = rect(stage.other)
-        left, top, frame_wide, frame_high = rect(frame)
-        return x - 9 <= left <= x + 9 and y - 9 <= top <= y + 9 and abs(frame_wide - wide) <= 18 and abs(frame_high - high) <= 18
-
-    choose()
-    assert pinned()
-    frame = window(FRAME)
-    until(framed, "the border is around the window")
-    user.SetWindowPos(stage.other, None, 300, 250, 620, 330, 0x14)
-    until(framed, "the border follows the window")
-    user.ShowWindow(stage.other, MINIMIZE)
-    until(lambda: not user.IsWindowVisible(frame), "a minimized window has no border")
-    user.ShowWindow(stage.other, RESTORE)
-    until(lambda: user.IsWindowVisible(frame) and framed(), "the border is back")
-    choose()
-    assert not pinned()
-    gone(FRAME)
-
-
 def hosts(stage):
     kept = (
         "# Copyright (c) 1993-2009 Microsoft Corp.\r\n\r\n# TailscaleHostsSectionStart\r\n"
@@ -611,7 +576,7 @@ def main():
         os.environ["DESKTOP_SCREEN_TEST"] = str(folder)
         stage = Stage(program, folder)
         try:
-            for test in capture, color, ruler, keys, text, pin, hosts, typing:
+            for test in capture, color, ruler, keys, text, hosts, typing:
                 began = time.monotonic()
                 test(stage)
                 print(f"PASS: {test.__name__} ({time.monotonic() - began:.1f} s)")

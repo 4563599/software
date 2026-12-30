@@ -429,15 +429,15 @@ mod tests {
             ..Default::default()
         };
         let short = Card {
-            title: "已置顶".into(),
+            title: "已复制".into(),
             body: "MainActivity.kt".into(),
             ..Default::default()
         };
         assert!(long.layout(1.0).size.cy < 180);
         assert!(short.layout(1.0).size.cy < 80);
         let failed = Card {
-            title: "没有改成".into(),
-            body: "这次没有允许管理员权限，窗口还是原来的样子。".into(),
+            title: "没有认出文字".into(),
+            body: "没有截到屏幕的画面，请再点一次提取文字。".into(),
             problem: true,
             ..Default::default()
         };
@@ -445,7 +445,7 @@ mod tests {
             ("card-color", color(), 1.0, Some(Part::Row(1))),
             ("card-color-125", color(), 1.25, Some(Part::Again)),
             ("card-text", long, 1.0, None),
-            ("card-pin", short, 1.0, Some(Part::Close)),
+            ("card-short", short, 1.0, Some(Part::Close)),
             ("card-problem", failed, 1.0, None),
         ] {
             let canvas = card.picture(&card.layout(scale), hover, scale).unwrap();

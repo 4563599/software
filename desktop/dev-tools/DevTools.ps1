@@ -1694,7 +1694,9 @@ try {
             $tile.Tag | Add-Member -NotePropertyName Tool -NotePropertyValue $entry.Tool
             $screenTips.SetToolTip($tile, $entry.Tip)
             $place = $screenTiles.Count
-            $tile.SetBounds(18 + 262 * ($place % 3), 418 + 74 * [Math]::Floor($place / 3), 250, 64)
+            # The last one takes the rest of its row.
+            $cells = if ($place -eq $T.ScreenTools.Count - 1) { 3 - $place % 3 } else { 1 }
+            $tile.SetBounds(18 + 262 * ($place % 3), 418 + 74 * [Math]::Floor($place / 3), 262 * $cells - 12, 64)
             $screenTiles += $tile
         }
         $numberTile = New-ActionTile -Glyph $glyphs.Calculator -Title $T.Number -Hint $T.NumberHint -Action { Open-NumberWindow }
@@ -1747,7 +1749,7 @@ try {
             return
         }
         try {
-            Start-Process -FilePath $program -ArgumentList ('{0} --tools {1},{2} --near {3}' -f $Tile.Tag.Tool, $form.Handle, $state.More.Form.Handle, $Tile.Handle)
+            Start-Process -FilePath $program -ArgumentList ('{0} --tools {1},{2}' -f $Tile.Tag.Tool, $form.Handle, $state.More.Form.Handle)
         }
         catch {
             $message = $T.ScreenProgramFailed -f $_.Exception.Message

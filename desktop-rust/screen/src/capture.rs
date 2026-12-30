@@ -22,13 +22,11 @@ use windows_sys::{
 use crate::{
     canvas::*,
     card::{Card, COPIED, NOT_COPIED},
-    frame,
     hint::{label, label_place, label_size, Hint},
     lens::{Lens, Line},
     marks::{letters, Kind, Mark},
     overlay::{self, Input, Next, Tool},
     picture,
-    pin::cloaked,
     shot::{Screen, Shot},
     system,
     text::{self, Answer, Found},
@@ -213,16 +211,16 @@ unsafe extern "system" fn add(window: HWND, list: LPARAM) -> i32 {
     if IsWindowVisible(window) != 0
         && IsIconic(window) == 0
         && process != GetCurrentProcessId()
-        // Clicks go through it, as through the borders of windows that are kept in front.
+        // Clicks go through it.
         && style & WS_EX_TRANSPARENT == 0
         && (how & LWA_ALPHA == 0 || alpha > 0)
         // The desktop, which covers all screens.
         && !matches!(system::text(&name).as_str(), "Progman" | "WorkerW")
-        && !cloaked(window)
+        && !system::cloaked(window)
     {
-        let place = frame::edges(window);
+        let place = system::edges(window);
         let owner = GetWindow(window, GW_OWNER);
-        if owner.is_null() || !piece(place, frame::edges(owner)) {
+        if owner.is_null() || !piece(place, system::edges(owner)) {
             (*(list as *mut Vec<RECT>)).push(place);
         }
     }

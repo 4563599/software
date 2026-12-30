@@ -227,11 +227,6 @@ impl Canvas {
         }
     }
 
-    /// For Windows to draw, as long as the canvas is there.
-    pub fn bitmap(&self) -> HBITMAP {
-        self.bitmap
-    }
-
     pub fn whole(&self) -> RECT {
         area(0, 0, self.width, self.height)
     }

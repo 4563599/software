@@ -40,12 +40,6 @@ pub fn text(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..end.unwrap_or(buffer.len())])
 }
 
-pub fn title(window: HWND) -> String {
-    let mut buffer = [0u16; 256];
-    unsafe { GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
-    text(&buffer)
-}
-
 /// A window class; registering it again does no harm.
 pub fn class(name: *const u16, procedure: WNDPROC, cursor: *const u16) {
     unsafe {
@@ -207,38 +201,24 @@ impl Away {
     }
 }
 
-/// A window that is never seen, for what Windows wants an owner for.
-pub struct Host(pub HWND);
-
-impl Host {
-    pub fn new(at: POINT) -> Self {
-        unsafe {
-            class(w!("DesktopTools.Host"), Some(DefWindowProcW), IDC_ARROW);
-            let window = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                w!("DesktopTools.Host"),
-                w!("桌面小工具"),
-                WS_POPUP,
-                at.x,
-                at.y,
-                0,
-                0,
-                null_mut(),
-                null_mut(),
-                GetModuleHandleW(null()),
-                null(),
-            );
-            ShowWindow(window, SW_SHOW);
-            SetForegroundWindow(window);
-            Self(window)
-        }
-    }
+/// Visible for Windows but not for the user: on another desktop, or an app that is suspended.
+pub fn cloaked(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let place = (&mut cloaked as *mut u32).cast();
+    let size = size_of::<u32>() as u32;
+    unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, place, size) >= 0 && cloaked != 0 }
 }
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        unsafe { DestroyWindow(self.0) };
+/// Where the window can be seen, without the invisible edge Windows gives it for the mouse.
+pub fn edges(window: HWND) -> RECT {
+    let mut place = RECT::default();
+    let (to, size) = ((&mut place as *mut RECT).cast(), size_of::<RECT>() as u32);
+    unsafe {
+        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS as u32, to, size) < 0 {
+            GetWindowRect(window, &mut place);
+        }
     }
+    place
 }
 
 fn animate(window: HWND, on: bool) {

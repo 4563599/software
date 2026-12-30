@@ -118,7 +118,9 @@ fn asset(path: &str) -> Option<(&str, &'static str)> {
         "/icon.svg" => Some(("icon.svg", "image/svg+xml; charset=utf-8")),
         "/app.js" | "/rich.js" | "/crypto.js" | "/grammar.js" | "/bank.js" | "/lucide.js"
         | "/stocks.js" | "/folders.js" | "/notebook.js" | "/notedoc.js" | "/noteedit.js"
-        | "/noteicons.js" | "/pictures.js" => Some((&path[1..], "application/javascript; charset=utf-8")),
+        | "/noteicons.js" | "/pictures.js" => {
+            Some((&path[1..], "application/javascript; charset=utf-8"))
+        }
         _ => None,
     }
 }

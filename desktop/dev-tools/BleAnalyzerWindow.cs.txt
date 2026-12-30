@@ -173,6 +173,8 @@ namespace Codex.Ble
             return Open(owner, adbPath, serial, deviceName, BleProject.Octopus.Key);
         }
 
+        /// <summary>The owner gives its icon and its screen. The window stands on its own: neither is put away with the
+        /// other or kept in front of it.</summary>
         public static AnalyzerWindow Open(Form owner, string adbPath, string serial, string deviceName, string projectKey)
         {
             string key = serial ?? "";
@@ -195,7 +197,7 @@ namespace Codex.Ble
             window.Location = new Point(area.Left + (area.Width - window.Width) / 2, area.Top + (area.Height - window.Height) / 2);
             Windows[key] = window;
             window.FormClosed += delegate { Windows.Remove(key); };
-            window.Show(owner);
+            window.Show();
             return window;
         }
 

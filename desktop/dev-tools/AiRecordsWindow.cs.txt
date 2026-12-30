@@ -376,7 +376,7 @@ namespace Codex.AiRecords
                 current.StartPosition = FormStartPosition.Manual;
                 current.Size = new Size(Math.Min(1380, area.Width - 40), Math.Min(900, area.Height - 30));
                 current.Location = new Point(area.Left + (area.Width - current.Width) / 2, area.Top + (area.Height - current.Height) / 2);
-                current.Show(owner);
+                current.Show();
             }
             if (current.WindowState == FormWindowState.Minimized) current.WindowState = FormWindowState.Normal;
             current.Activate();

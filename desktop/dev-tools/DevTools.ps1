@@ -28,6 +28,7 @@ try {
         Import-CSharp -Name 'Codex.TaskbarLook' -Path (Join-Path $PSScriptRoot 'TaskbarLook.cs.txt') -Reference @('System.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll')
         $taskbarLook = 'Codex.DevTools.TaskbarLook' -as [Type]
         $taskbarLook::SetProcessGroup('Codex.DevTools')
+        ('Codex.DevTools.OwnWindows' -as [Type])::Watch()
     }
     catch { }
 
@@ -552,8 +553,8 @@ try {
         (New-ActionTile -Glyph $glyphs.Layers -Title $T.TaskStacks -Hint $T.TaskStacksHint -Action { Invoke-DevAction -Title $T.TaskStacks -Body { Open-TaskWindow } }),
         (New-ActionTile -Glyph $glyphs.Package -Title $T.ApkTitle -Hint $T.ApkHint -Action { Open-InstallWindow }),
         (New-ActionTile -Glyph $glyphs.Stop -Title $T.StopGradle -Hint $T.StopGradleHint -Action { Invoke-DevAction -Title $T.StopGradle -Body { Invoke-GradleStop } }),
-        (New-ActionTile -Glyph $glyphs.Camera -Title $T.Screenshot -Hint $T.ScreenshotHint -Action { Invoke-DevAction -Title $T.Screenshot -Body { Invoke-PhoneScreenshot } }),
-        (New-ActionTile -Glyph $glyphs.Scroll -Title $T.LongScreenshot -Hint $T.LongScreenshotHint -Action { Invoke-DevAction -Title $T.LongScreenshot -Body { Invoke-LongScreenshot } }),
+        (New-ActionTile -Glyph $glyphs.Camera -Title $T.Screenshot -Hint $T.ScreenshotHint -Action { Invoke-DevAction -Title $T.Screenshot -Body { Invoke-PhoneScreenshot } } -Setup { Open-ScreenshotSettings }),
+        (New-ActionTile -Glyph $glyphs.Scroll -Title $T.LongScreenshot -Hint $T.LongScreenshotHint -Action { Invoke-DevAction -Title $T.LongScreenshot -Body { Invoke-LongScreenshot } } -Setup { Open-ScreenshotSettings }),
         (New-ActionTile -Glyph $glyphs.Download -Title $T.ExportBle -Hint $T.ExportBleHint -Action { Invoke-DevAction -Title $T.ExportBle -Body { Invoke-BleExport } }),
         (New-ActionTile -Glyph $glyphs.List -Title $T.ShowBle -Hint $T.ShowBleHint -Action { Invoke-DevAction -Title $T.ShowBle -Body { Open-LogViewer } }),
         (New-ActionTile -Glyph $glyphs.Search -Title $T.AnalyzeBle -Hint $T.AnalyzeBleHint -Action { Invoke-DevAction -Title $T.AnalyzeBle -Body { Open-BleAnalyzer } }),
@@ -565,6 +566,7 @@ try {
         $fileSyncTile,
         (New-ActionTile -Glyph $glyphs.More -Title $T.More -Hint $T.MoreHint -Action { Open-MoreWindow })
     )
+    foreach ($tile in $tiles | Where-Object { $_.Tag.Title -in $T.Screenshot, $T.LongScreenshot }) { $mainTips.SetToolTip($tile, $T.ScreenshotTip) }
 
     $pathCaption = New-Caption -Text $T.PathGroup
     # The project the Bluetooth tools work for (Octopus or evchargo): each keeps its own log folder and app package,
@@ -1054,11 +1056,143 @@ try {
     }
 
     function Save-Screenshot {
+        # A file only when that was chosen (the gear on the tile). Path is empty without one; Error says why there is none
+        # although it was wanted.
         param([string]$Prefix, [byte[]]$Bytes)
 
-        $file = Join-Path ([Environment]::GetFolderPath('Desktop')) ($Prefix + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.png')
-        [IO.File]::WriteAllBytes($file, $Bytes)
-        return $file
+        $saved = [pscustomobject]@{ Name = $Prefix + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.png'; Path = ''; Error = '' }
+        if ($settings.ScreenshotSave) {
+            try {
+                $folder = Get-ScreenshotFolder -Settings $settings
+                [void][IO.Directory]::CreateDirectory($folder)
+                $file = Join-Path $folder $saved.Name
+                [IO.File]::WriteAllBytes($file, $Bytes)
+                $saved.Path = $file
+            }
+            catch {
+                $saved.Error = $T.SaveFailed -f $_.Exception.GetBaseException().Message
+            }
+        }
+        return $saved
+    }
+
+    function New-SavedLine {
+        param($Saved)
+
+        if ($Saved.Path) { return New-ResultLine -Label $T.LabelFile -Value $Saved.Path -Style Code }
+        if ($Saved.Error) { return New-ResultLine -Label $T.LabelFile -Value $Saved.Error -Style Error }
+        return New-ResultLine -Label $T.LabelFile -Value $T.ScreenshotNoFile -Style Muted
+    }
+
+    function New-ScreenshotSettings {
+        # Whether screenshots are kept as files, and where. Nothing changes until it is saved.
+        $dialog = New-Object System.Windows.Forms.Form
+        $dialog.Text = $T.ScreenshotSettings
+        $dialog.Font = $fonts.Body
+        $dialog.BackColor = $theme.Page
+        $dialog.ForeColor = $theme.Text
+        $dialog.Icon = $form.Icon
+        $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $dialog.ShowInTaskbar = $false
+        $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+        $dialog.ClientSize = New-Object System.Drawing.Size(520, 230)
+
+        $keep = New-Object System.Windows.Forms.CheckBox
+        $keep.Text = $T.ScreenshotKeep
+        $keep.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $keep.SetBounds(18, 16, 484, 24)
+        $note = New-Object System.Windows.Forms.Label
+        $note.Text = $T.ScreenshotKeepNote
+        $note.ForeColor = $theme.Muted
+        $note.SetBounds(18, 44, 484, 40)
+        $folderLabel = New-FieldLabel -Text $T.ScreenshotFolder
+        $folderLabel.SetBounds(18, 94, 56, 32)
+        $field = New-InputField
+        $field.Frame.SetBounds(74, 94, 256, 32)
+        $browse = New-SmallButton -Text $T.Browse
+        $browse.SetBounds(340, 94, 76, 32)
+        $desktop = New-SmallButton -Text $T.ScreenshotDesktop
+        $desktop.SetBounds(426, 94, 76, 32)
+        $problem = New-Object System.Windows.Forms.Label
+        $problem.ForeColor = $theme.Error
+        $problem.UseMnemonic = $false
+        $problem.SetBounds(74, 132, 428, 40)
+        $save = New-PrimaryButton -Text $T.RemoteSave
+        $save.SetBounds(296, 180, 100, 32)
+        $cancel = New-SmallButton -Text $T.AccountCancel
+        $cancel.SetBounds(406, 180, 96, 32)
+        $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+        $dialog.Controls.AddRange([System.Windows.Forms.Control[]]@($keep, $note, $folderLabel, $field.Frame, $browse, $desktop, $problem, $save, $cancel))
+        $dialog.AcceptButton = $save
+        $dialog.CancelButton = $cancel
+
+        $editor = [pscustomobject]@{ Form = $dialog; Keep = $keep; Folder = $field.Box; Browse = $browse; Desktop = $desktop; Problem = $problem; Save = $save }
+        foreach ($control in $keep, $field.Box, $browse, $desktop, $save) { $control.Tag = $editor }
+        $keep.Add_CheckedChanged({ param($sender, $eventArgs) Update-ScreenshotSettings -Editor $sender.Tag })
+        $field.Box.Add_TextChanged({ param($sender, $eventArgs) $sender.Tag.Problem.Text = '' })
+        $desktop.Add_Click({ param($sender, $eventArgs) $sender.Tag.Folder.Text = [Environment]::GetFolderPath('Desktop') })
+        $browse.Add_Click({
+            param($sender, $eventArgs)
+            $editor = $sender.Tag
+            $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+            try {
+                $picker.Description = $T.ScreenshotPick
+                if (Test-Path -LiteralPath $editor.Folder.Text -PathType Container -ErrorAction SilentlyContinue) { $picker.SelectedPath = $editor.Folder.Text }
+                if ($picker.ShowDialog($editor.Form) -eq [System.Windows.Forms.DialogResult]::OK) { $editor.Folder.Text = $picker.SelectedPath }
+            }
+            finally { $picker.Dispose() }
+        })
+        $save.Add_Click({
+            param($sender, $eventArgs)
+            if (Save-ScreenshotSettings -Editor $sender.Tag) { $sender.Tag.Form.DialogResult = [System.Windows.Forms.DialogResult]::OK }
+        })
+        $field.Box.Text = Get-ScreenshotFolder -Settings $settings
+        $keep.Checked = $settings.ScreenshotSave
+        Update-ScreenshotSettings -Editor $editor
+        $dialog.ActiveControl = $keep
+        return $editor
+    }
+
+    function Update-ScreenshotSettings {
+        # The folder only counts while files are kept.
+        param($Editor)
+
+        foreach ($control in $Editor.Folder, $Editor.Browse, $Editor.Desktop) { $control.Enabled = $Editor.Keep.Checked }
+        $Editor.Problem.Text = ''
+    }
+
+    function Save-ScreenshotSettings {
+        # True when it could be saved. A folder that is not there yet is made.
+        param($Editor)
+
+        $folder = $Editor.Folder.Text.Trim().Trim('"')
+        if ($Editor.Keep.Checked) {
+            try {
+                if ($folder -notmatch '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { throw $T.ScreenshotFullPath }
+                [void][IO.Directory]::CreateDirectory($folder)
+            }
+            catch {
+                $Editor.Problem.Text = $T.ScreenshotBadFolder -f $_.Exception.GetBaseException().Message
+                return $false
+            }
+            # The desktop is not written down as a path, so it is still found after it has moved.
+            $settings.ScreenshotFolder = if ($folder.TrimEnd('\') -eq [Environment]::GetFolderPath('Desktop')) { '' } else { $folder }
+        }
+        $settings.ScreenshotSave = $Editor.Keep.Checked
+        try { Save-DevToolsSettings -Path $settingsPath -Settings $settings }
+        catch {
+            $Editor.Problem.Text = $T.SaveFailed -f $_.Exception.GetBaseException().Message
+            return $false
+        }
+        return $true
+    }
+
+    function Open-ScreenshotSettings {
+        $editor = New-ScreenshotSettings
+        try { [void]$editor.Form.ShowDialog($form) }
+        finally { $editor.Form.Dispose() }
     }
 
     function Invoke-PhoneScreenshot {
@@ -1076,8 +1210,8 @@ try {
             return
         }
         try {
-            $file = Save-Screenshot -Prefix 'phone_screenshot_' -Bytes $screen.Bytes
-            $lines.Add((New-ResultLine -Label $T.LabelFile -Value $file -Style Code))
+            $saved = Save-Screenshot -Prefix 'phone_screenshot_' -Bytes $screen.Bytes
+            $lines.Add((New-SavedLine -Saved $saved))
             $lines.Add((New-ResultLine -Label $T.LabelSize -Value ('{0} x {1}' -f $screen.Bitmap.Width, $screen.Bitmap.Height)))
             $copyError = Copy-ImageToClipboard -Image $screen.Bitmap
         }
@@ -1091,8 +1225,9 @@ try {
         else {
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.ScreenshotCopied -Style Strong))
         }
-        Write-Result -Title $T.Screenshot -Lines $lines.ToArray() -Success (-not $copyError) -Summary $(if ($copyError) { $message } else { $T.ScreenshotDone })
-        Show-ScreenshotPreview -Path $file -Bytes $screen.Bytes
+        $summary = if ($copyError) { $message } elseif ($saved.Error) { $saved.Error } elseif ($saved.Path) { $T.ScreenshotDone } else { $T.ScreenshotOnlyCopied }
+        Write-Result -Title $T.Screenshot -Lines $lines.ToArray() -Success (-not $copyError -and -not $saved.Error) -Summary $summary
+        Show-ScreenshotPreview -Saved $saved -Bytes $screen.Bytes
     }
 
     function Invoke-LongScreenshot {
@@ -1162,9 +1297,9 @@ try {
                 $image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
                 $bytes = $stream.ToArray()
                 $stream.Dispose()
-                $file = Save-Screenshot -Prefix 'phone_long_screenshot_' -Bytes $bytes
+                $saved = Save-Screenshot -Prefix 'phone_long_screenshot_' -Bytes $bytes
                 $copyError = Copy-ImageToClipboard -Image $image
-                $lines.Add((New-ResultLine -Label $T.LabelFile -Value $file -Style Code))
+                $lines.Add((New-SavedLine -Saved $saved))
                 $lines.Add((New-ResultLine -Label $T.LabelSize -Value ($T.LongSize -f $image.Width, $image.Height, $frames.Count)))
                 $lines.Add((New-ResultLine -Label $T.LabelNote -Value $(if ($frames.Count -eq 1) { $T.LongNoScroll } else { $stopNote }) -Style Muted))
             }
@@ -1178,8 +1313,9 @@ try {
             else {
                 $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.ScreenshotCopied -Style Strong))
             }
-            Write-Result -Title $T.LongScreenshot -Lines $lines.ToArray() -Success (-not $copyError) -Summary $(if ($copyError) { $message } else { $T.LongDone -f $frames.Count })
-            Show-ScreenshotPreview -Path $file -Bytes $bytes
+            $summary = if ($copyError) { $message } elseif ($saved.Error) { $saved.Error } elseif ($saved.Path) { $T.LongDone -f $frames.Count } else { $T.LongOnlyCopied -f $frames.Count }
+            Write-Result -Title $T.LongScreenshot -Lines $lines.ToArray() -Success (-not $copyError -and -not $saved.Error) -Summary $summary
+            Show-ScreenshotPreview -Saved $saved -Bytes $bytes
         }
         finally {
             foreach ($frame in $frames) { $frame.Dispose() }
@@ -1220,6 +1356,8 @@ try {
 
         $copyButton = New-PrimaryButton -Text $T.CopyImage
         $refreshButton = New-SmallButton -Text $T.RefreshScreen
+        # In the place of the two for the file while there is none.
+        $keepButton = New-SmallButton -Text $T.KeepImage
         $openButton = New-SmallButton -Text $T.OpenImage
         $folderButton = New-SmallButton -Text $T.OpenFolder
         $info = New-Object System.Windows.Forms.Label
@@ -1245,11 +1383,12 @@ try {
         $previewStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
         $previewStatus.AutoEllipsis = $true
 
-        $previewForm.Controls.AddRange([System.Windows.Forms.Control[]]@($copyButton, $refreshButton, $openButton, $folderButton, $info, $frame, $previewStatus))
+        $previewForm.Controls.AddRange([System.Windows.Forms.Control[]]@($copyButton, $refreshButton, $keepButton, $openButton, $folderButton, $info, $frame, $previewStatus))
         $preview = [pscustomobject]@{
             Form = $previewForm
             Copy = $copyButton
             RefreshButton = $refreshButton
+            Keep = $keepButton
             Open = $openButton
             Folder = $folderButton
             Info = $info
@@ -1258,6 +1397,9 @@ try {
             Picture = $picture
             Status = $previewStatus
             Image = $null
+            # The picture as the phone gave it, its proposed file name, and its file when there is one.
+            Bytes = $null
+            Name = ''
             Path = ''
         }
 
@@ -1275,8 +1417,8 @@ try {
                 $preview.Status.Text = $T.ScreenshotCopied
             }
         })
-        # A new screenshot of what the phone shows now, the same as the tool's screenshot button (saved to the
-        # desktop and copied), shown here in place of the old one.
+        # A new screenshot of what the phone shows now, the same as the tool's screenshot button (copied, and saved when
+        # that was chosen), shown here in place of the old one.
         $refreshButton.Add_Click({
             $preview = $state.Preview
             if ($null -eq $preview -or $state.Busy) { return }
@@ -1303,6 +1445,20 @@ try {
                 }
             }
         })
+        $keepButton.Add_Click({
+            $preview = $state.Preview
+            if ($null -eq $preview -or $null -eq $preview.Bytes) { return }
+            $dialog = New-Object System.Windows.Forms.SaveFileDialog
+            try {
+                $dialog.Title = $T.KeepImage
+                $dialog.FileName = $preview.Name
+                $dialog.DefaultExt = 'png'
+                $dialog.Filter = $T.PngFiles + '|*.png'
+                $dialog.InitialDirectory = Get-ScreenshotFolder -Settings $settings
+                if ($dialog.ShowDialog($preview.Form) -eq [System.Windows.Forms.DialogResult]::OK) { Save-PreviewImage -Path $dialog.FileName }
+            }
+            finally { $dialog.Dispose() }
+        })
         $openButton.Add_Click({
             if ($null -ne $state.Preview -and (Test-Path -LiteralPath $state.Preview.Path)) {
                 Start-Process -FilePath $state.Preview.Path
@@ -1326,6 +1482,33 @@ try {
         return $preview
     }
 
+    function Save-PreviewImage {
+        param([string]$Path)
+
+        $preview = $state.Preview
+        try {
+            [IO.File]::WriteAllBytes($Path, $preview.Bytes)
+            Set-PreviewFile -Path $Path
+            $preview.Status.ForeColor = $theme.Accent
+            $preview.Status.Text = $T.Saved -f $Path
+        }
+        catch {
+            $preview.Status.ForeColor = $theme.Error
+            $preview.Status.Text = $T.SaveFailed -f $_.Exception.GetBaseException().Message
+        }
+    }
+
+    function Set-PreviewFile {
+        # The file of the picture shown, or none: then the picture can still be saved.
+        param([string]$Path)
+
+        $preview = $state.Preview
+        $preview.Path = $Path
+        $preview.Form.Text = if ($Path) { $T.PreviewTitle -f (Split-Path -Leaf $Path) } else { $T.PreviewNoFile }
+        $preview.Keep.Visible = -not $Path
+        $preview.Open.Visible = $preview.Folder.Visible = [bool]$Path
+    }
+
     function Update-PreviewLayout {
         $preview = $state.Preview
         if ($null -eq $preview) { return }
@@ -1334,6 +1517,7 @@ try {
         $pad = 14
         $preview.Copy.SetBounds($pad, 12, 104, 32)
         $preview.RefreshButton.SetBounds($pad + 110, 12, 92, 32)
+        $preview.Keep.SetBounds($pad + 208, 12, 86, 32)
         $preview.Open.SetBounds($pad + 208, 12, 86, 32)
         $preview.Folder.SetBounds($pad + 300, 12, 104, 32)
         $preview.Frame.SetBounds($pad, 54, $width - 2 * $pad, [Math]::Max(60, $height - 54 - 38))
@@ -1354,7 +1538,7 @@ try {
     }
 
     function Show-ScreenshotPreview {
-        param([string]$Path, [byte[]]$Bytes)
+        param($Saved, [byte[]]$Bytes)
 
         if ($null -eq $state.Preview) {
             $state.Preview = New-ScreenshotPreview
@@ -1373,12 +1557,13 @@ try {
         finally {
             $stream.Dispose()
         }
-        $preview.Path = $Path
+        $preview.Bytes = $Bytes
+        $preview.Name = $Saved.Name
+        Set-PreviewFile -Path $Saved.Path
         $preview.Picture.Image = $preview.Image
-        $preview.Form.Text = $T.PreviewTitle -f (Split-Path -Leaf $Path)
         $preview.Info.Text = '{0} x {1}  {2}  {3}' -f $preview.Image.Width, $preview.Image.Height, [char]0x00B7, (Format-ByteSize -Bytes $Bytes.Length)
-        $preview.Status.ForeColor = $theme.Accent
-        $preview.Status.Text = $T.ScreenshotCopied
+        $preview.Status.ForeColor = if ($Saved.Error) { $theme.Error } else { $theme.Accent }
+        $preview.Status.Text = if ($Saved.Error) { $Saved.Error } else { $T.ScreenshotCopied }
         if (-not $preview.Form.Visible) {
             # Beside the tool window, about as tall as the screen allows.
             $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
@@ -5018,26 +5203,9 @@ try {
         }
         $quitTimer.Stop()
         $state.Closing = $true
-        if ($null -ne $state.Viewer) {
-            $state.Viewer.Form.Close()
-        }
-        if ($null -ne $state.Preview) {
-            $state.Preview.Form.Close()
-        }
-        if ($null -ne $state.Tasks) {
-            $state.Tasks.Form.Close()
-        }
-        if ($null -ne $state.Install) {
-            $state.Install.Form.Close()
-        }
-        if ($null -ne $state.Account) {
-            $state.Account.Form.Close()
-        }
-        if ($null -ne $state.More) {
-            $state.More.Form.Close()
-        }
-        if ($null -ne $state.Number) {
-            $state.Number.Form.Close()
+        # Every other window stands on its own and would only be cut off: closed, the log tools also stop reading the phone.
+        foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) {
+            $other.Close()
         }
     })
 

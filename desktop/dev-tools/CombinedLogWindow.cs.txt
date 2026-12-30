@@ -141,7 +141,7 @@ namespace Codex.Combined
             window.Location = new Point(area.Left + (area.Width - window.Width) / 2, area.Top + (area.Height - window.Height) / 2);
             Windows[key] = window;
             window.FormClosed += delegate { Windows.Remove(key); };
-            if (owner != null) window.Show(owner); else window.Show();
+            window.Show();
             return window;
         }
 

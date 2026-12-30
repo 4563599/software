@@ -295,6 +295,14 @@ try{
  $defaults=Read-DevToolsSettings -Path $file
  if($defaults.RemoteLogPath -ne '/sdcard/Android/data/com.enplus.caro_sdk/files/BLEBluetoothLog' -or -not $defaults.ExportPath){throw 'Default dev tool settings regressed.'}
  if($defaults.SaveFolder -ne ''){throw 'The save folder must start empty.'}
+ # Screenshots: no files unless that was chosen, then on the desktop or in the chosen folder.
+ if($defaults.ScreenshotSave -isnot [bool] -or $defaults.ScreenshotSave -or $defaults.ScreenshotFolder -ne '' -or (Get-ScreenshotFolder -Settings $defaults) -ne [Environment]::GetFolderPath('Desktop')){throw 'Screenshots must not be saved by default.'}
+ Save-DevToolsSettings -Path $file -Settings ([pscustomobject]@{RemoteLogPath='/sdcard/x';ExportPath='D:\Logs';Serial='';ScreenshotSave=$true;ScreenshotFolder='D:\Pictures\phone'})
+ $shots=Read-DevToolsSettings -Path $file
+ if(-not $shots.ScreenshotSave -or (Get-ScreenshotFolder -Settings $shots) -ne 'D:\Pictures\phone'){throw 'The screenshot settings did not round-trip.'}
+ $shots.ScreenshotSave=$false;Save-DevToolsSettings -Path $file -Settings $shots;$shots=Read-DevToolsSettings -Path $file
+ if($shots.ScreenshotSave -or $shots.ScreenshotFolder -ne 'D:\Pictures\phone'){throw 'The screenshot folder must be remembered while nothing is saved.'}
+ foreach($text in '{"ScreenshotSave":"yes"}','{"ScreenshotSave":1}','{"Serial":"x"}'){[IO.File]::WriteAllText($file,$text);if((Read-DevToolsSettings -Path $file).ScreenshotSave){throw "Settings without a clear choice must not save screenshots: $text"}}
  if($defaults.ApLogPackage -ne 'energy.octopus.installer'){throw 'Default AP log app regressed.'}
  if($defaults.InstallFlags -ne 'r' -or $defaults.ApkFolder -ne ''){throw 'Default install options regressed.'}
  if($defaults.InstallerEnv -ne 'dev' -or $defaults.InstallerEmail -ne '' -or $defaults.InstallerPassword -ne ''){throw 'The account tool must start on dev with no saved account.'}
@@ -1035,6 +1043,7 @@ $netOwner.Show()
 try{
  [Codex.NetLog.NetLogWindow]::Prepare=[Action[System.Windows.Forms.Form]]{param($w) $w.Opacity=0;$w.ShowInTaskbar=$false}
  $netWindow=[Codex.NetLog.NetLogWindow]::Open($netOwner,'','','','evchargo')
+ if($null -ne $netWindow.Owner){throw 'The network log window must stand on its own, not go away with the dev tools.'}
  $netWindow.Location=New-Object System.Drawing.Point(-30000,-30000)
  $netWindow.ImportLog($netLines.ToArray(),'test.log')
  [System.Windows.Forms.Application]::DoEvents()
@@ -1111,6 +1120,7 @@ $mixOwner.Show()
 try{
  [Codex.Combined.CombinedLogWindow]::Prepare=[Action[System.Windows.Forms.Form]]{param($w) $w.Opacity=0;$w.ShowInTaskbar=$false}
  $mixWindow=[Codex.Combined.CombinedLogWindow]::Open($mixOwner,'','','','octopus')
+ if($null -ne $mixWindow.Owner){throw 'The combined log window must stand on its own.'}
  $mixWindow.Location=New-Object System.Drawing.Point(-30000,-30000)
  $mixWindow.ImportLog($mixLines,'mix.log')
  [System.Windows.Forms.Application]::DoEvents()

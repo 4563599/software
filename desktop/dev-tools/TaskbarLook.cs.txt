@@ -11,6 +11,42 @@ using System.Windows.Forms;
 namespace Codex.DevTools
 {
     /// <summary>
+    /// WinForms lets a dialog block every window of its thread. The log tools stand on their own, so here a dialog only
+    /// blocks what it belongs to: one log tool, or the tool window with its small windows.
+    /// </summary>
+    public static class OwnWindows
+    {
+        [DllImport("user32.dll")]
+        private static extern bool EnableWindow(IntPtr window, bool enable);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetActiveWindow();
+
+        /// <summary>From now on for all dialogs of this thread. Call once.</summary>
+        public static void Watch()
+        {
+            // Raised when the first dialog opens, just after all windows were blocked; all are free again when it closes.
+            Application.EnterThreadModal += delegate
+            {
+                var asking = Control.FromHandle(GetActiveWindow()) as Form;
+                if (asking == null) return;
+                var forms = new List<Form>();
+                foreach (Form form in Application.OpenForms) forms.Add(form);
+                foreach (Form form in forms)
+                {
+                    if (form != asking && !form.Modal && form.IsHandleCreated && (StandsAlone(form) || StandsAlone(asking))) EnableWindow(form.Handle, true);
+                }
+            };
+        }
+
+        // Each log tool is a class of its own; the tool window and its small windows are plain forms made by the script.
+        private static bool StandsAlone(Form form)
+        {
+            return form.GetType() != typeof(Form);
+        }
+    }
+
+    /// <summary>
     /// Windows groups taskbar buttons by program, so every tool window showed the powershell.exe icon.
     /// An app ID of its own gives a window its own taskbar button, which then shows the window's icon.
     /// </summary>

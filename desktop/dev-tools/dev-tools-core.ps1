@@ -85,6 +85,9 @@ function Get-DevToolsDefaultSettings {
         Serial = ''
         # Where "save to computer" in the log viewer last saved; empty until the first save.
         SaveFolder = ''
+        # Whether phone screenshots are also kept as files, and in which folder; empty is the desktop.
+        ScreenshotSave = $false
+        ScreenshotFolder = ''
         # The app whose downloaded AP logs (cache/charger_logs) the log viewer exports.
         ApLogPackage = 'energy.octopus.installer'
         # The project the Bluetooth tools work for: 'octopus' (RemoteLogPath / ApLogPackage above) or 'evchargo'
@@ -324,7 +327,7 @@ function Read-DevToolsSettings {
     $settings = Get-DevToolsDefaultSettings
     try {
         $saved = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        foreach ($name in 'RemoteLogPath', 'ExportPath', 'Serial', 'SaveFolder', 'ApLogPackage', 'InstallFlags', 'ApkFolder', 'AccountApp', 'InstallerEnv', 'InstallerEmail', 'InstallerPassword', 'EvchargoEnv', 'EvchargoEmail', 'EvchargoPassword', 'BleProject', 'EvchargoRemoteLogPath', 'EvchargoApLogPackage') {
+        foreach ($name in 'RemoteLogPath', 'ExportPath', 'Serial', 'SaveFolder', 'ScreenshotFolder', 'ApLogPackage', 'InstallFlags', 'ApkFolder', 'AccountApp', 'InstallerEnv', 'InstallerEmail', 'InstallerPassword', 'EvchargoEnv', 'EvchargoEmail', 'EvchargoPassword', 'BleProject', 'EvchargoRemoteLogPath', 'EvchargoApLogPackage') {
             $property = $saved.PSObject.Properties[$name]
             if ($name -eq 'InstallFlags' -and $null -ne $property -and $property.Value -is [string] -and $property.Value -notmatch '^[rtdc]*$') {
                 continue
@@ -342,6 +345,8 @@ function Read-DevToolsSettings {
                 $settings.$name = $property.Value.Trim()
             }
         }
+        $property = $saved.PSObject.Properties['ScreenshotSave']
+        if ($null -ne $property) { $settings.ScreenshotSave = $property.Value -eq $true -and $property.Value -is [bool] }
         $property = $saved.PSObject.Properties['RemoteComputers']
         if ($null -ne $property -and $property.Value -is [array]) {
             $settings.RemoteComputers = [object[]]@($property.Value | ForEach-Object {
@@ -377,6 +382,8 @@ function Save-DevToolsSettings {
         ExportPath = [string]$Settings.ExportPath
         Serial = [string]$Settings.Serial
         SaveFolder = $(if ($null -ne $Settings.PSObject.Properties['SaveFolder']) { [string]$Settings.SaveFolder } else { '' })
+        ScreenshotSave = ($null -ne $Settings.PSObject.Properties['ScreenshotSave'] -and $Settings.ScreenshotSave -eq $true)
+        ScreenshotFolder = $(if ($null -ne $Settings.PSObject.Properties['ScreenshotFolder']) { [string]$Settings.ScreenshotFolder } else { '' })
         ApLogPackage = $(if ($null -ne $Settings.PSObject.Properties['ApLogPackage']) { [string]$Settings.ApLogPackage } else { 'energy.octopus.installer' })
         InstallFlags = $(if ($null -ne $Settings.PSObject.Properties['InstallFlags']) { [string]$Settings.InstallFlags } else { 'r' })
         ApkFolder = $(if ($null -ne $Settings.PSObject.Properties['ApkFolder']) { [string]$Settings.ApkFolder } else { '' })
@@ -393,6 +400,14 @@ function Save-DevToolsSettings {
         RemoteComputers = $computers
     } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText($Path, $json, (New-Object Text.UTF8Encoding($false)))
+}
+
+function Get-ScreenshotFolder {
+    # Where phone screenshots are kept: the chosen folder, or the desktop.
+    param([Parameter(Mandatory = $true)] $Settings)
+
+    if ($Settings.ScreenshotFolder) { return $Settings.ScreenshotFolder }
+    return [Environment]::GetFolderPath('Desktop')
 }
 
 function Get-DevProjectKey {

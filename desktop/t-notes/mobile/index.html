@@ -41,6 +41,7 @@
   </header>
   <label class="search"><span class="search-icon" aria-hidden="true"></span><input id="record-search" type="search" placeholder="搜索标题、正文、标签、网站" aria-label="搜索记录" autocomplete="off"></label>
   <nav id="record-chips" class="chips" aria-label="记录类型"></nav>
+  <div id="memo-folders" class="memo-folders" aria-label="备忘录的文件夹" hidden></div>
   <ul id="record-list" class="list"></ul>
  </main>
 
@@ -181,6 +182,7 @@
   <label id="ed-format-row" class="field" hidden>格式<select id="ed-lang"></select></label>
   <label class="field"><span id="ed-body-label">内容</span><textarea id="ed-body" rows="8" maxlength="50000" placeholder="记录你的想法…（可粘贴表格）"></textarea></label>
   <label id="ed-note-row" class="field" hidden>说明<textarea id="ed-note" rows="4" maxlength="50000" placeholder="这段配置做什么用、要注意什么…"></textarea></label>
+  <div id="ed-folder-row" class="field"><span>文件夹</span><button id="ed-folder" class="folder-field" type="button"></button></div>
   <label id="ed-tag-row" class="field">标签<input id="ed-tag" maxlength="40" placeholder="工作 / 学习" autocomplete="off" list="ed-tag-list"></label>
   <datalist id="ed-tag-list"></datalist>
  </form>

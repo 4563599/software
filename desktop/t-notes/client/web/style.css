@@ -296,6 +296,19 @@ body.library.stock-library .index,body.library.stock-library .editor,body.stock-
  #stock-page tr>th:first-child{background:#f1f3f5}
  #stock-page tbody tr:hover td:first-child{background:#eff5fd}
 }
+/* 备忘录 in folders: a column of their own between the categories and the list. */
+nav#memo-tree{margin-top:0}#memo-tree[hidden],#folder-row[hidden]{display:none}
+.folder-row{display:grid;gap:7px;margin:16px 0 0;font-size:13px;color:var(--muted)}#folder{justify-content:flex-start;min-width:0;max-width:100%;width:max-content;font-size:14px;color:#202b30}#folder span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#folder svg,.bank-crumb svg{flex:none;width:15px;height:15px;color:var(--muted)}.bank-crumb svg{width:13px;height:13px;color:inherit}
+@media(min-width:1021px){body.library.memos-open #workspace{grid-template-columns:150px 200px 260px minmax(0,1fr)}}
+@media(min-width:781px) and (max-width:1020px){
+ body.library.memos-open #workspace{grid-template-columns:150px 230px minmax(0,1fr);grid-template-rows:minmax(0,38%) minmax(0,1fr)}
+ body.library.memos-open .sidebar{grid-area:1/1/3/2}#memo-tree{grid-area:1/2;border-bottom:1px solid var(--line)}body.library.memos-open .index{grid-area:2/2}body.library.memos-open .editor{grid-area:1/3/3/4}
+}
+@media(max-width:780px){
+ body.library.memos-open #workspace{grid-template-rows:auto minmax(0,34%) minmax(0,1fr)}
+ #memo-tree{grid-area:2/1;border-bottom:1px solid var(--line)}body.library.memos-open .index{grid-area:3/1}body.library.memos-open .editor{grid-area:2/2/4/3}
+}
+@media(max-width:530px){#memo-tree{max-height:34vh}}
 /* On the desktop the notebook has three parts: the notes, 题库 and 语法学习. The app's other pages shrink to their icons
    while it is open; the last button names them. The buttons for the parts stand above the leftmost column, at the same
    spot in each part. */

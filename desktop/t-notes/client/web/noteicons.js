@@ -1,5 +1,18 @@
-// The icons of the notebook, from Lucide (LUCIDE-LICENSE.txt): each is a list of shapes with their attributes. The phone
-// page has no icon library, and here the notebook draws its many buttons without searching the page for place holders.
+// What the notebook and the folders are drawn with: a small element builder, and icons from Lucide (LUCIDE-LICENSE.txt),
+// each a list of shapes with their attributes. The phone page has no icon library, and here the notebook draws its many
+// buttons without searching the page for place holders.
+export function h(tag,props={},...children){
+ const e=document.createElement(tag);
+ for(const [key,value] of Object.entries(props)){
+  if(value===undefined||value===null||value===false)continue;
+  if(key.startsWith('on'))e.addEventListener(key.slice(2),value);
+  else if(key==='class')e.className=value;else if(key==='text')e.textContent=value;else if(key==='style')e.style.cssText=value;
+  else if(key in e&&key!=='list')e[key]=value;else e.setAttribute(key,value);
+ }
+ if(tag==='button'&&!props.type)e.type='button';
+ e.append(...children.flat().filter(child=>child!==null&&child!==undefined&&child!==false));return e;
+}
+
 const shapes={
  'align-center':[["path",{"d":"M21 5H3"}],["path",{"d":"M17 12H7"}],["path",{"d":"M19 19H5"}]],
  'align-left':[["path",{"d":"M21 5H3"}],["path",{"d":"M15 12H3"}],["path",{"d":"M17 19H3"}]],
@@ -49,6 +62,7 @@ const shapes={
  'search':[["path",{"d":"m21 21-4.34-4.34"}],["circle",{"cx":"11","cy":"11","r":"8"}]],
  'square-check':[["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2"}],["path",{"d":"m9 12 2 2 4-4"}]],
  'square-pen':[["path",{"d":"M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"}],["path",{"d":"M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"}]],
+ 'sticky-note':[["path",{"d":"M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"}],["path",{"d":"M15 3v5a1 1 0 0 0 1 1h5"}]],
  'strikethrough':[["path",{"d":"M16 4H9a3 3 0 0 0-2.83 4"}],["path",{"d":"M14 12a4 4 0 0 1 0 8H6"}],["line",{"x1":"4","x2":"20","y1":"12","y2":"12"}]],
  'table':[["path",{"d":"M12 3v18"}],["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2"}],["path",{"d":"M3 9h18"}],["path",{"d":"M3 15h18"}]],
  'trash-2':[["path",{"d":"M10 11v6"}],["path",{"d":"M14 11v6"}],["path",{"d":"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"}],["path",{"d":"M3 6h18"}],["path",{"d":"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"}]],

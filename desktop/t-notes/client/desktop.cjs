@@ -63,7 +63,7 @@ const config = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath
 const remote = config.url ? new URL(config.url) : null;
 if (remote && (remote.protocol !== 'https:' || remote.username || remote.password || remote.pathname !== '/')) throw Error('Only HTTPS origin is supported');
 const ca = remote ? fs.readFileSync(path.join(path.dirname(configPath),'server-ca.pem')) : null;
-const staticFiles = new Map([['/','index.html'],['/app.js','app.js'],['/crypto.js','crypto.js'],['/rich.js','rich.js'],['/style.css','style.css'],['/lucide.js','lucide.js'],['/icon.svg','icon.svg'],['/grammar.js','grammar.js'],['/bank.js','bank.js']]);
+const staticFiles = new Map([['/','index.html'],['/app.js','app.js'],['/crypto.js','crypto.js'],['/rich.js','rich.js'],['/style.css','style.css'],['/lucide.js','lucide.js'],['/icon.svg','icon.svg'],['/grammar.js','grammar.js'],['/bank.js','bank.js'],['/folders.js','folders.js'],['/noteicons.js','noteicons.js'],['/notebook.css','notebook.css']]);
 let cached = fs.existsSync(cachePath) ? JSON.parse(fs.readFileSync(cachePath,'utf8')) : {version:0,data:null};
 // Daily encrypted backups. The file holds the same ciphertext as the cache, so it is safe in an ordinary folder.
 // The normal vault backs up to Documents, away from the data folder it protects. Any other data

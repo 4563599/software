@@ -6,7 +6,7 @@ const root=path.join(__dirname,'..');
 // The same headers server.py sends with the page, so the page is tested under the same rules.
 const policy="default-src 'self'; img-src 'self' data: blob: https://webquoteklinepic.eastmoney.com/GetPic.aspx; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; manifest-src 'self'";
 const files={'/':'mobile/index.html','/index.html':'mobile/index.html','/app.js':'mobile/app.js','/style.css':'mobile/style.css','/manifest.webmanifest':'mobile/manifest.webmanifest','/crypto.js':'client/web/crypto.js','/rich.js':'client/web/rich.js','/grammar.js':'client/web/grammar.js','/bank.js':'client/web/bank.js','/icon.svg':'client/web/icon.svg'};
-for(const name of ['stocks.js','notebook.js','notedoc.js','noteedit.js','noteicons.js','pictures.js','notebook.css'])files['/'+name]='client/web/'+name;
+for(const name of ['stocks.js','folders.js','notebook.js','notedoc.js','noteedit.js','noteicons.js','pictures.js','notebook.css'])files['/'+name]='client/web/'+name;
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
 
 function fakeServer(){

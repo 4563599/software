@@ -5,9 +5,9 @@
 import {codeTokens,detectLang,fenceFormats,plainText,renderInline,richPaste,splitRow,tabCells,tableBlock,tableRule} from './rich.js';
 
 export const catalogKind='bank-catalog',none='-';
-// The notes of the notebook (notebook.js), and the record that lists their folders. The lists of the bank and of the
-// notebook are records too, but never ones to show.
-export const pageKind='page',folderKind='page-folders',hiddenKinds=new Set([catalogKind,folderKind]);
+// The notes of the notebook (notebook.js), and the records that list their folders and those of the memos (folders.js).
+// These lists and the bank's are records too, but never ones to show.
+export const pageKind='page',folderKind='page-folders',memoFolderKind='note-folders',hiddenKinds=new Set([catalogKind,folderKind,memoFolderKind]);
 export const types={interview:'面试题',point:'知识点'};
 export const levels=['不会','模糊','会了'];
 // The categories a new bank starts with; the first change to them is saved as a record of its own (catalogKind).
@@ -22,15 +22,16 @@ const has=(list,name)=>list.some(item=>same(item,name));
 export const cleanName=text=>(text||'').replace(/[\s,，、/›>]+/g,' ').trim().slice(0,20);
 export const subsOf=r=>Array.isArray(r.subs)?r.subs.filter(sub=>typeof sub==='string'&&sub):[];
 export const isQuestion=r=>r.kind==='question'&&!r.deleted;
-// What someone wrote in a record. Pinning it, checking it off or marking how well it is known is not writing.
-export const textOf=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note,r.lang,...(r.kind==='question'?[r.category,subsOf(r).join('/'),r.qtype]:r.kind===pageKind?[r.folder]:r.kind===folderKind?[JSON.stringify(r.folders)]:[])].map(text=>(text||'').replace(/\r\n?/g,'\n')));
+// What someone wrote in a record. Pinning it, checking it off, marking how well it is known or moving a memo to another
+// folder is not writing.
+export const textOf=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note,r.lang,...(r.kind==='question'?[r.category,subsOf(r).join('/'),r.qtype]:r.kind===pageKind?[r.folder]:[folderKind,memoFolderKind].includes(r.kind)?[JSON.stringify(r.folders)]:[])].map(text=>(text||'').replace(/\r\n?/g,'\n')));
 const sameText=(a,b)=>textOf(a)===textOf(b);
 // A record that another computer or the phone changed while its form was open here: `before` is what the form was filled
 // with, `other` what has arrived since, `mine` what the form holds. Changed on both sides, both are kept: mine is saved and
 // the other becomes a copy beside it. Changed only over there, that text stays.
 export function keepBoth(before,other,mine){
  if(other.deleted||sameText(other,before)||sameText(other,mine))return {value:mine};
- if(sameText(mine,before))return {value:{...other,pinned:mine.pinned,inbox:mine.inbox,updated:mine.updated}};
+ if(sameText(mine,before))return {value:{...other,pinned:mine.pinned,inbox:mine.inbox,updated:mine.updated,...(mine.kind==='note'?{folder:mine.folder}:{})}};
  return {value:mine,copy:{...other,title:other.title+'（冲突副本）',updated:mine.updated}};
 }
 

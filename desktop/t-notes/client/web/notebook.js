@@ -1,81 +1,20 @@
 // 笔记本: notes in folders and sub-folders, for the desktop's library and the phone page. A note is a record like the
-// others (kind `page`, its text in `body`, see notedoc.js). The folders are one record of their own, each with the time
-// it was last changed: when two devices changed folders at once, the newest word on each folder counts. A deleted
-// folder stays there for a while as gone, and comes back with a note that is restored into it.
-import {folderKind,keepBoth,pageKind} from './bank.js';
+// others (kind `page`, its text in `body`, see notedoc.js); its folders are those of folders.js.
+import {keepBoth,pageKind} from './bank.js';
+import {folderTools,folderTree,noteFolders} from './folders.js';
 import {shortTime} from './rich.js';
 import {about,drawBody,h,icon,noteText,picturesIn} from './notedoc.js';
 import {closePop,pop,popItem,richEditor} from './noteedit.js';
 
-const base={id:'main',name:'我的笔记',parent:'',at:0},blank={body:'',tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',deleted:false};
-const day=864e5,largest=110000,byName=(a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true});
-
-// The folders and notes as they are now.
-export function shelf(records){
- const notes=[],lists=[],known=new Map([[base.id,base]]);
- for(const [id,r] of records){if(r.deleted)continue;if(r.kind===folderKind)lists.push([id,r]);else if(r.kind===pageKind)notes.push({id,r});}
- lists.sort(([,a],[,b])=>(a.created||0)-(b.created||0));
- for(const [,r] of lists)for(const f of Array.isArray(r.folders)?r.folders:[])if(f&&typeof f.id==='string'&&typeof f.name==='string'&&!(known.get(f.id)?.at>=f.at))known.set(f.id,{...f,parent:typeof f.parent==='string'?f.parent:''});
- const live=new Map(),raise=id=>{while(known.has(id)&&!live.has(id)){const f=known.get(id);live.set(id,{...f});id=f.parent;}};
- for(const f of known.values())if(!f.gone)raise(f.id);
- for(const n of notes){n.folder=known.has(n.r.folder)?n.r.folder:base.id;raise(n.folder);}
- if(!live.size)raise(base.id);
- // Two devices can have moved two folders into each other: one of them goes back out.
- for(const f of live.values()){const seen=new Set([f.id]);let up=f;while(up&&up.parent){up=live.get(up.parent);if(!up||seen.has(up.id)){if(!up||up===f)f.parent=live.has(f.parent)&&up!==f?f.parent:'';break;}seen.add(up.id);}}
- const kids=new Map();for(const f of live.values())kids.set(f.parent,[...(kids.get(f.parent)||[]),f]);for(const list of kids.values())list.sort(byName);
- const subs=id=>kids.get(id)||[],below=id=>[id,...subs(id).flatMap(f=>below(f.id))];
- const path=id=>{const out=[];for(let f=live.get(id);f;f=live.get(f.parent))out.unshift(f);return out;};
- return {notes,lists,known,folders:live,subs,below,path,folder:id=>live.get(id),note:id=>notes.find(n=>n.id===id),pathText:id=>path(id).map(f=>f.name).join(' › ')||'最外层',count:id=>{const all=new Set(below(id));return notes.filter(n=>all.has(n.folder)).length;}};
-}
+const blank={body:'',tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',deleted:false},largest=110000;
 
 // ---- What the desktop and the phone share. `hooks`: records() gives [id,record] pairs, apply(entries) saves changes,
 // waiting(id) says whether one still has to be synced, pictures, copy(text), openLink(href), error(text).
 function tools(hooks,draw){
- let s=shelf([]),toastTimer;const refresh=()=>s=shelf(hooks.records());
- function toast(text,undo){
-  document.querySelector('.nb-toast')?.remove();clearTimeout(toastTimer);
-  const box=h('div',{class:'nb-toast',role:'status'},h('span',{text}),undo&&h('button',{text:'撤销',onclick:()=>{box.remove();undo();}}));
-  (document.querySelector('dialog[open]')||document.body).append(box);toastTimer=setTimeout(()=>box.remove(),undo?7000:2600);
- }
- // ---- Dialogs
- const dialog=fill=>new Promise(resolve=>{let answer;const box=h('dialog',{class:'nb-dialog',onclose:()=>{box.remove();resolve(answer);}}),done=value=>{answer=value;box.close();};box.append(...fill(done));document.body.append(box);box.showModal();});
- const ask=(label,value='',most=40)=>dialog(done=>{
-  const input=h('input',{value,maxLength:most,autocomplete:'off'});setTimeout(()=>input.select());
-  return [h('form',{onsubmit:e=>{e.preventDefault();if(input.value.trim())done(input.value.trim());}},h('label',{},label,input),h('div',{class:'nb-buttons'},h('button',{text:'取消',onclick:()=>done()}),h('button',{class:'primary',type:'submit',text:'确定'})))];
- });
- const pick=(title,current,without=[],outside=false)=>dialog(done=>{
-  let chosen=current;const list=h('div',{class:'nb-pick'}),row=(id,name,depth)=>{const e=h('div',{class:'nb-row'+(chosen===id?' active':'')},h('button',{class:'nb-name','aria-pressed':String(chosen===id),onclick:()=>{chosen=id;fill();},ondblclick:()=>done(id)},icon(id?'folder':'notebook-text'),h('span',{text:name}),chosen===id&&icon('check')));e.style.setProperty('--depth',depth);return e;};
-  const all=(parent,depth)=>s.subs(parent).filter(f=>!without.includes(f.id)).flatMap(f=>[row(f.id,f.name,depth),...all(f.id,depth+1)]);
-  const fill=()=>list.replaceChildren(...(outside?[row('','最外层',0)]:[]),...all('',outside?1:0));fill();
-  return [h('header',{},h('h2',{text:title}),h('button',{'aria-label':'关闭',onclick:()=>done()},icon('x'))),list,h('div',{class:'nb-buttons'},h('button',{text:'取消',onclick:()=>done()}),h('button',{class:'primary',text:'放到这里',onclick:()=>done(chosen)}))];
- });
- // ---- Changes
- const write=entries=>{const saved=hooks.apply(entries);saved.catch(()=>{});draw();return saved;};
- const put=(id,change)=>({id,previous:s.note(id)?.r||null,value:{...s.note(id).r,...change}});
- function changeFolders(changes,more=[]){
-  refresh();const now=Date.now(),all=new Map(s.known);
-  for(const change of changes){const old=all.get(change.id);all.set(change.id,{...old,...change,at:Math.max(now,(old?.at||0)+1)});}
-  const folders=[...all.values()].filter(f=>!f.gone||now-f.at<200*day).map(({id,name,parent,at,gone})=>({id,name,parent,at,...(gone?{gone}:{})}));
-  const [first,...others]=s.lists;
-  return write([{id:first?.[0]||crypto.randomUUID(),previous:first?.[1]||null,value:{...blank,kind:folderKind,title:'笔记本的文件夹',folders,created:first?.[1].created||now,updated:now}},...others.map(([id,r])=>({id,previous:r,value:{...r,deleted:true,updated:now}})),...more]);
- }
- async function addFolder(parent=''){
-  const name=await ask(parent?`在「${s.folder(parent).name}」里新建子文件夹`:'新建文件夹');if(!name)return null;
-  const id=crypto.randomUUID();changeFolders([{id,name,parent}]);toast(`已新建「${name}」`);return id;
- }
- async function renameFolder(f){const name=await ask('重命名文件夹',f.name);if(name&&name!==f.name)changeFolders([{id:f.id,name}]);}
- function moveFolder(id,parent){const f=s.folder(id),before=f.parent;changeFolders([{id,parent}]);toast(`「${f.name}」已移到${parent?`「${s.folder(parent).name}」里`:'最外层'}`,()=>changeFolders([{id,parent:before}]));}
- async function moveFolderTo(f){const to=await pick('把「'+f.name+'」移动到',f.parent,s.below(f.id),true);if(to!==undefined&&to!==f.parent)moveFolder(f.id,to);}
- function dropFolder(f){
-  const ids=s.below(f.id),inside=new Set(ids),notes=s.notes.filter(n=>inside.has(n.folder)),now=Date.now();
-  changeFolders(ids.map(id=>({id,gone:true})),notes.map(n=>put(n.id,{deleted:true,updated:now})));
-  toast(notes.length?`「${f.name}」和里面的 ${notes.length} 篇笔记已放进回收站`:`已删除「${f.name}」`,()=>changeFolders(ids.map(id=>({id,gone:false})),notes.map(n=>({id:n.id,previous:null,value:n.r}))));
- }
+ const t=folderTools(hooks,draw,noteFolders),{toast,ask,write,put,refresh}=t;
  function pin(n){const on=!n.r.pinned;write([put(n.id,{pinned:on})]);toast(on?'已置顶':'已取消置顶');}
- function move(id,folder){const before=s.note(id).r.folder;write([put(id,{folder})]);toast(`已移到「${s.folder(folder).name}」`,()=>{refresh();if(s.note(id))write([put(id,{folder:before})]);});}
- async function moveTo(n){const to=await pick('移动到哪个文件夹',n.folder);if(to&&to!==n.folder)move(n.id,to);}
  function drop(n){write([put(n.id,{deleted:true,updated:Date.now()})]);toast('已放进回收站',()=>write([{id:n.id,previous:null,value:n.r}]));}
- const tick=(id,body)=>{refresh();if(s.note(id))write([put(id,{body,updated:Date.now()})]);};
+ const tick=(id,body)=>{refresh();if(t.shelf.note(id))write([put(id,{body,updated:Date.now()})]);};
  const copyNote=async n=>{await hooks.copy(noteText(n.r));toast('已复制全文');};
  // ---- Writing: `e` holds what is being written, `e.filled` the version it began with.
  function begin(n,folder){return {id:n?.id||null,filled:n?.r||null,folder:n?.folder||folder,title:n?.r.title||'',tag:n?.r.tag||'',start:{title:n?.r.title||'',tag:n?.r.tag||'',folder:n?.folder||folder},editor:null};}
@@ -107,9 +46,9 @@ function tools(hooks,draw){
   if(query&&!text.slice(0,40).toLowerCase().includes(query)){const hit=lines.find(line=>line.toLowerCase().includes(query));if(hit){const at=hit.toLowerCase().indexOf(query);text=(at>14?'…':'')+hit.slice(Math.max(0,at-14),at+160).trim();}}
   return h('button',{class:'nb-item'+(active?' active':''),title:n.r.title,'data-id':n.id,onclick:open},
    h('span',{class:'nb-item-title'},n.r.pinned&&icon('pin'),h('span',{},marked(n.r.title,query))),h('span',{class:'nb-item-text'+(code?' code':'')},marked(text.slice(0,200)||(pictures?'［图片］':'（没有内容）'),query)),
-   h('span',{class:'nb-item-foot'},h('span',{text:shortTime(n.r.updated)+(place?' · '+s.folder(n.folder).name:'')+(hooks.waiting(n.id)?' · 待同步':'')}),langs.slice(0,2).map(name=>h('em',{class:'nb-lang',text:name}))));
+   h('span',{class:'nb-item-foot'},h('span',{text:shortTime(n.r.updated)+(place?' · '+t.shelf.folder(n.folder).name:'')+(hooks.waiting(n.id)?' · 待同步':'')}),langs.slice(0,2).map(name=>h('em',{class:'nb-lang',text:name}))));
  }
- return {get shelf(){return s;},refresh,toast,ask,pick,addFolder,renameFolder,moveFolder,moveFolderTo,dropFolder,pin,move,moveTo,drop,tick,copyNote,begin,openEditor,touched,save,newest,item};
+ return Object.assign(t,{pin,drop,tick,copyNote,begin,openEditor,touched,save,newest,item});
 }
 
 // ---- The desktop: folders, the notes of one, and the note. `hooks` has besides: menu(event,target,items), as the app's
@@ -117,55 +56,28 @@ function tools(hooks,draw){
 export function createNotebook(host,hooks,kept={}){
  const list_=value=>Array.isArray(value)?value.filter(id=>typeof id==='string'):[];
  const state={sel:['all','pinned','folder'].includes(kept.sel?.type)?kept.sel:{type:'all'},open:new Set(list_(kept.open)),deep:kept.deep!==false,sort:['updated','created','title'].includes(kept.sort)?kept.sort:'updated',query:'',everywhere:false,note:typeof kept.note==='string'?kept.note:null,edit:null,outline:typeof kept.outline==='boolean'?kept.outline:null};
- const t=tools(hooks,draw);let dragged=null,drawn=null;
+ const t=tools(hooks,draw);let drawn=null;
  const search=h('input',{placeholder:'搜索标题、正文和代码','aria-label':'搜索笔记',title:'搜索标题、正文和代码（Ctrl+F）',oninput:()=>{
   state.query=search.value;const n=t.shelf.note(state.note);
-  if(!state.query&&n&&!listed().includes(n)){state.everywhere=false;state.sel={type:'folder',id:n.folder};reveal(n.folder);drawTree();}drawList();
- }}),quick=h('div',{class:'nb-quick'}),folders=h('div',{class:'nb-folders'}),place=h('div',{class:'nb-place'}),items=h('div',{class:'nb-items'}),pane=h('section',{class:'nb-note','aria-label':'笔记'});
- const grid=h('div',{class:'nb'},
-  h('nav',{class:'nb-tree','aria-label':'文件夹'},h('div',{class:'nb-tree-head'},h('strong',{text:'文件夹'}),h('button',{class:'nb-icon',title:'全部展开或收起','aria-label':'全部展开或收起',onclick:()=>{if(state.open.size)state.open.clear();else for(const id of t.shelf.folders.keys())state.open.add(id);drawTree();keep();}},icon('chevrons-down-up')),h('button',{class:'nb-icon',title:'新建文件夹','aria-label':'新建文件夹',onclick:()=>t.addFolder('')},icon('folder-plus'))),h('div',{class:'nb-tree-scroll'},quick,folders)),
+  if(!state.query&&n&&!listed().includes(n)){state.everywhere=false;state.sel={type:'folder',id:n.folder};tree.reveal(n.folder);tree.draw();}drawList();
+ }}),place=h('div',{class:'nb-place'}),items=h('div',{class:'nb-items'}),pane=h('section',{class:'nb-note','aria-label':'笔记'});
+ const folders=h('nav',{class:'nb-tree','aria-label':'文件夹'}),grid=h('div',{class:'nb'},folders,
   h('section',{class:'nb-list','aria-label':'笔记列表'},h('div',{class:'searchbar'},icon('search'),search,h('button',{title:'新建笔记（Ctrl+N）','aria-label':'新建笔记',onclick:()=>create()},icon('plus'))),place,items),pane);
  host.replaceChildren(grid);
  const keep=()=>hooks.place({sel:state.sel,open:[...state.open],deep:state.deep,sort:state.sort,note:state.note,outline:state.outline});
- const reveal=id=>{for(const f of t.shelf.path(id).slice(0,-1))state.open.add(f.id);};
  const here=()=>state.sel.type==='folder'?state.sel.id:t.shelf.note(state.note)?.folder||t.shelf.subs('')[0].id;
 
  // ---- Folders
  function select(sel){
   if(!leave())return;
-  state.sel=sel;state.query=search.value='';state.everywhere=false;state.deep=true;if(sel.type==='folder')reveal(sel.id);
+  state.sel=sel;state.query=search.value='';state.everywhere=false;state.deep=true;if(sel.type==='folder')tree.reveal(sel.id);
   const list=listed();if(!list.some(n=>n.id===state.note))state.note=list[0]?.id||null;draw();keep();
  }
- const fold=id=>{state.open.has(id)?state.open.delete(id):state.open.add(id);drawTree();keep();};
- function folderRow(f,depth){
-  const has=t.shelf.subs(f.id).length>0,open=state.open.has(f.id),active=state.edit?state.edit.folder===f.id:state.sel.type==='folder'&&state.sel.id===f.id;
-  const row=h('div',{class:'nb-row has-more'+(active?' active':''),draggable:true,'data-folder':f.id},
-   h('button',{class:'nb-fold'+(has?'':' none'),'aria-label':(open?'收起':'展开')+f.name,'aria-expanded':String(open),onclick:()=>fold(f.id)},icon('chevron-right')),
-   h('button',{class:'nb-name',title:f.name,onclick:()=>select({type:'folder',id:f.id}),ondblclick:()=>has&&fold(f.id)},icon(open&&has?'folder-open':'folder'),h('span',{text:f.name}),h('small',{text:t.shelf.count(f.id)||''})),
-   h('button',{class:'nb-more',title:'更多','aria-label':f.name+'的更多操作',onclick:e=>folderMenu(e,f,row)},icon('ellipsis')));
-  row.style.setProperty('--depth',depth);
-  row.oncontextmenu=e=>folderMenu(e,f,row);
-  row.ondragstart=e=>{dragged={folder:f.id};e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',f.name);row.classList.add('dragging');};
-  row.ondragend=()=>{dragged=null;row.classList.remove('dragging');draw();};
-  dropOn(row,f.id);return row;
- }
- function dropOn(element,target){
-  const can=()=>dragged&&(dragged.note?target&&t.shelf.note(dragged.note)?.folder!==target:!t.shelf.below(dragged.folder).includes(target)&&t.shelf.folder(dragged.folder)?.parent!==target);
-  element.ondragover=e=>{e.stopPropagation();if(!can())return;e.preventDefault();element.classList.add('drop');};
-  element.ondragleave=()=>element.classList.remove('drop');
-  element.ondrop=e=>{e.stopPropagation();if(!can())return;e.preventDefault();element.classList.remove('drop');const {note,folder}=dragged;dragged=null;if(note)t.move(note,target);else{if(target)state.open.add(target);t.moveFolder(folder,target);}};
- }
- function drawTree(){
-  const quickRow=(type,name,label,count)=>h('div',{class:'nb-row'+(state.sel.type===type&&!state.edit?' active':'')},h('button',{class:'nb-name',onclick:()=>select({type})},icon(name),h('span',{text:label}),h('small',{text:count||''})));
-  const rows=(parent,depth)=>t.shelf.subs(parent).flatMap(f=>[folderRow(f,depth),...(state.open.has(f.id)?rows(f.id,depth+1):[])]);
-  quick.replaceChildren(quickRow('all','files','全部笔记',t.shelf.notes.length),quickRow('pinned','pin','已置顶',t.shelf.notes.filter(n=>n.r.pinned).length));folders.replaceChildren(...rows('',0));
- }
- dropOn(folders,'');
- function folderMenu(event,f,row){
-  hooks.menu(event,row,[{icon:'square-pen',label:'新建笔记',run:()=>create(f.id)},{icon:'folder-plus',label:'新建子文件夹',run:async()=>{state.open.add(f.id);await t.addFolder(f.id);}},null,
-   {icon:'pencil',label:'重命名',run:()=>t.renameFolder(f)},{icon:'folder-input',label:'移动到…',run:()=>t.moveFolderTo(f)},null,
-   {icon:'trash-2',label:'删除文件夹',danger:true,run:()=>{if(state.edit&&t.shelf.below(f.id).includes(state.edit.folder)&&!leave())return;t.dropFolder(f);}}]);
- }
+ const everything=(type,name,label,count)=>({icon:name,label,count,active:state.sel.type===type&&!state.edit,run:()=>select({type})});
+ const tree=folderTree(t,folders,{open:state.open,add:'新建笔记',create:id=>create(id),select:id=>select({type:'folder',id}),
+  active:id=>state.edit?state.edit.folder===id:state.sel.type==='folder'&&state.sel.id===id,
+  rows:()=>[everything('all','files','全部笔记',t.shelf.notes.length),everything('pinned','pin','已置顶',t.shelf.notes.filter(n=>n.r.pinned).length)],
+  may:f=>!(state.edit&&t.shelf.below(f.id).includes(state.edit.folder)&&!leave()),menu:hooks.menu,kept:()=>keep(),draw:()=>draw()});
 
  // ---- The notes
  function listed(){
@@ -183,8 +95,7 @@ export function createNotebook(host,hooks,kept={}){
   const focused=items.contains(document.activeElement)&&document.activeElement.dataset.id;
   const rows=list.map(n=>{
    const row=t.item(n,{query,place:type!=='folder'||n.folder!==id,active:n.id===state.note&&!state.edit,open:()=>{if(!leave())return;state.note=n.id;draw();keep();}});
-   row.draggable=true;row.ondragstart=e=>{dragged={note:n.id};e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',n.r.title);row.classList.add('dragging');};row.ondragend=()=>{dragged=null;row.classList.remove('dragging');draw();};
-   row.oncontextmenu=e=>noteMenu(e,n,row);return row;
+   tree.drag(row,{item:n.id},n.r.title);row.oncontextmenu=e=>noteMenu(e,n,row);return row;
   });
   items.replaceChildren(...(rows.length?rows:[h('div',{class:'nb-none'},h('p',{text:query?'没有找到包含「'+state.query.trim()+'」的笔记':type==='pinned'?'还没有置顶的笔记':'这里还没有笔记'}),!query&&type!=='pinned'&&h('button',{class:'primary',onclick:()=>create()},icon('plus'),'写第一篇'))]));
   if(focused)items.querySelector(`[data-id="${focused}"]`)?.focus({preventScroll:true});
@@ -217,10 +128,10 @@ export function createNotebook(host,hooks,kept={}){
  // ---- Writing
  function edit(e){
   state.edit=e;drawn=null;const editor=t.openEditor(e,false),label=h('span',{text:t.shelf.pathText(e.folder)});
-  const place=h('button',{class:'nb-in',title:'换一个文件夹',onclick:async()=>{const to=await t.pick('放进哪个文件夹',e.folder);if(to){e.folder=to;label.textContent=t.shelf.pathText(to);drawTree();}}},icon('folder'),label,icon('chevron-down'));
+  const place=h('button',{class:'nb-in',title:'换一个文件夹',onclick:async()=>{const to=await t.pick('放进哪个文件夹',e.folder);if(to){e.folder=to;label.textContent=t.shelf.pathText(to);tree.draw();}}},icon('folder'),label,icon('chevron-down'));
   const title=h('input',{class:'nb-title',value:e.title,placeholder:'标题','aria-label':'标题',maxLength:200,oninput:()=>{e.title=title.value;},onkeydown:k=>{if(k.key==='Enter'&&!k.isComposing){k.preventDefault();editor.start();}}}),tag=h('input',{class:'nb-in',value:e.tag,placeholder:'标签','aria-label':'标签',maxLength:40,oninput:()=>{e.tag=tag.value;}});
   pane.replaceChildren(h('div',{class:'nb-edit-top'},place,tag),editor.bar,h('div',{class:'nb-scroll'},h('div',{class:'nb-paper'},title,editor.frame)),h('div',{class:'editor-actions'},h('button',{title:'取消编辑（Esc）',onclick:()=>cancel()},icon('x'),'取消'),h('button',{class:'primary',title:'保存（Ctrl+S）',onclick:()=>save()},icon('check'),'保存')));
-  drawTree();drawList();grid.classList.add('editing');if(e.id)editor.start();else title.focus();
+  tree.draw();drawList();grid.classList.add('editing');if(e.id)editor.start();else title.focus();
  }
  const write=n=>{if(leave()){state.note=n.id;edit(t.begin(n));}};
  function create(folder=here()){if(leave())edit(t.begin(null,folder));}
@@ -233,7 +144,7 @@ export function createNotebook(host,hooks,kept={}){
  const cancel=()=>{if(leave())draw();};
  async function save(){
   const e=state.edit,id=e&&await t.save(e);if(!id||state.edit!==e)return;
-  finish();state.note=id;t.refresh();if(state.sel.type!=='folder'||!t.shelf.below(state.sel.id).includes(e.folder)||state.query)state.sel={type:'folder',id:e.folder};state.query=search.value='';reveal(e.folder);draw();keep();
+  finish();state.note=id;t.refresh();if(state.sel.type!=='folder'||!t.shelf.below(state.sel.id).includes(e.folder)||state.query)state.sel={type:'folder',id:e.folder};state.query=search.value='';tree.reveal(e.folder);draw();keep();
  }
  // Saving to the disk failed: the text goes back into the editor.
  hooks.failed=(id,value)=>{if(state.edit)return;t.refresh();const n=t.shelf.note(id),e={...t.begin(n,value.folder),title:value.title,tag:value.tag,folder:value.folder,body:value.body,filled:null,id:n?id:null,unsaved:true};edit(e);e.filled=n?.r||null;};
@@ -241,14 +152,14 @@ export function createNotebook(host,hooks,kept={}){
  // Opens one note, from another list of the app.
  function show(id){
   if(!leave())return;t.refresh();const n=t.shelf.note(id);
-  if(n){state.query=search.value='';state.everywhere=false;state.note=id;if(!listed().includes(n)){state.sel={type:'folder',id:n.folder};state.deep=true;reveal(n.folder);}}
+  if(n){state.query=search.value='';state.everywhere=false;state.note=id;if(!listed().includes(n)){state.sel={type:'folder',id:n.folder};state.deep=true;tree.reveal(n.folder);}}
   draw();keep();items.querySelector('.active')?.scrollIntoView({block:'nearest'});
  }
  function draw(){
-  if(dragged)return;t.refresh();
+  if(tree.dragging())return;t.refresh();
   if(state.sel.type==='folder'&&!t.shelf.folder(state.sel.id))state.sel={type:'all'};
   if(!t.shelf.note(state.note))state.note=listed()[0]?.id||null;
-  drawTree();drawList();drawNote();
+  tree.draw();drawList();drawNote();
  }
  new ResizeObserver(()=>{if(host.offsetParent&&!state.edit&&drawn&&JSON.parse(drawn.key)[1]!==(pane.clientWidth>=900))drawNote();}).observe(pane);
  return {draw,show,leave,create,save,cancel,editing:()=>!!state.edit,touched:()=>!!state.edit&&t.touched(state.edit),find(){search.focus();search.select();},clearSearch(){if(search.value){search.value='';search.dispatchEvent(new Event('input'));}},close(){if(state.edit)finish();closePop();host.replaceChildren();document.querySelector('.nb-toast')?.remove();}};

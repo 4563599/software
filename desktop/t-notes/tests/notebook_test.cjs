@@ -221,7 +221,7 @@ parts.folders=async(one,browser)=>{
  const {page,$}=one,row=name=>page.locator('.nb-folders .nb-row').filter({has:page.locator('.nb-name span',{hasText:new RegExp('^'+name+'$')})});
  const write=async(folder,title,text)=>{await one.menu(row(folder),'新建笔记');await page.keyboard.type(title);await page.keyboard.press('Enter');await page.keyboard.type(text);await one.save();};
  await one.notebook();
- await page.locator('.nb-tree-head button[title="新建文件夹"]').click();await one.answerName('Android');await one.menu(row('Android'),'新建子文件夹');await one.answerName('四大组件');await one.menu(row('四大组件'),'新建子文件夹');await one.answerName('Service');
+ await page.locator('#notebook-page .nb-tree-head button[title="新建文件夹"]').click();await one.answerName('Android');await one.menu(row('Android'),'新建子文件夹');await one.answerName('四大组件');await one.menu(row('四大组件'),'新建子文件夹');await one.answerName('Service');
  await write('Android','Handler','主线程的消息机制 looper');await write('四大组件','Activity 启动模式','singleTop 和 singleTask');await write('Service','前台服务','startForeground');await write('我的笔记','杂记','随便写写');
  // A folder shows what is in its sub-folders too, or only its own.
  await row('Android').locator('.nb-name').click();same((await one.titles()).sort(),['Activity 启动模式','Handler','前台服务'],'with sub-folders');await page.locator('.nb-place button',{hasText:'仅本层'}).click();same(await one.titles(),['Handler'],'its own');
@@ -261,6 +261,79 @@ parts.folders=async(one,browser)=>{
  await one.notebook();await row('后台服务').locator('.nb-name').click();await wait(500);await page.reload();await wait(800);if(await $('#auth-screen').isVisible())await one.login();await $('.nb-item').first().waitFor();same(await page.locator('.nb-folders .nb-row.active .nb-name span').innerText(),'后台服务','the same folder after a reload');
  // Logging out saves what is being written.
  await one.open('前台服务');await page.locator('.nb-note .editor-actions button',{hasText:'编辑'}).click();await page.keyboard.type('退出前写的');await page.locator('#lock').click();await $('#auth-screen').waitFor();await one.login();await one.notebook();await one.open('前台服务');assert((await page.locator('.nb-note .nb-body').innerText()).includes('退出前写的'),'kept');
+ same(two.errors,[],'errors on the second computer');
+};
+
+// The memos have folders of the same kind, beside their list in the library and as chips in the quick window.
+parts.memos=async(one,browser)=>{
+ const memo=async(on,title,body)=>{await on.page.locator('#title').fill(title);await on.page.locator('#body').fill(body);await on.page.locator('#save').click();await on.page.locator('#read-content').waitFor();await wait(80);};
+ const tree=on=>{
+  const row=name=>on.page.locator('#memo-tree .nb-row').filter({has:on.page.locator('.nb-name span',{hasText:new RegExp('^'+name+'$')})});
+  return {row,pick:async name=>{await row(name).locator('.nb-name').click();await wait(60);},names:()=>on.page.locator('#memo-tree .nb-folders .nb-name span').allInnerTexts(),count:name=>row(name).locator('small').innerText(),list:()=>on.page.locator('#record-list .record strong').allInnerTexts(),meta:title=>on.page.locator('#record-list .record',{hasText:title}).locator('small').innerText().then(text=>text.replace(' · 待同步','')),active:()=>on.page.locator('#memo-tree .nb-row.active .nb-name span').innerText()};
+ };
+ const {page,$}=one,here=tree(one),{row,pick,names,list,meta}=here,choose=async name=>{await page.locator('.nb-dialog .nb-pick button',{hasText:name}).click();await page.locator('.nb-dialog .nb-buttons .primary').click();await wait(80);};
+ // Two memos from before there were folders.
+ await $('#view').click();await page.locator('[data-filter="note"]').click();
+ for(const [title,body] of [['旧的一条','没有文件夹'],['会议','周一上午']]){await $('#new-record').click();await memo(one,title,body);}
+ same([await names(),await page.locator('#memo-tree .nb-hint').isVisible(),await meta('会议'),await $('#read-bank').isVisible()],[[],true,'备忘录 · 未分类',false],'no folders yet');
+ // A folder, a folder in it, and memos written there.
+ await page.locator('#memo-tree button[title="新建文件夹"]').click();await one.answerName('工作');await wait(80);same([await here.active(),await list()],['工作',[]],'the new folder is shown');
+ assert((await $('#record-list').innerText()).startsWith('这里还没有备忘录'),'says it is empty');
+ await one.menu(row('工作'),'新建子文件夹');await one.answerName('网关');await wait(80);same([await names(),await here.active()],[['工作','网关'],'网关'],'a folder in the folder');
+ await $('#new-record').click();same(await $('#folder').innerText(),'工作 › 网关','the form says where');await memo(one,'网关调试','串口 115200');
+ same([await list(),await meta('网关调试'),await $('#read-bank').innerText()],[['网关调试'],'工作 › 网关','工作 › 网关'],'written into the sub-folder');
+ await one.menu(row('工作'),'新建备忘录');await memo(one,'周报','本周做了什么');same([(await list()).sort(),await here.count('工作'),await here.count('网关')],[['周报','网关调试'],'2','1'],'the outer folder shows what is inside too');
+ await one.shot('50-memos');
+ await pick('未分类');same((await list()).sort(),['会议','旧的一条'],'what is in no folder');await pick('全部备忘录');same((await list()).length,4,'everything');
+ // Searched in the folder shown.
+ await pick('网关');same(await $('#search').getAttribute('placeholder'),'在「网关」里搜索','says where it searches');await $('#search').fill('本周');same(await list(),[],'not in this folder');await pick('工作');same(await list(),['周报'],'but in the one around it');await $('#search').fill('');
+ // Moved by hand, from the menu, over the memo, in the form, and out again.
+ await pick('未分类');await page.locator('#record-list .record',{hasText:'会议'}).dragTo(row('工作'));await wait(150);same(await list(),['旧的一条'],'dragged into the folder');
+ await pick('工作');await page.locator('#record-list .record',{hasText:'会议'}).dragTo(row('未分类'));await wait(150);same((await list()).sort(),['周报','网关调试'],'and out again');await page.locator('.nb-toast button').click();await wait(100);same((await list()).length,3,'undone');
+ await one.menu(page.locator('#record-list .record',{hasText:'会议'}),'移动到文件夹');await choose('网关');same(await meta('会议'),'工作 › 网关','by the menu');
+ await page.locator('#record-list .record-open',{hasText:'周报'}).click();await page.locator('#read-bank button').click();await page.locator('.nb-dialog button',{hasText:'新建文件夹'}).click();await page.locator('.nb-dialog').last().locator('input').fill('汇报');await page.locator('.nb-dialog').last().locator('.primary').click();await wait(80);await page.locator('.nb-dialog .nb-buttons .primary').click();await wait(80);
+ same([await $('#read-bank').innerText(),await names()],['工作 › 汇报',['工作','汇报','网关']],'into a folder made on the way');
+ await $('#edit').click();await $('#folder').click();await choose('未分类');same(await $('#folder').innerText(),'未分类','changed in the form');await $('#title').fill('周报二');await page.locator('#save').click();await wait(200);same([await here.active(),(await list()).sort()],['未分类',['周报二','旧的一条']],'the list goes along');
+ // Pinning and editing leave the folder alone; another kind of record has none.
+ await pick('网关');await page.locator('#record-list .record-open',{hasText:'网关调试'}).click();await $('#pin').click();await wait(80);await $('#edit').click();await $('#body').fill('串口 921600');await $('#save').click();await wait(200);same(await meta('网关调试'),'工作 › 网关','still there');
+ await $('#new-record').click();await $('#kind').selectOption('prompt');assert(!await $('#folder-row').isVisible(),'no folder for a prompt');await $('#title').fill('提示');await $('#save').click();await wait(200);same(await meta('提示'),'AI 提示词 · 未分类','a prompt');await page.locator('[data-filter="all"]').click();same(await meta('会议'),'工作 › 网关','says its folder among all records');assert(!(await list()).some(title=>/文件夹/.test(title)),'the list of folders is no record to show');
+ // The notebook has folders of its own.
+ await one.notebook();same(await page.locator('#notebook-page .nb-folders .nb-name span').allInnerTexts(),['我的笔记'],'not in the notebook');
+ await page.locator('[data-filter="note"]').click();await one.sync();
+ // The same on a second computer; both change folders, then one edits a memo the other moves: nothing doubles.
+ const two=await computer(browser,'two'),there=tree(two);await two.page.locator('#view').click();await two.page.locator('[data-filter="note"]').click();await two.page.waitForFunction(()=>document.querySelectorAll('#record-list .record').length===4);
+ await there.row('工作').locator('.nb-fold').click();same(await there.names(),['工作','汇报','网关'],'its folders');
+ await two.menu(there.row('网关'),'重命名');await two.answerName('网关项目');await one.menu(row('汇报'),'重命名');await one.answerName('周报月报');await wait(150);await two.sync();await one.sync();await two.sync();await one.sync();await wait(200);
+ for(const which of [here,there])same(await which.names(),['工作','网关项目','周报月报'].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true})),'both changes');
+ await pick('全部备忘录');await page.locator('#record-list .record-open',{hasText:'会议'}).click();await $('#edit').click();await $('#body').fill('改到周二');
+ await two.menu(two.page.locator('#record-list .record',{hasText:'会议'}),'移动到文件夹');await two.page.locator('.nb-dialog .nb-pick button',{hasText:'周报月报'}).click();await two.page.locator('.nb-dialog .nb-buttons .primary').click();await wait(80);await two.sync();
+ await one.sync();await $('#save').click();await wait(200);await one.sync();await two.sync();await wait(200);
+ for(const which of [here,there])same([(await which.list()).length,await which.meta('会议')],[4,'工作 › 周报月报'],'moved there and rewritten here, once');
+ // Deleted with what is in it, undone, and brought back from the trash.
+ one.asked.length=0;await one.menu(row('工作'),'删除文件夹');await wait(150);same(await page.locator('.nb-toast span').innerText(),'「工作」和里面的 2 条备忘录已放进回收站','what went');same([await names(),(await list()).length],[[],2],'gone');
+ await page.locator('.nb-toast button').click();await wait(150);same([(await names())[0],(await list()).length],['工作',4],'undone');
+ await one.menu(row('工作'),'删除文件夹');await wait(100);await page.locator('[data-filter="trash"]').click();await one.menu(page.locator('#record-list .record',{hasText:'会议'}),'恢复');await page.locator('[data-filter="note"]').click();await wait(100);same([await names(),await meta('会议')],[['工作','周报月报'],'工作 › 周报月报'],'its folders come back with it');
+ // A memo being written in a folder that goes asks first.
+ await pick('周报月报');await $('#new-record').click();await $('#title').fill('写到一半');one.accept=false;one.asked.length=0;await one.menu(row('周报月报'),'删除文件夹');await wait(80);assert(await $('#edit-fields').isVisible()&&one.asked.length===1&&await row('周报月报').isVisible(),'asked, and stayed');one.accept=true;await page.keyboard.press('Escape');await wait(80);
+ // Every width has room for the folders, the list and the memo.
+ for(const width of [1440,1180,1021,900,781,700,500]){
+  await page.setViewportSize({width,height:760});await wait(120);await one.shot('51-memos-'+width);
+  const boxes=await page.evaluate(()=>['#memo-tree','.index','.editor'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {selector,left:r.left,right:r.right,top:r.top,width:r.width,height:r.height};})),out=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);
+  assert(!out&&boxes.every(b=>b.width>150&&b.height>60&&b.right<=width+1),'fits at '+width+': '+JSON.stringify(boxes));
+  for(const [a,b] of [[0,1],[1,2],[0,2]]){const [p,q]=[boxes[a],boxes[b]];assert(p.right<=q.left+1||q.right<=p.left+1||p.top+p.height<=q.top+1||q.top+q.height<=p.top+1,'nothing overlaps at '+width+': '+JSON.stringify([p,q]));}
+ }
+ await page.setViewportSize({width:1440,height:900});
+ // Where the user was is kept over a reload.
+ await pick('周报月报');await wait(400);await page.reload();await wait(800);if(await $('#auth-screen').isVisible())await one.login();await page.locator('#memo-tree .nb-row.active').waitFor();same([await here.active(),await list()],['周报月报',['会议']],'the same folder after a reload');
+ // The quick window: a line for each level, the chosen one again goes back up, and a new memo goes where one is.
+ await $('#view').click();await page.setViewportSize({width:470,height:810});const chip=name=>page.locator('#memo-quick button',{hasText:name}),lines=()=>page.locator('#memo-quick .todo-tags').evaluateAll(all=>all.map(line=>[...line.children].map(b=>b.firstChild.textContent)));
+ await page.locator('[data-quick-filter="note"]').click();same([await lines(),await page.locator('#memo-quick .active').evaluateAll(all=>all.map(b=>b.firstChild.textContent))],[[['全部','未分类','工作'],['周报月报']],['工作','周报月报']],'both levels');await one.shot('52-quick');
+ same(await page.locator('#recent-list .record strong').allInnerTexts(),['会议'],'its memos');await chip('周报月报').click();same(await page.locator('#memo-quick .active').evaluateAll(all=>all.map(b=>b.firstChild.textContent)),['工作'],'one up');
+ await $('#quick-new').click();same(await $('#folder').innerText(),'工作','goes into the folder shown');await one.shot('53-quick-form');await $('#title').fill('小窗写的');await $('#save').click();await wait(200);assert((await page.locator('#recent-list .record strong').allInnerTexts()).includes('小窗写的'),'and is listed there');
+ await one.menu(chip('工作'),'重命名');await one.answerName('公司');await wait(100);await chip('公司').waitFor();
+ // Logging out leaves no name of a folder behind, not even in what was just said.
+ await one.menu(chip('公司'),'新建子文件夹');await one.answerName('公司档案');await wait(80);assert((await page.locator('.nb-toast').innerText()).includes('公司档案'),'says what was made');
+ await $('#lock').click();await $('#auth-screen').waitFor();assert(!(await page.evaluate(()=>document.body.textContent)).includes('公司'),'no names after logging out');
  same(two.errors,[],'errors on the second computer');
 };
 

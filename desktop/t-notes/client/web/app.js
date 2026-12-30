@@ -1,6 +1,8 @@
 import {derive,restore,encrypt,decrypt,randomSalt,serverRecords} from './crypto.js';
 import {detectLang,firstLink,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
+import {folderLines,folderTools,folderTree,inPlace,memoFolders,outside,placeOn,shelf} from './folders.js';
+import {icon} from './noteicons.js';
 import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
 let csrf=document.querySelector('meta[name="tnotes-csrf"]').content;
@@ -224,7 +226,7 @@ function updateKind(){
  $('secret-fields').hidden=!secret;$('prompt-tools').hidden=kind!=='prompt';
  $('body-label').textContent=config?'配置内容':question?'答案':secret||kind==='todo'?'备注':'内容';$('password').type='password';
  $('title-label').textContent=question?'题目':'标题';$('title').placeholder=question?'例如：抽象类与接口的区别？':'给这条记录起个名字';
- for(const id of ['bank-fields','bank-tools'])$(id).hidden=!question;$('tag-label').hidden=question;
+ for(const id of ['bank-fields','bank-tools'])$(id).hidden=!question;$('tag-label').hidden=question;$('folder-row').hidden=kind!=='note';
  // A config is typed as code: a fixed-width font, no wrapping and no spell check, with its format and 说明 around it.
  $('format-row').hidden=!config;$('note-row').hidden=!config;$('body').classList.toggle('code',config);$('body').spellcheck=!config;
  $('body').placeholder=config?'粘贴配置或代码，注释照常写在里面':question?'把 Claude 或 Codex 的回答粘贴到这里，表格、标题和代码都会保留':'记录你的想法…';formatHint();
@@ -241,7 +243,7 @@ function formatHint(){
 // Editing keeps when a record was added and whether (and when) a to-do was done; the form has no fields for them.
 function recordFromForm(){
  const kind=$('kind').value,previous=selected?plain.get(selected)||{}:{},done=kind==='todo'&&!!previous.done;
- const asked=kind==='question'?questionForm(previous):{};
+ const asked=kind==='question'?questionForm(previous):kind==='note'?{folder:memoMoved?memoFolder:previous.folder||''}:{};
  return {kind,title:$('title').value.trim()||'未命名记录',body:$('body').value,tag:$('tag').value.trim(),pinned,account:$('account').value,password:$('password').value,site:$('site').value,note:$('note').value,lang:$('lang').value,created:selected?previous.created:Date.now(),done,doneAt:done?previous.doneAt:undefined,deleted:false,updated:Date.now(),...asked};
 }
 function todoTime(r){return r.done?'完成于 '+shortTime(r.doneAt||r.updated):shortTime(r.created||r.updated);}
@@ -267,8 +269,8 @@ function syncCategoryButtons(){
 function libraryRecords(){
  if(filter==='page')return [];
  if(filter==='question')return listQuestions(plain,bankPlace,{...bankShow,query:$('search').value});
- const query=$('search').value.trim().toLowerCase(),tag=$('tag-filter').value.trim().toLowerCase();
- return orderedRecords().filter(([,r])=>(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
+ const query=$('search').value.trim().toLowerCase(),tag=$('tag-filter').value.trim().toLowerCase(),here=memoFilter(filter);
+ return orderedRecords().filter(([id,r])=>here(id)&&(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
 }
 function chooseCategory(value){
  if(value==='notebook'){if(parts.includes(library?filter:quickFilter))return;value=part;}
@@ -343,6 +345,7 @@ function resetEditor(){
  selected=null;$('kind').value=isRecordKind(category)?category:'note';for(const id of fields)$(id).value='';
  if($('kind').value==='todo')$('tag').value=todoTag;
  placeForm.set({category:bankPlace.category===none?'':bankPlace.category,subs:bankPlace.sub?[bankPlace.sub]:[],qtype:bankShow.type});placeChosen=!!bankPlace.sub;
+ setMemoFolder(category==='note'&&memoAt!==none?memoAt:'',true);
  pinned=false;$('pin').setAttribute('aria-pressed','false');$('edited').textContent='新建记录';
  dirty=false;updateKind();setEditing(true);renderList();fitReadingWindow();$('title').focus();
 }
@@ -350,7 +353,7 @@ function loadEditor(id,edit=false,open=true){
  const r=plain.get(id);if(!r)return;selected=id;forms++;filledWith=r;overtaken=false;
  document.body.classList.toggle('quick-list',!open);
  for(const field of fields)$(field).value=r[field]||'';
- placeForm.set(r);placeChosen=!!r.category;
+ placeForm.set(r);placeChosen=!!r.category;setMemoFolder(memos.refresh().note(id)?.folder||'');
  $('kind').value=r.kind;pinned=!!r.pinned;$('pin').setAttribute('aria-pressed',String(pinned));
  dirty=false;updateKind();setEditing(edit&&!r.deleted);showViewer();renderList();
  try{localStorage.setItem('tnotes-last-viewed',id);}catch{}
@@ -363,7 +366,7 @@ const placeKey='tnotes-place',listScroll={quick:0,library:0};let placeTimer;
 const lists=Object.fromEntries([['quick','recent-list'],['library','record-list']].map(([view,id])=>[view,{box:$(id),rows:longList($(id),{ready:refreshIcons})}]));
 function rememberPlace(){
  if(!keys)return;
- const place={library,filter,quickFilter,part,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],notebook:notebookPlace,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
+ const place={library,filter,quickFilter,part,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],memoAt,memoOpen:[...memoOpen],notebook:notebookPlace,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
  try{localStorage.setItem(placeKey,JSON.stringify(place));}catch{}
 }
 function rememberPlaceSoon(){clearTimeout(placeTimer);placeTimer=setTimeout(rememberPlace,300);}
@@ -384,6 +387,7 @@ function restorePlace(){
  bankPlace={inbox:place.bankPlace?.inbox===true,category:text(place.bankPlace?.category),sub:text(place.bankPlace?.sub)};
  bankShow={type:types[place.bankShow?.type]?place.bankShow.type:'',level:text(place.bankShow?.level)};
  bankOpen=new Set((Array.isArray(place.bankOpen)?place.bankOpen:[]).filter(name=>typeof name==='string'));
+ memoAt=text(place.memoAt);for(const id of Array.isArray(place.memoOpen)?place.memoOpen:[])if(typeof id==='string')memoOpen.add(id);
  for(const view of ['quick','library'])if(Number.isFinite(place.scroll?.[view]))listScroll[view]=place.scroll[view];
  if(typeof place.selected==='string'&&plain.has(place.selected))selected=place.selected;
  if(place.library===true&&!library)setView(true);
@@ -398,7 +402,7 @@ function restorePlace(){
 }
 function openDefaultRecord(){
  let previous;try{previous=localStorage.getItem('tnotes-last-viewed');}catch{}
- const candidates=library?libraryRecords():quickFilter==='page'?[]:quickFilter==='question'?listQuestions(plain,bankPlace):orderedRecords().filter(([,r])=>!r.deleted&&inCategory(r,quickFilter));
+ const here=memoFilter(quickFilter),candidates=library?libraryRecords():quickFilter==='page'?[]:quickFilter==='question'?listQuestions(plain,bankPlace):orderedRecords().filter(([id,r])=>!r.deleted&&inCategory(r,quickFilter)&&here(id));
  const available=new Set(candidates.map(([id])=>id));
  const wanted=available.has(selected)?selected:available.has(previous)?previous:candidates[0]?.[0];
  if(wanted){loadEditor(wanted,false,false);return;}
@@ -592,7 +596,7 @@ const inNotebook=()=>!!keys&&library&&filter==='page';
 // 'new'), once the notebook is ready.
 let noteTools=null,wanted=null;
 async function loadNoteTools(){
- try{const [{shelf},{about,noteText}]=await Promise.all([import('./notebook.js'),import('./notedoc.js')]);noteTools={shelf,about,noteText};if(keys&&!library&&quickFilter==='page')renderList();}
+ try{const {about,noteText}=await import('./notedoc.js');noteTools={about,noteText};if(keys&&!library&&quickFilter==='page')renderList();}
  catch(e){notice(e.message,'error');}
 }
 function openNote(id='new'){wanted=id;categorySelection('page');openLibraryPage();}
@@ -649,7 +653,9 @@ function openLibraryPage(){
  rememberPlace();
 }
 function renderList(){
- syncCategoryButtons();if(inBank())checkPlace();
+ // A row being dragged stays until it is dropped.
+ if(memoTree.dragging())return;
+ syncCategoryButtons();if(inBank())checkPlace();drawMemoFolders();
  const stockOpen=!!(keys&&library&&filter==='stocks'&&stockView);
  document.body.classList.toggle('stock-library',stockOpen);
  $('stock-page').hidden=!stockOpen;
@@ -658,7 +664,7 @@ function renderList(){
  $('notebook-parts').hidden=!partsOpen;$('quick-parts').hidden=library||!parts.includes(quickFilter);
  document.body.classList.toggle('notebook-library',inNotebook());$('notebook-page').hidden=!inNotebook();if(inNotebook())drawNotebook();
  const notesQuick=!library&&quickFilter==='page';if(notesQuick&&!noteTools)void loadNoteTools();
- const noteShelf=notesQuick&&noteTools?.shelf(plain);
+ const noteShelf=notesQuick&&shelf(plain);
  const grammarLibrary=library&&filter==='grammar',grammarQuick=!library&&quickFilter==='grammar';
  document.body.classList.toggle('bank-open',inBank());
  document.body.classList.toggle('grammar-library',grammarLibrary);
@@ -675,11 +681,12 @@ function renderList(){
   const done=todos?rows.filter(([,r])=>r.done).sort(([,a],[,b])=>finishedAt(b)-finishedAt(a)):[];
   const row=entry=>()=>recordRow(entry,previews);
   lists[view].rows.fill(JSON.stringify(shows),[
-   ...(open.length?open.map(row):[()=>element('p','empty',todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():notesQuick?(quickQuery?'没有找到匹配的笔记':'还没有笔记。点“＋”写第一篇。'):'暂无记录')]),
+   ...(open.length?open.map(row):[()=>element('p','empty',todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():memoAt&&inMemos()&&!(library?$('search'):$('quick-search')).value.trim()?'这里还没有备忘录。点“＋”写第一条。':notesQuick?(quickQuery?'没有找到匹配的笔记':'还没有笔记。点“＋”写第一篇。'):'暂无记录')]),
    ...(done.length?[()=>doneHeading(done.map(([id])=>id)),...(showDone?done.map(row):[])]:[])]);
  }
  function recordRow([id,r],previews){
    const todo=r.kind==='todo',config=r.kind==='config',question=r.kind==='question',note=r.kind==='page'&&!r.deleted;
+   const folder=r.kind==='note'&&!r.deleted&&memos.shelf.note(id)?.folder;
    const b=document.createElement('div');b.className='record'+(todo?' todo':'')+(question?' question':'')+(finished(r)?' done':'')+(id===selected?' active':'');b.dataset.id=id;
    if(todo){
     const check=document.createElement('button'),mark=document.createElement('i'),label=r.done?'标为未完成':'标记完成';
@@ -700,6 +707,8 @@ function renderList(){
     meta.append([placeName(r),r.qtype==='point'?types.point:'',r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':''));
    // A note of the notebook says which folder it is in.
    }else if(note){meta.textContent=[noteShelf?noteShelf.pathText(noteShelf.note(id).folder):names.page,r.tag,r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':'');
+   // So does a memo that is in one.
+   }else if(folder){meta.textContent=[memos.shelf.pathText(folder),r.tag].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':'');
    // A config says which format it is in, and previews its 说明, or its code when it has none.
    }else meta.textContent=(config?formatNames[formatOf(r)]:names[r.kind])+' · '+(r.tag||'未分类')+(waiting.has(id)?' · 待同步':'');
    wrap.append(title,meta);
@@ -734,10 +743,10 @@ function renderList(){
     else if(question){if(previews)copyAction('copy','复制答案',r.body||r.title);}
     else if(!todo)copyAction('copy',r.body?'复制内容':'复制标题',r.body||r.title);
    }
-   b.append(actions);return b;
+   b.append(actions);if(library&&filter==='note')memoTree.drag(b,{item:id},r.title);return b;
  }
  // Only the list on the screen has rows; the other one is drawn when it is opened.
- const visible=library?libraryRecords():[],quickRows=library?[]:quickFilter==='question'?listQuestions(plain,bankPlace,{query:quickQuery}):orderedRecords().filter(([,r])=>!r.deleted&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
+ const here=memoFilter(quickFilter),visible=library?libraryRecords():[],quickRows=library?[]:quickFilter==='question'?listQuestions(plain,bankPlace,{query:quickQuery}):orderedRecords().filter(([id,r])=>!r.deleted&&here(id)&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
  for(const [id,category] of [['todo-add-quick',quickFilter],['todo-add-library',filter]])$(id).parentElement.hidden=category!=='todo';
  // Tag filters for to-dos: 全部 and each tag with its open count. A tag with nothing left to do is left out, unless it
  // is the one being filtered by. Choosing the chosen tag again shows all.
@@ -762,14 +771,71 @@ function renderList(){
  }
  $('todo-tag-list').replaceChildren(...todoTagHistory().map(tag=>Object.assign(document.createElement('option'),{value:tag})));
  lists[library?'quick':'library'].box.replaceChildren();
- if(library)draw('library',[filter,todoTag,bankPlace,bankShow,$('search').value,$('tag-filter').value],visible,false,filter==='todo',filter==='question');
- else draw('quick',[quickFilter,todoTag,bankPlace,quickQuery],quickRows,true,quickFilter==='todo',quickFilter==='question');
+ if(library)draw('library',[filter,todoTag,bankPlace,bankShow,memoAt,$('search').value,$('tag-filter').value],visible,false,filter==='todo',filter==='question');
+ else draw('quick',[quickFilter,todoTag,bankPlace,memoAt,quickQuery],quickRows,true,quickFilter==='todo',quickFilter==='question');
  renderBank(visible.length);
  $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习',question:'题库',page:'笔记本'}[quickFilter]||names[quickFilter];
  $('quick-count').textContent=quickFilter==='todo'?quickRows.filter(([,r])=>!r.done).length+' 条未完成':quickRows.length+(notesQuick?' 篇':' 条');
  if(grammarLibrary||grammarQuick)renderGrammar();
  refreshIcons();
 }
+// ---- 备忘录 in folders with sub-folders (folders.js holds what the notebook and the phone share). In the library the folders
+// are a column of their own beside the list, the quick window has them as chips. `memoAt` is the place shown (placeOn);
+// `memoFolder` is what the form says, which counts once it was chosen there.
+let memoAt='',memoFolder='',memoMoved=false;const memoOpen=new Set();
+const inMemos=()=>library?filter==='note':quickFilter==='note';
+const memos=folderTools({records:()=>plain,apply:applyLocal},drawMemos,memoFolders);
+const memoTree=folderTree(memos,$('memo-tree'),{open:memoOpen,add:'新建备忘录',create:newMemo,select:chooseMemos,added:chooseMemos,active:id=>memoAt===id,
+ rows:()=>{
+  const all=memos.shelf.notes,out=all.filter(n=>!n.folder).length,row=(at,icon,label,count,takes)=>({icon,label,count,active:memoAt===at,takes,run:()=>chooseMemos(at)});
+  return [row('','files','全部备忘录',all.length),...(memos.shelf.folders.size?[row(none,'sticky-note',outside,out,true)]:[])];
+ },
+ // A memo being written in a folder that goes: the form closes first.
+ may:f=>{if(!editing||!memos.shelf.below(f.id).includes(memoFolder))return true;if(!mayLeave())return false;editing=false;dirty=false;return true;},
+ menu:openRowMenu,kept:rememberPlaceSoon,draw:renderList,empty:'还没有文件夹。点右上角的按钮新建一个，再把备忘录拖进去。'});
+const memoPlaceName=()=>memoAt===none?outside:memos.shelf.folder(memoAt)?.name||'';
+function memoFilter(category){
+ if(category!=='note')return ()=>true;
+ memoAt=placeOn(memos.refresh(),memoAt);return inPlace(memos.shelf,memoAt);
+}
+function drawMemos(){
+ if(!editing&&(!selected||plain.get(selected)?.deleted&&filter!=='trash')){selected=null;openDefaultRecord();return;}
+ if(!editing)showViewer();renderList();
+}
+function chooseMemos(at){
+ if(editing&&!mayLeave())return;
+ if(editing){editing=false;dirty=false;}
+ memoAt=at;memoTree.reveal(at);listScroll[library?'library':'quick']=0;
+ if(library)openDefaultRecord();else renderList();
+ rememberPlace();
+}
+function newMemo(folder){if(!mayLeave())return;editing=false;dirty=false;memoAt=folder;memoTree.reveal(folder);resetEditor();}
+function drawMemoFolders(){
+ const open=library&&filter==='note';memoAt=placeOn(memos.refresh(),memoAt);const s=memos.shelf,quick=!library&&quickFilter==='note'&&s.folders.size>0;
+ document.body.classList.toggle('memos-open',open);$('memo-tree').hidden=!open;$('memo-quick').hidden=!quick;
+ if(open)memoTree.draw();
+ if(!quick)return;
+ const chip=(label,count,active,at,f)=>{
+  const button=element('button',active?'active':'',label);button.type='button';button.setAttribute('aria-pressed',String(active));if(count)button.append(element('small','',String(count)));
+  button.addEventListener('click',()=>chooseMemos(at));if(f)button.addEventListener('contextmenu',event=>openRowMenu(event,button,memoTree.items(f)));return button;
+ };
+ // The chosen folder once more goes back to the one around it.
+ const lines=folderLines(s,memoAt).map(line=>line.map(({f,count,active})=>chip(f.name,count,active,f.id===memoAt?f.parent:f.id,f)));
+ lines[0].unshift(chip('全部',0,!memoAt,''),chip(outside,s.notes.filter(n=>!n.folder).length,memoAt===none,none));
+ $('memo-quick').replaceChildren(...lines.map(line=>{const box=element('div','todo-tags');box.append(...line);return box;}));
+}
+// Which folder it is in, over a memo; a click moves it.
+function showMemoFolder(r){
+ const n=r?.kind==='note'&&!r.deleted&&memos.refresh().note(selected);if(!n||!memos.shelf.folders.size)return;
+ const place=element('button','bank-crumb');place.type='button';place.title='移动到别的文件夹';place.append(icon('folder'),n.folder?memos.shelf.pathText(n.folder):outside);
+ place.addEventListener('click',()=>memos.moveTo(n));$('read-bank').replaceChildren(place);$('read-bank').hidden=false;
+}
+function setMemoFolder(id,moved=false){
+ memoFolder=id;memoMoved=moved;$('folder').replaceChildren(icon('folder'),element('span','',id?memos.shelf.pathText(id):outside),icon('chevron-down'));
+}
+$('folder').addEventListener('click',guarded(async()=>{const form=forms,to=await memos.pick('放进哪个文件夹',memoFolder,[],outside);if(to!==undefined&&to!==memoFolder&&form===forms){setMemoFolder(to,true);markDirty();}}));
+// A memo saved into another folder than the one shown takes the list along.
+function followMemo(id){const n=memos.refresh().note(id);if(n&&memoAt&&inMemos()&&!inPlace(memos.shelf,memoAt)(id)){memoAt=n.folder||none;memoTree.reveal(memoAt);}}
 // ---- 题库: questions and answers under categories with sub-categories of their own (bank.js holds what the phone shares).
 // In the library the categories are the left column, the middle lists the questions and the right shows the answer; the
 // quick window has the categories as chips.
@@ -811,7 +877,7 @@ function bankEmpty(){
 function renderBank(shown){
  const bank=library&&filter==='question',quick=!library&&quickFilter==='question';
  for(const [id,visible] of [['bank-tree',bank],['bank-head',bank],['bank-quick',quick]])$(id).hidden=!visible;
- const hint=value=>({question:'搜索题目和答案',grammar:'搜索语法课',page:'搜索笔记'})[value]||'搜索记录';$('search').placeholder=hint(filter);$('quick-search').placeholder=hint(quickFilter);
+ const hint=value=>value==='note'&&memoAt?'在「'+memoPlaceName()+'」里搜索':({question:'搜索题目和答案',grammar:'搜索语法课',page:'搜索笔记'})[value]||'搜索记录';$('search').placeholder=hint(filter);$('quick-search').placeholder=hint(quickFilter);
  if(!bank&&!quick)return;
  const catalog=bankCatalog(),counts=countPlaces(plain.values());
  if(quick){drawQuickPlaces(catalog,counts);return;}
@@ -935,7 +1001,7 @@ function afterPlaces(text){
 function showQuestion(r){
  const question=r?.kind==='question',waiting=question&&!!r.inbox&&!r.deleted;
  $('read-bank').hidden=!question;$('read-inbox').hidden=!waiting;
- if(!question)return;
+ if(!question){showMemoFolder(r);return;}
  const place=element('button','bank-crumb',placeName(r));place.type='button';place.title='改分类';place.disabled=!!r.deleted;place.addEventListener('click',()=>openPlace(selected));
  $('read-bank').replaceChildren(place,element('span','bank-pill',types[r.qtype]||types.interview),...(r.from?[sourceBadge(r.from)]:[]));
  if(!waiting)return;
@@ -1046,6 +1112,7 @@ async function saveInner(){
  if(beside)cache.data.items.push(beside);
  try{await persist();}catch(e){if(previous)Object.assign(existing,previous);cache.data.items=cache.data.items.filter(x=>x!==beside&&(previous||x.id!==id));throw e;}
  plain.set(id,value);if(beside)plain.set(beside.id,copy);
+ followMemo(id);
  // The form closes on what was saved. Typed on while it was being written, it stays open with the new text still to save;
  // left for something else in the meantime, that stays open.
  if(!editing||form!==forms){if(!editing&&selected===id)showViewer();renderList();}
@@ -1140,6 +1207,8 @@ function recordMenu(id){
  const items=[view,{icon:'pencil',label:'编辑',run:()=>{if(mayLeave())loadEditor(id,true);}}];
  if(r.kind==='todo')items.push({icon:r.done?'circle':'circle-check',label:r.done?'标为未完成':'标记完成',run:()=>toggleDone(id)});
  if(r.kind==='question')items.push({icon:'folder-input',label:r.inbox?'放到分类里':'改分类',run:()=>openPlace(id)});
+ // While the memo is being edited, its folder belongs to the form, as pinning does.
+ if(r.kind==='note')items.push({icon:'folder-input',label:'移动到文件夹…',run:()=>editing&&id===selected?$('folder').click():memos.moveTo(memos.refresh().note(id))});
  items.push({icon:r.pinned?'pin-off':'pin',label:r.pinned?'取消置顶':'置顶',run:()=>togglePin(id)});
  if(r.kind==='password'){
   if(r.account)items.push({icon:'user-round',label:'复制账号',run:()=>copy(r.account)});
@@ -1298,6 +1367,7 @@ function clearUnlocked(){
  $('master').value='';$('master-confirm').value='';$('workspace').hidden=true;$('auth-screen').hidden=false;$('lock-state').textContent='未登录';
  for(const id of [...fields,'prompt-output','view-password','search','quick-search','tag-filter','todo-add-quick','todo-add-library','todo-title-quick','todo-title-library','todo-tag-quick','todo-tag-library'])$(id).value='';
  todoTag='';for(const id of ['todo-add-quick','todo-add-library'])fitTodoBox($(id));
+ memoAt='';memos.close();memoTree.clear();$('memo-quick').replaceChildren();$('folder').replaceChildren();
  bankPlace={inbox:false,category:'',sub:''};placeForm.set({});roundsAt=0;writtenSeen='';clearTimeout(roundsTimer);
  for(const id of ['bank-tree','bank-quick','bank-place','bank-count','read-bank','read-inbox-text','place-fields','bank-hint'])$(id).replaceChildren();
  for(const id of ['todo-tags-quick','todo-tags-library','todo-tag-list'])$(id).replaceChildren();

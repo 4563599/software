@@ -1,5 +1,5 @@
 /* 笔记本, on top of the desktop's style.css and the phone's own. */
-:is(.nb,.nb-layer,.nb-pop,.nb-dialog,.nb-phone-list,.nb-toast,.nb-sub) button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+:is(.nb,.nb-tree,.nb-layer,.nb-pop,.nb-dialog,.nb-phone-list,.nb-toast,.nb-sub) button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
 .nb{flex:1;min-width:0;min-height:0;display:grid;grid-template-columns:216px 272px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 /* Folders */
 .nb-tree{display:flex;flex-direction:column;min-height:0;background:#fafbfc;border-right:1px solid var(--line)}
@@ -15,7 +15,7 @@
 .nb-name span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nb-name small{margin-left:auto;padding-left:6px;font-size:11.5px;color:var(--muted)}
 .nb-row.active .nb-name{color:var(--accent);font-weight:600}.nb-row.active .nb-name svg,.nb-row.active small{color:inherit;font-weight:400}
 .nb-row .nb-more{position:absolute;right:3px;width:26px;opacity:0;color:var(--muted)}.nb-row:hover .nb-more,.nb-row .nb-more:focus-visible{opacity:1}.nb-row.has-more:hover small,.nb-row:has(.nb-more:focus-visible) small{visibility:hidden}
-.nb-quick{padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--line)}.nb-quick .nb-name{padding-left:9px}
+.nb-quick{padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--line)}.nb-quick .nb-name{padding-left:9px}.nb-hint{margin:4px 9px;font-size:12.5px;line-height:1.7;color:var(--muted)}
 @media(prefers-reduced-motion:reduce){.nb-fold svg{transition:none}}
 /* The notes of a folder */
 .nb-list{display:flex;flex-direction:column;min-height:0;min-width:0;border-right:1px solid var(--line)}
@@ -109,7 +109,7 @@ button.nb-unfold{width:100%;min-height:34px;border:0;border-top:1px solid var(--
 /* Dialogs and short messages */
 dialog.nb-dialog{width:min(420px,calc(100% - 28px));max-height:90vh;padding:22px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit;overflow-y:auto}.nb-dialog::backdrop{background:#18282e55}
 .nb-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.nb-dialog h2{font-size:17px}.nb-dialog header button{min-width:34px;padding:6px;border:0;background:transparent}.nb-dialog label{display:block;margin:0;font-size:13px;color:var(--muted)}.nb-dialog label input{display:block;width:100%;margin-top:8px;padding:9px 10px;border:1px solid var(--line);border-radius:5px;font-size:15px;color:#202b30}
-.nb-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.nb-pick{max-height:46vh;overflow-y:auto;border:1px solid var(--line);border-radius:6px;padding:6px}.nb-pick .nb-name{padding-left:9px}.nb-pick .nb-name span{flex:1;text-align:left}
+.nb-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.nb-pick{max-height:46vh;overflow-y:auto;border:1px solid var(--line);border-radius:6px;padding:6px}.nb-pick .nb-name{padding-left:9px}.nb-pick .nb-name span{flex:1;text-align:left}.nb-buttons .nb-another{margin-right:auto}
 .nb-toast{position:fixed;left:50%;bottom:112px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:14px;width:max-content;max-width:calc(100% - 28px);padding:9px 14px;border-radius:6px;background:#202b30;color:#fff;font-size:13px;line-height:1.5;box-shadow:0 6px 22px #0000003d}
 .nb-toast button{flex:none;min-height:26px;padding:1px 8px;border:0;border-radius:4px;background:#ffffff24;color:#fff;font-size:13px}.nb-toast button:hover{background:#ffffff3d}
 /* Less room: the folders over the notes, and out of the way while writing. */

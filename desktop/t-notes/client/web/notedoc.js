@@ -4,21 +4,9 @@
 // keeps its language and file name.
 import {codeTokens,linkTarget} from './rich.js';
 import {codeName,detectCode,renderAnswer} from './bank.js';
-import {icon} from './noteicons.js';
+import {h,icon} from './noteicons.js';
 
-export {icon};
-export function h(tag,props={},...children){
- const e=document.createElement(tag);
- for(const [key,value] of Object.entries(props)){
-  if(value===undefined||value===null||value===false)continue;
-  if(key.startsWith('on'))e.addEventListener(key.slice(2),value);
-  else if(key==='class')e.className=value;else if(key==='text')e.textContent=value;else if(key==='style')e.style.cssText=value;
-  else if(key in e&&key!=='list')e[key]=value;else e.setAttribute(key,value);
- }
- if(tag==='button'&&!props.type)e.type='button';
- e.append(...children.flat().filter(child=>child!==null&&child!==undefined&&child!==false));return e;
-}
-
+export {h,icon};
 const keep={P:'p',DIV:'p',H1:'h1',H2:'h2',H3:'h3',H4:'h4',H5:'h5',H6:'h6',UL:'ul',OL:'ol',LI:'li',BLOCKQUOTE:'blockquote',HR:'hr',TABLE:'table',THEAD:'thead',TBODY:'tbody',TR:'tr',TD:'td',TH:'th',B:'strong',STRONG:'strong',I:'em',EM:'em',U:'u',S:'s',STRIKE:'s',DEL:'s',CODE:'code',A:'a',SPAN:'span',FONT:'span',BR:'br',IMG:'img',PRE:'pre'};
 const styleNames=['font-family','font-size','color','background-color','text-align','line-height','margin-left'],blocks='p,h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,hr,table,pre';
 export const isPicture=id=>/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(id||''),isWidth=width=>/^\d{1,3}(?:\.\d+)?%$/.test(width);

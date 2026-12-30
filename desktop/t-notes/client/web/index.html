@@ -48,6 +48,7 @@
  </nav>
  <nav id="notebook-parts" aria-label="笔记本里的内容" hidden><div class="bank-segment"><button data-filter="page">笔记</button><button data-filter="question">题库</button><button data-filter="grammar">语法</button></div></nav>
  <nav id="bank-tree" class="bank-tree" aria-label="题库分类" hidden></nav>
+ <nav id="memo-tree" class="nb-tree" aria-label="备忘录的文件夹" hidden></nav>
  <section class="index">
   <div class="searchbar"><i data-lucide="search"></i><input id="search" aria-label="搜索记录" placeholder="搜索记录" title="搜索标题、正文、标签、网站（Ctrl+F）"><button id="new-record" title="新建（Ctrl+N）" aria-label="新建记录"><i data-lucide="plus"></i></button></div>
   <div class="todo-add" hidden><input id="todo-title-library" class="todo-title" maxlength="200" placeholder="添加待办" title="待办的标题，回车添加；不填时用下面内容的第一行" aria-label="新待办的标题" autocomplete="off"><i data-lucide="plus"></i><textarea id="todo-add-library" rows="1" maxlength="50000" placeholder="内容（可不填，可粘贴表格）" title="回车添加，Shift+回车换行" aria-label="新待办的内容"></textarea><span class="todo-tag-field"><i data-lucide="tag"></i><input id="todo-tag-library" maxlength="40" placeholder="标签" aria-label="新待办的标签" autocomplete="off"><button class="todo-tag-open" type="button" tabindex="-1" title="选择用过的标签" aria-label="选择用过的标签"><i data-lucide="chevron-down"></i></button><div class="todo-tag-menu" aria-label="用过的标签" hidden></div></span></div>
@@ -93,6 +94,7 @@
    <div id="bank-tools" class="bank-tools" hidden><span id="bank-hint" class="muted"></span><button id="bank-code" class="text" type="button" title="把选中的文字标成代码；没有选中时，在整篇里找出代码"><i data-lucide="square-code"></i>识别代码</button></div>
    <label><span id="body-label">内容</span><textarea id="body" rows="7" placeholder="记录你的想法…" maxlength="50000"></textarea></label>
    <label id="note-row" hidden>说明<textarea id="note" rows="4" maxlength="50000" placeholder="这段配置做什么用、要注意什么…"></textarea></label>
+   <div id="folder-row" class="folder-row" hidden><span>文件夹</span><button id="folder" type="button" title="换一个文件夹"></button></div>
    <div class="editor-bottom"><label id="tag-label">标签<input id="tag" placeholder="工作 / 学习" maxlength="40"></label><button id="cancel-edit" title="取消编辑（Esc）" aria-label="取消编辑"><i data-lucide="x"></i></button><button id="save" class="primary" title="保存（Ctrl+S）"><i data-lucide="check"></i>保存</button></div>
   </div>
   <div id="prompt-tools" hidden><button id="fill-prompt" class="text"><i data-lucide="braces"></i>填充提示词变量</button></div>
@@ -122,6 +124,7 @@
   <div id="quick-parts" class="bank-segment" role="group" aria-label="笔记本里的内容" hidden><button data-quick-filter="page">笔记</button><button data-quick-filter="question">题库</button><button data-quick-filter="grammar">语法</button></div>
   <div id="todo-tags-quick" class="todo-tags" hidden></div>
   <div id="bank-quick" class="bank-quick" aria-label="题库分类" hidden></div>
+  <div id="memo-quick" class="bank-quick" aria-label="备忘录的文件夹" hidden></div>
   <div id="recent-list"></div>
   <div id="grammar-quick" class="grammar-days" aria-label="语法学习的日期" hidden></div>
  </section>

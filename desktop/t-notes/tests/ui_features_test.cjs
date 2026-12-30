@@ -581,7 +581,7 @@ const weekdayName=d=>(d.getMonth()+1)+'月'+d.getDate()+'日  '+['星期日','�
   const libraryRow=title=>f.locator('#record-list .record').filter({hasText:title}),menu=f.locator('#row-menu');
   const menuItems=async()=>JSON.stringify(await menu.locator('button').allTextContents());
   await libraryRow('Plain note').click({button:'right'});await menu.waitFor();
-  assert(await menuItems()==='["查看","编辑","置顶","复制内容","删除"]'&&await libraryRow('Plain note').evaluate(el=>el.classList.contains('menu-target')),'The row menu is wrong: '+await menuItems());
+  assert(await menuItems()==='["查看","编辑","移动到文件夹…","置顶","复制内容","删除"]'&&await libraryRow('Plain note').evaluate(el=>el.classList.contains('menu-target')),'The row menu is wrong: '+await menuItems());
   await f.keyboard.press('ArrowDown');assert(await f.evaluate(()=>document.activeElement.textContent)==='编辑','The arrow keys do not move through the menu');
   await f.keyboard.press('Escape');assert(await menu.isHidden()&&await libraryRow('Plain note').count()===1&&await f.locator('#workspace').isVisible(),'Escape did not just close the menu');
   await libraryRow('Plain note').click({button:'right'});await menu.locator('button',{hasText:'复制内容'}).click();await toast(f,'已复制');

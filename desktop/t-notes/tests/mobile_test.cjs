@@ -195,6 +195,8 @@ const {fakeServer}=require('./fake_phone.cjs');
   await page.locator('#new-record').click();await page.locator('#editor').waitFor({state:'visible'});
   // 内容 grows with its text, so all of it shows (no box scrolling inside the page), and shrinks back with it.
   const bodyBox=()=>page.locator('#ed-body').evaluate(e=>({height:e.clientHeight,content:e.scrollHeight}));
+  // The page puts the cursor into the title by itself, a moment after opening.
+  await page.waitForFunction(()=>document.activeElement?.id==='ed-title');
   const emptyBox=await bodyBox();
   await page.locator('#ed-body').fill(Array.from({length:16},(_,i)=>'第 '+(i+1)+' 行：需要一个几乎光头，添加1阴1阳被吃').join('\n'));
   const longBox=await bodyBox();

@@ -366,7 +366,7 @@ namespace Codex.AiRecords
         /// <summary>Set by the dev tools: the icon and taskbar button of the window, before it shows.</summary>
         public static Action<Form> Prepare;
 
-        public static void Open(Form owner)
+        public static AiRecordsWindow Open(Form owner)
         {
             if (current == null || current.IsDisposed)
             {
@@ -380,6 +380,7 @@ namespace Codex.AiRecords
             }
             if (current.WindowState == FormWindowState.Minimized) current.WindowState = FormWindowState.Normal;
             current.Activate();
+            return current;
         }
 
         private static string Family(string preferred)

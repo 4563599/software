@@ -137,6 +137,7 @@ impl App {
         c.current_dir(&self.assets)
             .env("DESKTOP_SOURCE_DIR", &self.assets)
             .env("DESKTOP_RUST_BIN", &self.bin)
+            .env("DESKTOP_RUST_BAR", crate::toolbar::name())
             .creation_flags(CREATE_NO_WINDOW);
         c
     }

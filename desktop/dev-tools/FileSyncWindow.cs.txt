@@ -351,7 +351,7 @@ namespace Codex.FileSync
 
         // ---- Opening -------------------------------------------------------------------------------------------
 
-        public static void Open(Form owner)
+        public static FileSyncWindow Open(Form owner)
         {
             if (current == null || current.IsDisposed)
             {
@@ -363,6 +363,7 @@ namespace Codex.FileSync
             }
             if (current.WindowState == FormWindowState.Minimized) current.WindowState = FormWindowState.Normal;
             current.Activate();
+            return current;
         }
 
         /// <summary>

@@ -1289,6 +1289,18 @@ foreach($entry in $screenTools){
  if(-not $entry.Tool -or -not $entry.Title -or -not $entry.Hint -or -not $entry.Tip -or $entry.Glyph -notmatch '^[0-9A-F]{4}$'){throw "The screen button is incomplete: $($entry.Tool)"}
 }
 
+# The round button of the toolbar shows a tool by the name it has everywhere else, each with a picture of its own.
+$recentTexts=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json
+$recentTools=@($recentTexts.RecentTools)
+if((@($recentTools|ForEach-Object Key) -join ',') -ne 'Capture,Color,Ruler,Text,Hosts,NetLog,AnalyzeBle,CombinedLog,AiRecords,FileSync,Number,Phone'){throw "The round button of the toolbar knows other tools: $(@($recentTools|ForEach-Object Key) -join ', ')."}
+foreach($entry in $recentTools){
+ $known=@(@($recentTexts.ScreenTools|Where-Object Tool -eq $entry.Key|ForEach-Object Title)+@($recentTexts.PSObject.Properties|Where-Object Name -eq $entry.Key|ForEach-Object Value))[0]
+ if($entry.Key -eq 'Phone'){$known=$entry.Title}
+ if(-not $entry.Title -or $entry.Title -ne $known){throw "The round button calls $($entry.Key) '$($entry.Title)', elsewhere it is '$known'."}
+ if($entry.Glyph -notmatch '^[0-9A-F]{4}$' -or @($entry.Colors|Where-Object{$_ -match '^[0-9A-F]{6}$'}).Count -ne 2){throw "The picture of $($entry.Key) on the round button is incomplete."}
+}
+if(@($recentTools|Group-Object{$_.Colors -join ','}|Where-Object Count -gt 1).Count){throw 'Two tools on the round button have the same colours.'}
+
 # Number converter: what is typed in one field gives the texts of all seven, in the bytes chosen or the next size that holds it.
 $numberShow={param($Field,$Text,$Size)
  $read=ConvertFrom-NumberText -Field $Field -Text $Text -Size $Size

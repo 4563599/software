@@ -1,13 +1,13 @@
 use crate::{
     app::{own_name, wide, App},
-    hotkeys, studio, toolbar,
+    hotkeys, programs, recent, studio, toolbar,
 };
 use serde_json::{json, Value};
 use std::{
     env, fs,
     mem::size_of,
     path::{Path, PathBuf},
-    process,
+    process::{self, Child},
     ptr::null_mut,
     thread,
     time::Duration,
@@ -64,11 +64,20 @@ pub fn work_area(point: POINT) -> RECT {
     }
 }
 
-fn bounds(anchor: POINT, width: i32, height: i32, area: RECT, fit: bool) -> (i32, i32, i32, i32) {
+/// The screen a button of the bar is on.
+fn screen_of(place: RECT) -> RECT {
+    work_area(POINT {
+        x: place.left,
+        y: place.top,
+    })
+}
+
+/// Where a window goes that belongs to the button at `place`.
+fn bounds(place: RECT, width: i32, height: i32, area: RECT, fit: bool) -> (i32, i32, i32, i32) {
     let mut w = width;
     let mut h = height;
-    let above = (anchor.y - 2 - area.top).max(0);
-    let below = (area.bottom - anchor.y - 54).max(0);
+    let above = (place.top - 2 - area.top).max(0);
+    let below = (area.bottom - place.bottom - 2).max(0);
     if fit {
         w = w.min(area.right - area.left).max(1);
         h = h.min(area.bottom - area.top).max(1);
@@ -81,11 +90,13 @@ fn bounds(anchor: POINT, width: i32, height: i32, area: RECT, fit: bool) -> (i32
             h = h.min(room);
         }
     }
-    let x = (anchor.x + 26 - w / 2).min(area.right - w).max(area.left);
+    let x = ((place.left + place.right) / 2 - w / 2)
+        .min(area.right - w)
+        .max(area.left);
     let y = if above >= h {
-        anchor.y - 2 - h
+        place.top - 2 - h
     } else if below >= h {
-        anchor.y + 54
+        place.bottom + 2
     } else {
         area.top
     };
@@ -258,7 +269,7 @@ pub fn quit(app: &App, notes: bool) {
     }
 }
 
-fn position(target: HWND, anchor: POINT, notes: bool, toggle: bool) {
+fn position(target: HWND, place: RECT, notes: bool, toggle: bool) {
     unsafe {
         if notes {
             let disable = 1i32;
@@ -294,10 +305,10 @@ fn position(target: HWND, anchor: POINT, notes: bool, toggle: bool) {
                 rect = placement.rcNormalPosition;
             }
             let (x, y, w, h) = bounds(
-                anchor,
+                place,
                 rect.right - rect.left,
                 rect.bottom - rect.top,
-                work_area(anchor),
+                screen_of(place),
                 notes,
             );
             SetWindowPos(
@@ -325,8 +336,24 @@ pub fn screen(app: &App, tool: usize, menu: bool) {
     }
     // Only the program that got the key or the click may let another one have the keyboard.
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    if let Err(error) = command.spawn() {
-        toolbar::tell(&format!("{title}没有打开：{error}"));
+    match command.spawn() {
+        Ok(_) => toolbar::used(name),
+        Err(error) => toolbar::tell(&format!("{title}没有打开：{error}")),
+    }
+}
+
+/// Puts a window away that the user sees, and brings it to the front otherwise.
+pub fn toggle(window: HWND) {
+    unsafe {
+        if IsIconic(window) != 0 {
+            ShowWindowAsync(window, SW_RESTORE);
+            front(window);
+        } else if programs::seen(window) {
+            ShowWindowAsync(window, SW_MINIMIZE);
+        } else {
+            // A question it asks stands before it.
+            front(GetLastActivePopup(window));
+        }
     }
 }
 
@@ -444,7 +471,7 @@ fn remove_parts(profile: &Path) {
     }
 }
 
-fn open_notes(app: &App, anchor: POINT) -> Result<(), String> {
+fn open_notes(app: &App, place: RECT) -> Result<(), String> {
     let browser = [
         (
             "ProgramFiles(x86)",
@@ -462,7 +489,7 @@ fn open_notes(app: &App, anchor: POINT) -> Result<(), String> {
     browser_preferences(&profile)
         .map_err(|e| format!("无法设置 T Notes 专用浏览器的隐私选项。\n{e}"))?;
     remove_parts(&profile);
-    let (x, y, w, h) = bounds(anchor, 470, 810, work_area(anchor), true);
+    let (x, y, w, h) = bounds(place, 470, 810, screen_of(place), true);
     app.command(browser)
         .arg(format!("--app=http://127.0.0.1:{}/?v=4", app.port))
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -480,42 +507,49 @@ fn open_notes(app: &App, anchor: POINT) -> Result<(), String> {
     Ok(())
 }
 
-fn launch(app: &App, anchor: POINT, notes: bool) -> Result<String, String> {
+/// Starts the dev tools. With the name of one of their tools only the window of that one shows itself.
+pub fn start_tools(app: &App, place: RECT, tool: Option<&str>) -> Result<Child, String> {
+    let (width, height) = (place.right - place.left, place.bottom - place.top);
+    app.command(app.powershell())
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "RemoteSigned",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(app.assets.join("dev-tools").join("DevTools.ps1"))
+        .arg("-Anchor")
+        .arg(format!("p{},{},{width},{height}", place.left, place.top))
+        .args(tool.map(|tool| ["-Tool", tool]).into_iter().flatten())
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
+fn launch(app: &App, place: RECT, notes: bool) -> Result<String, String> {
     if notes {
         app.ensure_backend()?;
     }
     let target = window(app, notes);
     if !target.is_null() {
-        position(target, anchor, notes, true);
+        position(target, place, notes, true);
         return Ok(String::new());
     }
     if notes {
-        open_notes(app, anchor)?;
+        open_notes(app, place)?;
     } else {
-        app.command(app.powershell())
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "RemoteSigned",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-            ])
-            .arg(app.assets.join("dev-tools").join("DevTools.ps1"))
-            .arg("-Anchor")
-            .arg(format!("p{},{},52,52", anchor.x, anchor.y))
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        start_tools(app, place, None)?;
     }
     for _ in 0..80 {
         thread::sleep(Duration::from_millis(200));
         let target = window(app, notes);
         if !target.is_null() {
-            position(target, anchor, notes, false);
+            position(target, place, notes, false);
             return Ok(String::new());
         }
     }
-    Err("未能打开窗口，请重试。".into())
+    Err(recent::NO_WINDOW.into())
 }
 
 // Keep the original audited, elevated cleanup worker and its multi-pass result checks.
@@ -568,11 +602,12 @@ fn close_ai(app: &App) -> Result<String, String> {
     }
 }
 
-pub fn run(app: &App, index: usize, anchor: POINT) -> Result<String, String> {
+/// `place` is where the button is, with what stands beside it.
+pub fn run(app: &App, index: usize, place: RECT) -> Result<String, String> {
     match index {
         0 => close_ai(app),
         1 => studio::close_studio(),
-        2 | 3 => launch(app, anchor, index == 2),
+        2 | 3 => launch(app, place, index == 2),
         _ => Err("无效操作".into()),
     }
 }
@@ -639,17 +674,29 @@ mod tests {
             right: 0,
             bottom: 900,
         };
+        let button = |left, top| RECT {
+            left,
+            top,
+            right: left + 52,
+            bottom: top + 52,
+        };
         assert_eq!(
-            bounds(POINT { x: -100, y: 780 }, 470, 810, area, true),
+            bounds(button(-100, 780), 470, 810, area, true),
             (-470, 0, 470, 778)
         );
         assert_eq!(
-            bounds(POINT { x: -1199, y: 8 }, 470, 810, area, true),
+            bounds(button(-1199, 8), 470, 810, area, true),
             (-1200, 62, 470, 810)
         );
         assert_eq!(
-            bounds(POINT { x: -600, y: 500 }, 360, 260, area, false),
+            bounds(button(-600, 500), 360, 260, area, false),
             (-754, 238, 360, 260)
         );
+        // With the small round button above it, and under it.
+        let (mut high, mut low) = (button(-600, 500), button(-1199, 8));
+        high.top -= recent::ROOM;
+        low.bottom += recent::ROOM;
+        assert_eq!(bounds(high, 360, 260, area, false), (-754, 192, 360, 260));
+        assert_eq!(bounds(low, 470, 810, area, true), (-1200, 108, 470, 792));
     }
 }

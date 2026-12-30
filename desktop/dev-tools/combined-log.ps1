@@ -15,5 +15,5 @@ function Show-CombinedLog {
     )
 
     Initialize-CombinedLog
-    [void][Codex.Combined.CombinedLogWindow]::Open($Owner, $AdbPath, $Serial, $DeviceName, $Project)
+    return [Codex.Combined.CombinedLogWindow]::Open($Owner, $AdbPath, $Serial, $DeviceName, $Project)
 }

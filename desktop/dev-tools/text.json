@@ -91,6 +91,21 @@
     "NO_FILE": ["找不到要安装的 APK 文件", "确认文件还在原来的位置。"],
     "TIMEOUT": ["安装超过 10 分钟还没完成，已经停止", "看看手机上是否有等待确认的窗口，然后重新安装。"]
   },
+  "ToolbarOpening": "正在打开…",
+  "RecentTools": [
+    { "Key": "Capture", "Title": "截屏", "Glyph": "E722", "Colors": ["38BDF8", "0369A1"] },
+    { "Key": "Color", "Title": "屏幕取色", "Glyph": "EF3C", "Colors": ["E879F9", "A21CAF"] },
+    { "Key": "Ruler", "Title": "量尺寸", "Glyph": "ED5E", "Colors": ["FBBF24", "B45309"] },
+    { "Key": "Text", "Title": "提取文字", "Glyph": "E8C1", "Colors": ["2DD4BF", "0F766E"] },
+    { "Key": "Hosts", "Title": "改 hosts", "Glyph": "E968", "Colors": ["94A3B8", "475569"] },
+    { "Key": "NetLog", "Title": "网络日志解析", "Glyph": "E774", "Colors": ["34D399", "047857"] },
+    { "Key": "AnalyzeBle", "Title": "蓝牙日志解析", "Glyph": "E702", "Colors": ["A78BFA", "6D28D9"] },
+    { "Key": "CombinedLog", "Title": "综合日志解析", "Glyph": "E81C", "Colors": ["22D3EE", "0E7490"] },
+    { "Key": "AiRecords", "Title": "AI 对话记录", "Glyph": "E90A", "Colors": ["FB923C", "EA580C"] },
+    { "Key": "FileSync", "Title": "文件同步", "Glyph": "F12B", "Colors": ["DB2777", "9D174D"] },
+    { "Key": "Number", "Title": "进制转换", "Glyph": "E8EF", "Colors": ["818CF8", "4338CA"] },
+    { "Key": "Phone", "Title": "手机助手", "Glyph": "E8EA", "Colors": ["A3E635", "4D7C0F"] }
+  ],
   "ToolbarTip": "开发工具：Activity / 任务栈 / 安装 APK / 截图 / 日志 / Gradle / 注销账号 / AI 对话记录",
   "ActivityHint": "显示手机前台页面的包名和类名",
   "TaskStacks": "查看任务栈",

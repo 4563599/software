@@ -1,6 +1,10 @@
 param(
     # Screen rectangle of the tool button, "x,y,width,height"; the window opens directly above it.
-    [string]$Anchor = ''
+    [string]$Anchor = '',
+
+    # A tool the small round button of the toolbar asks for (see RecentTools in text.json). Only its window shows itself;
+    # the tool window stays minimized.
+    [string]$Tool = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,6 +70,8 @@ try {
         Cancel = $false
         Quit = $false
         Minimized = $false
+        # Whether the toolbar has heard of the tool it asked for.
+        Told = $false
     }
 
     # Blue accents on light grey; red only for failures. No green anywhere.
@@ -1627,10 +1633,11 @@ try {
     function Move-OverToolWindow {
         param([System.Windows.Forms.Form]$Child)
 
-        # Centred over the tool window, kept on its screen.
-        $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-        $left = [Math]::Max($area.Left, [Math]::Min($form.Left + [int](($form.Width - $Child.Width) / 2), $area.Right - $Child.Width))
-        $top = [Math]::Max($area.Top, [Math]::Min($form.Top + [int](($form.Height - $Child.Height) / 2), $area.Bottom - $Child.Height))
+        # Centred over the tool window, or over the place it has when it is not minimized, and kept on that screen.
+        $place = if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { $form.RestoreBounds } else { $form.Bounds }
+        $area = [System.Windows.Forms.Screen]::FromRectangle($place).WorkingArea
+        $left = [Math]::Max($area.Left, [Math]::Min($place.Left + [int](($place.Width - $Child.Width) / 2), $area.Right - $Child.Width))
+        $top = [Math]::Max($area.Top, [Math]::Min($place.Top + [int](($place.Height - $Child.Height) / 2), $area.Bottom - $Child.Height))
         $Child.Location = New-Object System.Drawing.Point($left, $top)
     }
 
@@ -1710,6 +1717,39 @@ try {
         return [pscustomobject]@{ Form = $moreForm; Power = $powerTile; Result = $result.Box }
     }
 
+    # ---------------- The tool used last, on the small round button of the toolbar ----------------
+
+    function Send-RecentTool {
+        # Tells the toolbar which tool was used and which window of this program it has, if any. An empty name says that
+        # a tool the toolbar asked for did not open.
+        param([string]$Tool, [System.Windows.Forms.Form]$Window = $null)
+
+        $state.Told = $true
+        if ($null -eq $taskbarLook -or -not $env:DESKTOP_RUST_BAR) { return }
+        [void][Codex.DevTools.ToolbarLink]::Tell($env:DESKTOP_RUST_BAR, $Tool, $Window)
+    }
+
+    function Open-RecentTool {
+        # A tool the toolbar asks for. This window stays as it is, unless it has to say why the tool did not open.
+        param([string]$Tool)
+
+        $state.Told = $false
+        # Phones may have been plugged in or out while this window was tucked away.
+        $phones = { if ($state.Minimized) { Update-DeviceList } }
+        switch ($Tool) {
+            'NetLog' { Invoke-DevAction -Title $T.NetLog -Body { . $phones; Open-NetLog } }
+            'AnalyzeBle' { Invoke-DevAction -Title $T.AnalyzeBle -Body { . $phones; Open-BleAnalyzer } }
+            'CombinedLog' { Invoke-DevAction -Title $T.CombinedLog -Body { . $phones; Open-CombinedLog } }
+            'AiRecords' { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } }
+            'FileSync' { Invoke-DevAction -Title $T.FileSync -Body { Open-FileSync } }
+            'Number' { Invoke-DevAction -Title $T.Number -Body { Open-NumberWindow } }
+        }
+        if ($state.Told -or $form.IsDisposed) { return }
+        Send-RecentTool -Tool ''
+        $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        $form.Activate()
+    }
+
     function Open-PhonePage {
         # A page of the phone window (desktop-phone.exe), for the phone chosen here. An open window changes to it.
         param([string]$Page)
@@ -1729,6 +1769,7 @@ try {
         }
         try {
             Start-Process -FilePath $program -ArgumentList $arguments
+            Send-RecentTool -Tool "Phone:$Page"
         }
         catch {
             $message = $T.PhoneProgramFailed -f $_.Exception.Message
@@ -1750,6 +1791,7 @@ try {
         }
         try {
             Start-Process -FilePath $program -ArgumentList ('{0} --tools {1},{2}' -f $Tile.Tag.Tool, $form.Handle, $state.More.Form.Handle)
+            Send-RecentTool -Tool $Tile.Tag.Tool
         }
         catch {
             $message = $T.ScreenProgramFailed -f $_.Exception.Message
@@ -2043,6 +2085,7 @@ try {
             $window.Form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
         }
         $window.Form.Activate()
+        Send-RecentTool -Tool 'Number' -Window $window.Form
     }
 
     function Show-NumberPage {
@@ -3053,7 +3096,7 @@ try {
         . (Join-Path $PSScriptRoot 'ai-records.ps1')
         Initialize-AiRecords
         [Codex.AiRecords.AiRecordsWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.AiRecords, 'Codex.DevTools.AiRecords') }
-        Show-AiRecords -Owner $form
+        Send-RecentTool -Tool 'AiRecords' -Window (Show-AiRecords -Owner $form)
     }
 
     function Initialize-FileSyncWindow {
@@ -3065,7 +3108,7 @@ try {
     function Open-FileSync {
         # Files shared with the other computer: folders to drag files into, and what has come from there.
         Initialize-FileSyncWindow
-        [Codex.FileSync.FileSyncWindow]::Open($form)
+        Send-RecentTool -Tool 'FileSync' -Window ([Codex.FileSync.FileSyncWindow]::Open($form))
         Set-Status -Text $T.Ready
     }
 
@@ -3123,7 +3166,7 @@ try {
         # One current project for both windows: a project picked in the analyzer switches this window too.
         [Codex.Ble.AnalyzerWindow]::ProjectChanged = [Action[string]]{ param($key) Set-DevProject -Key $key -FromAnalyzer }
         Sync-BleProjectPackages
-        Show-BleAnalyzer -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings)
+        Send-RecentTool -Tool 'AnalyzeBle' -Window (Show-BleAnalyzer -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings))
     }
 
     function Open-NetLog {
@@ -3154,7 +3197,7 @@ try {
         # A project picked there switches this window and the BLE analyzer too.
         [Codex.NetLog.NetLogWindow]::ProjectChanged = [Action[string]]{ param($key) Set-DevProject -Key $key }
         Sync-BleProjectPackages
-        Show-NetLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings)
+        Send-RecentTool -Tool 'NetLog' -Window (Show-NetLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings))
     }
 
     function Open-CombinedLog {
@@ -3185,7 +3228,7 @@ try {
             else { Open-NetLog -Lines $lines -Source $source }
         }
         Sync-BleProjectPackages
-        Show-CombinedLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Project (Get-DevProjectKey -Settings $settings)
+        Send-RecentTool -Tool 'CombinedLog' -Window (Show-CombinedLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Project (Get-DevProjectKey -Settings $settings))
     }
 
     function Open-LogViewer {
@@ -5147,6 +5190,10 @@ try {
     })
     $form.Add_Resize({ Update-MainLayout })
     $form.Add_Shown({
+        if ($Tool) {
+            Open-RecentTool -Tool $Tool
+            return
+        }
         # Started from a toolbar click: come to the front once, then behave like a normal window.
         $form.TopMost = $true
         $form.Activate()
@@ -5244,6 +5291,14 @@ try {
     $form.Add_Shown({ $fileSyncTimer.Start() })
     $form.Add_FormClosed({ $fileSyncTimer.Stop() })
     Update-FileSyncTile
+
+    if ($null -ne $taskbarLook) {
+        [Codex.DevTools.ToolbarLink]::Listen($form, [Func[bool]]{ [bool]$state.Busy }, [Action[string]]{ param($wanted) Open-RecentTool -Tool $wanted })
+    }
+    if ($Tool) {
+        $form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
+        $state.Minimized = $true
+    }
 
     Import-RemoteShortcuts
     Update-MainLayout

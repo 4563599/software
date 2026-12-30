@@ -62,7 +62,7 @@ fn open(window: HWND) -> bool {
 }
 
 /// Whether the user sees a window: it is the active one, or at least half of it is free of others.
-fn seen(window: HWND) -> bool {
+pub fn seen(window: HWND) -> bool {
     // A question or a menu of the window counts as the window itself.
     let own = |other: HWND| unsafe { GetAncestor(other, GA_ROOTOWNER) } == window;
     let mut place = RECT::default();

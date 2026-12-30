@@ -998,10 +998,14 @@ fn open(near: &[HWND], path: PathBuf, bytes: &[u8]) -> Option<Editor> {
     if let Some(&window) = near.iter().rev().find(seen) {
         unsafe { GetWindowRect(window, &mut around) };
     }
-    let middle = POINT {
+    let mut middle = POINT {
         x: (around.left + around.right) / 2,
         y: (around.top + around.bottom) / 2,
     };
+    if width(around) == 0 {
+        // Not from a window: the screen on which it was asked for.
+        unsafe { GetCursorPos(&mut middle) };
+    }
     let screen = nearest(&screens(), middle);
     if width(around) == 0 {
         around = screen.work;

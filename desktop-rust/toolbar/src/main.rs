@@ -6,6 +6,7 @@ mod art;
 mod guard;
 mod hotkeys;
 mod programs;
+mod recent;
 mod settings;
 mod studio;
 mod toolbar;

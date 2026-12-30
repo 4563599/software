@@ -21,5 +21,6 @@ function Show-BleAnalyzer {
 
     Initialize-BleAnalyzer
     $window = [Codex.Ble.AnalyzerWindow]::Open($Owner, $AdbPath, $Serial, $DeviceName, $Project)
-    if ($Lines.Count -gt 0) { $window.ImportLog($Lines, $Source) }
+    if ($Lines.Count -gt 0) { [void]$window.ImportLog($Lines, $Source) }
+    return $window
 }

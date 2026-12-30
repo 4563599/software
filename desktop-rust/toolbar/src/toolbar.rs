@@ -2,7 +2,9 @@ use crate::{
     actions::{self, work_area},
     app::{own_name, wide, App},
     art::{self, Sprite},
-    guard, hotkeys, studio,
+    guard, hotkeys,
+    recent::{self, Recent},
+    studio,
     update::{self, Home, Step},
     upgrade,
 };
@@ -28,14 +30,25 @@ use windows_sys::{
 
 const REVEAL: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
+/// A tool was used: its place in `recent::TOOLS`, and its window if it has one.
+pub const USED: u32 = WM_APP + 3;
+/// From the small round button: use the tool once more, and how the button looks now.
+pub const AGAIN: u32 = WM_APP + 4;
+pub const LOOK: u32 = WM_APP + 5;
 const RECOVER: usize = 1;
 const PROGRESS: usize = 2;
+const WATCH: usize = 3;
 const WIDTH: i32 = 248;
 const HEIGHT: i32 = 68;
 const STYLE: u32 = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
 
+/// How the dev tools find the bar.
+pub fn name() -> String {
+    own_name("DesktopToolsRust.Bar")
+}
+
 fn class() -> Vec<u16> {
-    wide(&own_name("DesktopToolsRust.Bar"))
+    wide(&name())
 }
 
 fn hit(p: POINT) -> Option<usize> {
@@ -103,6 +116,13 @@ fn local(param: LPARAM) -> POINT {
 /// The bar on the screen, or null.
 pub fn window() -> HWND {
     unsafe { FindWindowW(class().as_ptr(), null()) }
+}
+
+/// Puts a tool on the small round button.
+pub fn used(tool: &str) {
+    if let Some(tool) = recent::index(tool) {
+        unsafe { PostMessageW(window(), USED, tool, 0) };
+    }
 }
 
 pub fn reveal() -> bool {
@@ -177,11 +197,15 @@ unsafe extern "system" fn procedure(win: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         | WM_DISPLAYCHANGE
         | TRAY
         | REVEAL
+        | USED
+        | AGAIN
+        | LOOK
         | 0xc000..=0xffff => {
             let time = GetMessageTime() as u32;
             QUEUE.with_borrow_mut(|q| q.push_back(Event { msg, w, l, time }));
             0
         }
+        WM_COPYDATA => recent::heard(win, l) as LRESULT,
         _ => DefWindowProcW(win, msg, w, l),
     }
 }
@@ -310,6 +334,8 @@ unsafe fn popup(bar: &Bar) -> i32 {
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     let flags = if bar.idle_exit { MF_CHECKED } else { MF_STRING };
     AppendMenuW(menu, flags, 4, w!("收起 30 分钟后自动退出"));
+    let flags = if bar.recent.on { MF_CHECKED } else { MF_STRING };
+    AppendMenuW(menu, flags, 7, w!("显示最近使用的小工具"));
     if let Some(updates) = &bar.updates {
         let flags = if bar.auto_update {
             MF_CHECKED
@@ -352,6 +378,8 @@ struct Drag {
 }
 struct Job {
     button: usize,
+    /// The picture of the card.
+    card: usize,
     work: thread::JoinHandle<Result<String, String>>,
     start: Instant,
 }
@@ -383,6 +411,7 @@ struct Bar {
     minimized: [Option<Instant>; 2],
     auto_update: bool,
     updates: Option<Updates>,
+    recent: Recent,
 }
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -428,10 +457,16 @@ impl Bar {
     fn save(&self) {
         let settings = serde_json::json!({
             "X": self.pos.x, "Y": self.pos.y, "IdleExit": self.idle_exit,
-            "AutoUpdate": self.auto_update
+            "AutoUpdate": self.auto_update,
+            "ShowRecent": self.recent.on, "Recent": self.recent.saved()
         });
         let _ = fs::create_dir_all(&self.app.data);
-        let _ = fs::write(self.app.data.join("toolbar.json"), settings.to_string());
+        // Always the same length: file protection on some computers can leave what was there before, cut to the new
+        // length, when another program reads the file meanwhile.
+        let _ = fs::write(
+            self.app.data.join("toolbar.json"),
+            format!("{:<300}", settings.to_string()),
+        );
     }
 
     // T Notes and the dev tools are closed or put away, with nothing left in them.
@@ -503,6 +538,35 @@ impl Bar {
         self.images[i].paint(self.win, self.pos, None)
     }
 
+    fn paint_recent(&mut self) -> bool {
+        let area = work_area(anchor(self.pos, 3));
+        self.recent.paint(&self.images, self.pos, area)
+    }
+
+    /// Shows the tool used last, and watches its window if it has one.
+    fn show_recent(&mut self) {
+        self.recent.watch();
+        self.paint_recent();
+        unsafe {
+            if self.recent.has_window() {
+                SetTimer(self.win, WATCH, 1000, None);
+            } else {
+                KillTimer(self.win, WATCH);
+            }
+        }
+    }
+
+    /// Where a button of the bar is, with the small round one beside it.
+    fn place(&self, index: usize) -> RECT {
+        let button = anchor(self.pos, index);
+        self.recent.beside(RECT {
+            left: button.x,
+            top: button.y,
+            right: button.x + 52,
+            bottom: button.y + 52,
+        })
+    }
+
     fn restore(&mut self) {
         self.pos = clamp(self.pos, work_area(self.pos));
         self.paint();
@@ -517,19 +581,23 @@ impl Bar {
                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
             );
         }
+        self.show_recent();
+        self.recent.raise();
     }
 
-    fn card_frame(&self, index: usize, frame: Option<usize>) -> bool {
-        let image = self.images[if frame.is_some() { index + 9 } else { 13 }];
+    /// The card beside a button, or the red one when there is no frame.
+    fn card_frame(&self, index: usize, card: usize, frame: Option<usize>) -> bool {
+        let image = self.images[if frame.is_some() { card } else { 13 }];
         let button = anchor(self.pos, index);
+        let place = self.place(index);
         let area = work_area(button);
         let x = (button.x + 26 - image.width / 2)
             .min(area.right - image.width)
             .max(area.left);
-        let y = if button.y - 56 >= area.top {
-            button.y - 56
+        let y = if place.top - 56 >= area.top {
+            place.top - 56
         } else {
-            button.y + 48
+            place.bottom - 4
         };
         image.paint(
             self.card,
@@ -544,14 +612,34 @@ impl Bar {
             return;
         }
         let app = self.app.clone();
-        let point = anchor(self.pos, index);
+        let place = self.place(index);
+        self.start(index, index + 9, move || actions::run(&app, index, place));
+    }
+
+    /// Uses the tool on the small round button once more.
+    fn again(&mut self) {
+        let Some(tool) = self.recent.again(&self.app) else {
+            return;
+        };
+        let app = self.app.clone();
+        let place = self.place(3);
+        self.start(3, art::OPENING, move || recent::open(&app, tool, place));
+    }
+
+    fn start(
+        &mut self,
+        button: usize,
+        card: usize,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
         self.error = None;
         self.job = Some(Job {
-            button: index,
+            button,
+            card,
             start: Instant::now(),
-            work: thread::spawn(move || actions::run(&app, index, point)),
+            work: thread::spawn(work),
         });
-        self.card_frame(index, Some(0));
+        self.card_frame(button, card, Some(0));
         unsafe {
             ShowWindow(self.card, SW_SHOWNOACTIVATE);
             SetTimer(self.win, PROGRESS, 40, None);
@@ -575,6 +663,7 @@ impl Bar {
         if !job.work.is_finished() {
             self.card_frame(
                 job.button,
+                job.card,
                 Some((job.start.elapsed().as_millis() / 40) as usize),
             );
             return;
@@ -592,8 +681,8 @@ impl Bar {
         }
         let failed = result.is_err();
         let text = result.unwrap_or_else(|e| e);
-        if failed && text == "未能打开窗口，请重试。" {
-            self.card_frame(index, None);
+        if failed && text == recent::NO_WINDOW {
+            self.card_frame(index, job.card, None);
             self.error = Some((index, Instant::now()));
         } else {
             unsafe {
@@ -644,6 +733,24 @@ impl Bar {
                     self.update(notes);
                 }
                 WM_TIMER if w == PROGRESS => self.tick(),
+                WM_TIMER if w == WATCH => {
+                    if self.recent.watch() {
+                        self.paint_recent();
+                    }
+                }
+                USED => {
+                    let before = self.recent.saved();
+                    self.recent.used(w, l as HWND);
+                    self.show_recent();
+                    if self.recent.saved() != before {
+                        self.save();
+                    }
+                }
+                AGAIN if accept_press(busy, self.ended, time) => self.again(),
+                LOOK => {
+                    self.recent.look = w;
+                    self.paint_recent();
+                }
                 WM_DISPLAYCHANGE | REVEAL => self.restore(),
                 TRAY if l as u32 == WM_LBUTTONUP => self.restore(),
                 TRAY | WM_RBUTTONUP
@@ -664,6 +771,11 @@ impl Bar {
                             self.save();
                         }
                         6 => hotkeys::choose(),
+                        7 => {
+                            self.recent.on = !self.recent.on;
+                            self.show_recent();
+                            self.save();
+                        }
                         action => {
                             if let Some(uses) = (action as usize).checked_sub(USES) {
                                 hotkeys::chosen(uses);
@@ -698,6 +810,7 @@ impl Bar {
                                 work_area(c),
                             );
                             self.paint();
+                            self.paint_recent();
                         }
                     } else if self.hover != hit(p) {
                         self.hover = hit(p);
@@ -799,6 +912,7 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
             initial(&settings)
         };
         let home = if test { None } else { Home::of(&app) };
+        let recent = Recent::new(win, STYLE, &settings)?;
         let mut bar = Bar {
             app,
             win,
@@ -821,6 +935,7 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
                 work: None,
                 tidy: Instant::now() + 10 * pause(),
             }),
+            recent,
         };
         if !bar.paint() {
             return Err(std::io::Error::last_os_error().to_string());
@@ -846,9 +961,18 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
             }
             for index in 0..4 {
                 bar.hover = Some(index);
-                if !bar.paint() || !bar.card_frame(index, Some(17)) || !bar.card_frame(index, None)
+                if !bar.paint()
+                    || !bar.card_frame(index, index + 9, Some(17))
+                    || !bar.card_frame(index, index + 9, None)
                 {
                     return Err("绘制失败".into());
+                }
+            }
+            for tool in 0..recent::TOOLS.len() {
+                bar.recent.used(tool, null_mut());
+                bar.recent.look = tool % 3;
+                if !bar.paint_recent() || !bar.card_frame(3, art::OPENING, Some(17)) {
+                    return Err("小图标绘制失败".into());
                 }
             }
             let mut r = RECT::default();

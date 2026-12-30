@@ -52,6 +52,7 @@
 - 随手记窗口打开时关掉 Edge 里用不到的部分：自带的后台扩展、备用页面、组件更新和后台联网，网络功能也不再单独占一个进程。300 条记录时内存从约 395 MB 降到约 295 MB，也不会再往 `browser-v3` 里下载几百 MB 的组件；以前下载的 `component_crx_cache` 和 `ProvenanceData` 在下次打开窗口前删掉。
 - 右键菜单的“收起 30 分钟后自动退出”默认关闭。勾选后，T 笔记和开发工具收起满 30 分钟会真正退出，释放内存，下次打开稍慢。T 笔记有未保存内容时会先询问，窗口标题里也会标出“未保存”；开发工具正在操作手机，或日志、预览等窗口还开着时不退出。
 - 右键菜单最上面是“截屏”（和“更多工具”里的截屏一样），以及设过快捷键的其他功能：屏幕取色、量尺寸、提取文字、Claude、Codex，右边写着是哪个键，点一下和按键一样。Claude 和 Codex 用同一个键时合成一行。没设快捷键的不列出来，“截屏”一直都在。
+- 工具按钮上方的小圆图标是最近用过的小工具（`toolbar/src/recent.rs`），是一个单独的小窗口，悬浮栏的宽度不变；右键菜单的“显示最近使用的小工具”可以关掉。工具的名字、图标和颜色写在 `desktop\dev-tools\text.json` 的 `RecentTools` 里，构建时画好。悬浮栏和开发工具用 `WM_COPYDATA` 互相通知：开发工具说用了哪个工具、窗口是哪个（`used:名字`），悬浮栏请它打开某个工具（`open:名字`）。
 - 右键菜单的“快捷键…”给 Claude、Codex、截屏、屏幕取色、量尺寸和提取文字各设一个在所有程序里都有效的快捷键：点一下方框再按键，单个键（例如 Pause）或组合键（例如 Ctrl + Alt + 1）都行，Print Screen 也可以；Claude 和 Codex 可以用同一个键一起开关，其他的各要单独一个键。Claude 和 Codex 按一次收起看得见的窗口，再按一次打开；窗口被挡住时先拿到最前面，程序没有运行时启动它。默认不设，存在 `%LOCALAPPDATA%\TNotes\hotkeys.json`。平时打字要用的键和别的程序占用的键不能设，退出悬浮栏后快捷键不起作用。
 - Claude 对话存档、Codex 导出、AI 记录同步、语法学习和“加入题库”都由笔记服务完成。Codex 的数据库只读打开，用 Windows 自带的 SQLite 读取。存档、同步状态和服务器上的加密内容与原 Node 组件逐字节兼容，新旧版本和多台电脑可以混用。
 - 笔记本的图片（`notes/src/pictures.rs`）由页面加密后交给笔记服务，存在资料库旁边的 `pictures` 文件夹，联网后经 `/v1/files` 传到服务器；笔记服务和服务器都看不到内容。每日备份不含图片。
@@ -82,9 +83,10 @@
 .\Build.ps1
 python.exe .\notes\tests\compatibility.py .\target\release\tnotes-backend.exe
 python.exe .\screen\tests\tools.py .\target\release\desktop-screen.exe
+python.exe .\toolbar\tests\recent.py .\target\release\desktop-tools.exe
 python.exe .\tests\release.py
 ```
 
-`Build.ps1` 执行格式检查、Clippy、Rust 测试、发布构建、隐藏窗口自检、模拟 Android 及日志双路径对照，并生成 `dist\DesktopTools-Rust.zip` 和校验文件。依赖已缓存时可加 `-Offline`。DPAPI 测试需要正常登录的 Windows 用户。兼容测试另需 Python、Node.js、Playwright、Chrome 和 OpenSSL，可使用 Git for Windows 附带的 OpenSSL。测试使用临时资料库、本地随机端口和测试证书。`screen\tests\tools.py` 只需要 Python，在一个看不见的桌面上把截屏、屏幕取色、量尺寸、提取文字、改 hosts 各操作一遍，不碰屏幕、剪贴板和真正的 hosts 文件；其中提取文字要 Windows 装有中文的“光学字符识别”。
+`Build.ps1` 执行格式检查、Clippy、Rust 测试、发布构建、隐藏窗口自检、模拟 Android 及日志双路径对照，并生成 `dist\DesktopTools-Rust.zip` 和校验文件。依赖已缓存时可加 `-Offline`。DPAPI 测试需要正常登录的 Windows 用户。兼容测试另需 Python、Node.js、Playwright、Chrome 和 OpenSSL，可使用 Git for Windows 附带的 OpenSSL。测试使用临时资料库、本地随机端口和测试证书。`screen\tests\tools.py` 只需要 Python，在一个看不见的桌面上把截屏、屏幕取色、量尺寸、提取文字、改 hosts 各操作一遍，不碰屏幕、剪贴板和真正的 hosts 文件；其中提取文字要 Windows 装有中文的“光学字符识别”。`toolbar\tests\recent.py` 用同样的办法操作悬浮栏上最近使用的小图标，用的是改了名字的开发工具副本和临时设置，不影响正在用的悬浮栏和开发工具；`desktop-screen.exe` 和 `desktop-phone.exe` 要放在 `desktop-tools.exe` 旁边，手机助手那一步会启动 Edge，可加 `--without-phone` 跳过。
 
 可使用 `bin\desktop-tools.exe --self-test` 仅测试隐藏窗口和渲染，无需退出旧版。集成测试不执行真实进程清理，不修改实际设备。正式切换前，建议在目标机器上核对显示缩放、托盘、设备操作和开机启动。

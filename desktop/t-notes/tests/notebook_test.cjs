@@ -289,11 +289,11 @@ parts.memos=async(one,browser)=>{
  same([await list(),await meta('网关调试'),await $('#read-bank').innerText()],[['网关调试'],'工作 › 网关','工作 › 网关'],'written into the sub-folder');
  // The chosen folder is named there with what can be done to it; all of them fold and unfold; a folder keeps its own menu.
  const beside=async label=>{const labels=await one.blank('#memo-tree');await page.locator('#row-menu button',{hasText:label}).click();await wait(80);return labels;};
- same([await beside('全部收起'),await names()],[['新建文件夹','在「网关」里新建子文件夹','新建备忘录','重命名「网关」','移动「网关」','删除「网关」','全部收起'],['工作']],'all folded');
+ same([await beside('全部收起'),await names()],[['新建文件夹','在「网关」里新建子文件夹','新建备忘录','复制「网关」的路径','重命名「网关」','移动「网关」','删除「网关」','全部收起'],['工作']],'all folded');
  await one.blank('#memo-tree');await one.shot('55-blank-menu-folder');await page.keyboard.press('Escape');
  same([(await beside('全部展开')).at(-1),await names()],['全部展开',['工作','网关']],'all unfolded');
  await beside('新建备忘录');same(await $('#folder').innerText(),'工作 › 网关','into the folder shown');await $('#cancel-edit').click();await wait(80);
- await row('工作').click({button:'right'});assert((await page.locator('#row-menu button').allInnerTexts()).includes('重命名'),'the menu of the folder');await page.keyboard.press('Escape');
+ await row('工作').click({button:'right'});same(await page.locator('#row-menu button').allInnerTexts(),['新建备忘录','新建子文件夹','复制名称','复制路径','重命名','移动到…','删除文件夹'],'the menu of the folder');await one.shot('57-folder-menu');await page.keyboard.press('Escape');
  // Deleting from there: the chosen one at once, or one picked by name; both can be taken back.
  const undo=async()=>{const text=await page.locator('.nb-toast span').innerText();await page.locator('.nb-toast button').click();await wait(150);return text;};
  await beside('删除「网关」');same([await names(),await undo(),await names()],[['工作'],'「网关」和里面的 1 条备忘录已放进回收站',['工作','网关']],'the chosen folder goes and comes back');
@@ -389,6 +389,13 @@ parts.mem=async(one,browser)=>{
  for(const title of ['只写里层','再深一层','同一个新文件夹'])assert((await meta(title)).startsWith('工作 › 网关'),title+': '+await meta(title));
  same([await meta('再深一层'),await meta('同一个新文件夹'),await meta('没写文件夹')],['工作 › 网关 › 日志','工作 › 网关 › 日志','备忘录 · 未分类'],'their folders');
  await page.locator('#memo-tree .nb-row',{hasText:'网关'}).locator('.nb-fold').click();same(await names(),['工作','网关','日志'],'made once');
+ // A folder's path, copied from its menu, is where the next one goes, also with a slash in a name; the name alone is copied as well.
+ await page.evaluate(()=>{window.copied='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copied=text;}}});});
+ const folderRow=name=>page.locator('#memo-tree .nb-folders .nb-row',{hasText:name}),copied=async(name,label)=>{await one.menu(folderRow(name),label);await page.locator('.nb-toast',{hasText:'已复制「'}).waitFor();return page.evaluate(()=>window.copied);};
+ same([await copied('日志','复制名称'),await copied('日志','复制路径'),await copied('工作','复制路径')],['日志','工作 / 网关 / 日志','工作'],'copied');
+ await one.menu(folderRow('日志'),'新建子文件夹');await one.answerName('TCP/IP');await wait(150);const place=await copied('TCP/IP','复制路径');same(place,'工作 / 网关 / 日志 / TCP/IP','with a slash');
+ ({file}=write('9.md','文件夹：'+place+'\n标题：按路径存\n\n九'));await gone(file);await wait(150);same([await meta('按路径存'),(await names()).filter(name=>/TCP|IP/.test(name))],['工作 › 网关 › 日志 › TCP/IP',['TCP/IP']],'into the folder copied');
+ await one.menu(folderRow('TCP/IP'),'删除文件夹');await wait(150);await page.locator('#memo-tree .nb-quick .nb-name',{hasText:'全部备忘录'}).click();
  // What cannot be read, or is too long, stays where it is and is named; an empty one just stays.
  const kept=[write('坏的.md',Buffer.from([0xff,0xfe,0x25,0x54])),write('长的.md','标题：太长\n\n'+'长'.repeat(50001)),write('空的.md','')];await look();
  await $('#notice',{hasText:/坏的\.md|长的\.md/}).waitFor();await wait(500);for(const {file} of kept)assert(fs.existsSync(file),'was deleted: '+file);same(await page.locator('#record-list .record').count(),5,'nothing half taken');for(const {file} of kept)fs.rmSync(file);

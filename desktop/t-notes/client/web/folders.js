@@ -64,10 +64,12 @@ export function findMemos(s,text){
  }
  return [];
 }
+// A folder's place the way skills/mem writes it, and as folderAt reads it.
+const written=(s,id)=>s.path(id).map(f=>f.name).join(' / ');
 export const minute=at=>{const d=new Date(at),two=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate())+' '+two(d.getHours())+':'+two(d.getMinutes());};
 // The answer to a file that asks for a memo: the memo, or which ones it could be.
 export function memoReply(s,found,version=''){
- const place=n=>s.path(n.folder).map(f=>f.name).join(' / ')||outside;
+ const place=n=>written(s,n.folder)||outside;
  if(!found.length)return '状态：没有找到\n';
  if(found.length>1)return '状态：找到 '+found.length+' 条，请写编号再取一次\n\n'+found.slice(0,20).map(n=>'- '+place(n)+' / '+n.r.title+'（编号：'+n.id+'，改于 '+minute(n.r.updated)+'）\n').join('');
  const [n]=found;return '状态：已取出\n编号：'+n.id+'\n版本：'+version+'\n文件夹：'+place(n)+'\n标题：'+n.r.title+'\n改于：'+minute(n.r.updated)+'\n\n'+n.r.body+'\n';
@@ -181,8 +183,8 @@ export function folderTree(t,host,tree){
   const all=[...t.shelf.folders.values()],f=all.find(f=>tree.active(f.id)),inner=all.filter(f=>t.shelf.subs(f.id).length),menu=[{icon:'folder-plus',label:'新建文件夹',run:()=>make('')}];
   const drop=async()=>{const id=await t.pick('删除哪个文件夹','',[],'',true),f=id&&t.shelf.folder(id);if(f&&tree.may(f))t.dropFolder(f);};
   if(f){
-   const [note,sub,,rename,move,,gone]=items(f),name='「'+(f.name.length>12?f.name.slice(0,12)+'…':f.name)+'」';
-   menu.push({...sub,label:'在'+name+'里新建子文件夹'},note,null,{...rename,label:'重命名'+name},{...move,label:'移动'+name},{...gone,label:'删除'+name});
+   const [note,sub,,,path,,rename,move,,gone]=items(f),name='「'+(f.name.length>12?f.name.slice(0,12)+'…':f.name)+'」';
+   menu.push({...sub,label:'在'+name+'里新建子文件夹'},note,null,{...path,label:'复制'+name+'的路径'},{...rename,label:'重命名'+name},{...move,label:'移动'+name},{...gone,label:'删除'+name});
   }else menu.push({icon:'square-pen',label:tree.add,run:()=>tree.create()},...(all.length?[null,{icon:'trash-2',label:'删除文件夹…',danger:true,run:drop}]:[]));
   if(inner.length)menu.push(null);
   if(inner.some(f=>!open.has(f.id)))menu.push({icon:'chevrons-up-down',label:'全部展开',run:()=>foldAll(true)});
@@ -191,8 +193,9 @@ export function folderTree(t,host,tree){
  };
  const fold=id=>{open.has(id)?open.delete(id):open.add(id);draw();tree.kept();};
  const items=f=>{
-  const [sub,...others]=t.actions(f,{added:tree.added,may:()=>tree.may(f)});
-  return [{icon:'square-pen',label:tree.add,run:()=>tree.create(f.id)},{...sub,run:()=>{open.add(f.id);return sub.run();}},...others];
+  const [sub,...others]=t.actions(f,{added:tree.added,may:()=>tree.may(f)}),copy=text=>async()=>{await navigator.clipboard.writeText(text);t.toast('已复制「'+text+'」');};
+  return [{icon:'square-pen',label:tree.add,run:()=>tree.create(f.id)},{...sub,run:()=>{open.add(f.id);return sub.run();}},null,
+   {icon:'copy',label:'复制名称',run:copy(f.name)},{icon:'link',label:'复制路径',run:copy(written(t.shelf,f.id))},...others];
  };
  // Something of the list or a folder, dragged onto another folder. `what` is {item:id} or {folder:id}.
  function drag(element,what,text){

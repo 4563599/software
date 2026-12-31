@@ -1,0 +1,137 @@
+J01	Java 基础	java/com/demo/basics/J01_AbstractVsInterface.java	抽象类与接口	共同流程在抽象类里只写一次；“能预约”是额外能力，用接口，随便哪个类都能加。
+J02	Java 基础	java/com/demo/basics/J02_FinalStaticSynchronized.java	final、static、synchronized	final 的列表仍然能加东西；static 所有对象共用一份；不加 synchronized 数量会少。
+J03	Java 基础	java/com/demo/basics/J03_StringBuilders.java	String、StringBuffer、StringBuilder	用 String 拼慢几十倍；StringBuilder 被多个线程同时用会丢字，StringBuffer 不会。
+J04	Java 基础	java/com/demo/basics/J04_EqualsHashCode.java	==、equals、hashCode	三种写法放进 HashSet 的结果不同；对象放进去之后再改字段，就找不到了。
+J05	Java 基础	java/com/demo/basics/J05_CopyOrder.java	深拷贝与浅拷贝	浅拷贝把旧订单也改了；深拷贝没有。
+J06	Java 基础	java/com/demo/basics/J06_ErrorVsException.java	Error 与 Exception	三类问题分别怎么处理；finally 的执行顺序；自动关闭资源。
+J07	Java 基础	java/com/demo/basics/J07_Reflection.java	反射	同一段代码能处理两个不同的类；能读私有字段；代价是比直接调用慢。
+J08	Java 基础	java/com/demo/basics/J08_TypeErasure.java	泛型的类型擦除	List<Integer> 里真的塞进了字符串；取出来的时候才崩；怎么把类型“偷偷”留下来。
+J09	Java 基础	java/com/demo/basics/J09_IoStreams.java	IO 流	字节流按字节切会把汉字切坏；加缓冲后快很多。
+J10	Java 基础	java/com/demo/basics/J10_StringImmutable.java	String 不可变、length() 到底数的是什么	key 能改就会找不到；一个表情算 2 个长度，直接截断会变成乱码。
+J11	Java 基础	java/com/demo/basics/J11_Annotations.java	注解	注解自己什么都不做，是读它的代码在干活；保留到什么时候由 @Retention 决定。
+J12	Java 基础	java/com/demo/basics/J12_VariableLifetime.java	成员变量、局部变量、静态变量，什么时候创建、什么时候回收	局部变量每次都是新的；成员变量跟着对象走；静态变量一直在，被它拿住的对象也回收不了。
+J13	集合	java/com/demo/collections/J13_ListSetMap.java	List、Set、Map	同样的数据放进不同的集合，结果和顺序都不同；查找时速度差很多。
+J14	集合	java/com/demo/collections/J14_ArrayListVsLinkedList.java	ArrayList 与 LinkedList	按位置取，ArrayList 快得多；在最前面插入，LinkedList 快；在中间插入，LinkedList 并不快。
+J15	集合	java/com/demo/collections/J15_ArrayListGrow.java	ArrayList 的扩容	直接看到内部数组什么时候变大、变成多大；提前说好大小能省多少次搬家。
+J16	集合	java/com/demo/collections/J16_HashMapInside.java	HashMap 内部长什么样	直接打印出 16 个格子里各放了谁；第 13 个放进去时变成 32 格；哈希值全都一样时有多慢。
+J17	集合	java/com/demo/collections/J17_ConcurrentMaps.java	HashMap、Hashtable、ConcurrentHashMap	HashMap 会丢数据；另外两个不丢，但 ConcurrentHashMap 快；“先查再放”两步合起来仍然会算错。
+J18	集合	java/com/demo/collections/J18_LruCache.java	LinkedHashMap 与 LRU 缓存	每一步之后缓存里是谁；和“先进先出”比，常看的图片不会被扔掉。
+J19	集合	java/com/demo/collections/J19_SafeCollections.java	线程安全的集合	普通列表边遍历边删会崩；CopyOnWriteArrayList 不会，但每次写都要抄一份，写多了很慢。
+T01	多线程	java/com/demo/threads/T01_ThreadWays.java	使用多线程的方式、run() 与 start()	四种方式各在哪个线程里查；调 run() 是一个个查，要 900 毫秒，调 start() 是同时查，只要 300 毫秒。
+T02	多线程	java/com/demo/threads/T02_ThreadStates.java	线程的状态、阻塞的原因	每一步都打印出线程当时的真实状态；等对方发数据时，状态显示的是 RUNNABLE；interrupt() 能叫醒谁。
+T03	多线程	java/com/demo/threads/T03_SellTickets.java	多线程同步、怎样保证线程安全	不加锁、用两把不同的锁都会超卖，synchronized、ReentrantLock、AtomicInteger 都正好；不共享、不修改、一步完成也能保证安全。
+T04	多线程	java/com/demo/threads/T04_Deadlock.java	死锁	真的死锁，并让 Java 自己报告谁在等谁；再看两种改法都能正常转完。
+T05	多线程	java/com/demo/threads/T05_Volatile.java	volatile、synchronized、JMM（Java 内存模型）	不加 volatile，下载线程看不到新值；volatile 加不对数，synchronized 才对；单例要两次检查，还要加 volatile。
+T06	多线程	java/com/demo/threads/T06_ThreadLocals.java	ThreadLocal	日期工具大家共用会出错，每个线程一份就对了；用完忘了 remove，下一个请求会读到上一个人；要算总数，不能用 ThreadLocal。
+T07	多线程	java/com/demo/threads/T07_SleepWaitNotify.java	sleep 与 wait、notify 与 notifyAll	sleep 时小红进不来，wait 时可以；notify 叫错了人，大家都等下去，notifyAll 就没事。
+T08	多线程	java/com/demo/threads/T08_ThreadPool.java	线程池	客人依次交给谁，第 8 桌被拒绝；四种拒绝策略各怎么做；和每次都新建线程比快多少。
+T09	多线程	java/com/demo/threads/T09_BlockingQueue.java	BlockingQueue	台子满了厨师自动停下，空了服务员自动等；再自己写一个，只要一把锁和两个等待条件；最后看四种放法、四种取法有什么不同。
+T10	多线程	java/com/demo/threads/T10_AtomicAndLocks.java	Atomic、悲观锁与乐观锁、几种常见的锁	悲观锁、乐观锁都能加对，谁更快；乐观锁怎么发现别人改过；可重入锁、公平锁、读写锁各有什么特点。
+T11	多线程	java/com/demo/threads/T11_SyncScenes.java	多线程同步的五个场景	卖票、停止下载、互相转账、做菜上菜、等三个接口：每个先看错误写法会怎样，再看 synchronized、volatile、固定加锁顺序、wait 和 notifyAll、CountDownLatch 怎么解决。
+V01	虚拟机	java/com/demo/jvm/V01_GarbageCollection.java	垃圾回收	内存先涨后降；互相引用的两个对象照样能回收；被列表拿着的，怎么回收都降不下来。
+V02	虚拟机	java/com/demo/jvm/V02_References.java	强、软、弱、虚引用	同一次回收，四种引用谁还在、谁没了；内存快满时软引用才被清掉。
+V03	虚拟机	java/com/demo/jvm/V03_ClassLoading.java	类的加载	什么时候才真正加载；初始化的先后顺序；同一个类被两个加载器加载，会变成两个不同的类。
+V04	虚拟机	java/com/demo/jvm/V04_InterpreterAndJit.java	JVM、Dalvik、ART：解释执行与编译执行	前几次慢（一边看一边翻译），后来快好几倍（已经编译成机器码）。
+S01	算法与数据结构	java/com/demo/algorithms/S01_BubbleSort.java	冒泡排序和优化	每一轮把最大的“冒”到最后；加两个小优化后，比较次数少了多少。
+S02	算法与数据结构	java/com/demo/algorithms/S02_QuickSort.java	快速排序和优化	每次选一个数，小的放左边、大的放右边；数据本来就有序时，选第一个数会非常慢，随机选就没事。
+S03	算法与数据结构	java/com/demo/algorithms/S03_LinkedList.java	单链表：增删、反转、找环、找相交	反转时箭头怎么一个个掉头；快慢两个指针怎么在环里相遇；两条链表在哪里汇合。
+S04	算法与数据结构	java/com/demo/algorithms/S04_BinaryTree.java	二叉树、红黑树为什么存在	画出一棵树和四种遍历顺序；按顺序插入时，普通的树会歪成一条线，红黑树不会。
+S05	算法与数据结构	java/com/demo/algorithms/S05_RingQueue.java	循环队列	数组一直是 5 格，不用搬动；和每次都整体往前挪一格比，差多少。
+S06	算法与数据结构	java/com/demo/algorithms/S06_Complexity.java	时间复杂度和空间复杂度	数据变成 10 倍时，各种写法的次数变成多少倍；用空间换时间。
+D01	设计模式	java/com/demo/patterns/D01_Singleton.java	单例模式	20 个线程同时要，简单的懒汉式会造出好几个；其他写法都只有一个；反射能破坏大部分写法。
+D02	设计模式	java/com/demo/patterns/D02_SolidPrinciples.java	面向对象的六大原则	坏写法每加一种都要改老代码；好写法只加一个新类，老代码一行不动。
+D03	设计模式	java/com/demo/patterns/D03_Factories.java	三种工厂模式	简单工厂、工厂方法、抽象工厂分别解决什么问题，加新类型时要改哪里。
+D04	设计模式	java/com/demo/patterns/D04_Proxies.java	代理模式：静态代理、动态代理	静态代理每个方法都要手写；动态代理一段代码管所有接口；只写接口、没写实现，也能发请求。
+D05	设计模式	java/com/demo/patterns/D05_BuilderAndChoice.java	建造者模式，以及单例、工厂、建造者怎么选	一长串参数很容易写错位置，编译器也发现不了；建造者写法一眼看懂，还能检查。
+D06	设计模式	java/com/demo/patterns/D06_Prototype.java	原型模式	每次重新创建要 5 次；复制模板只要 1 次。
+D07	设计模式	java/com/demo/patterns/D07_Strategy.java	策略模式	坏写法是一长串 if；好写法每种算法一个类，换算法只换一个对象，还能自动选最便宜的。
+D08	设计模式	java/com/demo/patterns/D08_Chain.java	责任链模式	请求一层层进去，结果一层层出来；中间任何一层都能直接返回，后面就不执行了。
+D09	设计模式	java/com/demo/patterns/D09_PatternsInProject.java	项目里常见的设计模式	观察者、适配器、装饰者、模板方法，四个小例子，每个只有几行。
+N01	网络	java/com/demo/network/N01_HttpByHand.java	一次 HTTP 请求的全过程、POST 的参数放在哪	HTTP 其实就是一段有格式的文字；GET 参数在地址里，POST 参数在空行后面的请求体里。
+N02	网络	java/com/demo/network/N02_TcpVsUdp.java	TCP、UDP、Socket	TCP 一条不少、顺序不乱，但会“粘”在一起；UDP 一条是一条，对方来不及收就丢了。
+N03	网络	java/com/demo/network/N03_Handshake.java	三次握手、四次挥手	LISTENING → ESTABLISHED → CLOSE_WAIT / FIN_WAIT_2 → TIME_WAIT，和书上画的一样。
+N04	网络	java/com/demo/network/N04_HttpVsHttps.java	HTTP 与 HTTPS	同样发一个密码，偷看的人在 HTTP 里能直接看到，在 HTTPS 里只看到乱码；证书不对时连不上。
+N05	网络	java/com/demo/network/N05_Layers.java	TCP/IP 分层	同一段 HTTP 文字，每往下一层就多一个头；收到的人反过来一层层拆开。
+N06	网络	java/com/demo/network/N06_ReliableTransfer.java	HTTP 为什么可靠	不管它，收到的句子缺字；加上“编号、确认、重发”（TCP 就是这么做的），一定完整。
+N07	网络	java/com/demo/network/N07_ResumeUpload.java	断点上传	一次性上传每次都从头来；切成小块上传，断了只补没传的；最后核对内容一个字节不差。
+K01	Kotlin	kotlin/K01_KotlinVsJava.kt	Kotlin 有哪些特性	结果一样，代码少一大半；而且少写的正好是最容易出错的部分。
+K02	Kotlin	kotlin/K02_JvmOverloads.kt	@JvmOverloads	用反射列出真正生成了哪些方法，加不加注解一目了然。
+K03	Kotlin	kotlin/K03_ReadOnlyList.kt	List 与 MutableList	List 只是“不让你改”，不是“不会变”；怎样才能真正保护住。
+K04	Kotlin	kotlin/K04_Singletons.kt	Kotlin 的单例	每种写法什么时候才创建；20 个线程同时用，创建了几次。
+K05	Kotlin	kotlin/K05_DataClass.kt	data class	只多写一个 data，比较、打印、复制就都有了；还有三个容易踩的坑。
+K06	Kotlin	kotlin/K06_Delegates.kt	委托属性	by lazy 什么时候才执行；自己写一个委托，赋值就等于存进文件。
+K07	Kotlin	kotlin/K07_ScopeFunctions.kt	with、apply、run、let、also	每个函数返回的到底是“自己”还是“最后一行”；遇到空时哪些还能用。
+K08	Kotlin	kotlin/K08_UnitNothing.kt	Unit、Void、Nothing	Kotlin 写一个就够；Java 的 void 不能当类型，要多写一遍或者 return null。
+K09	Kotlin	kotlin/K09_Infix.kt	infix 中缀函数	to、until 其实都是普通函数；自己也能写；和加减号混用时谁先算。
+K10	Kotlin	kotlin/K10_Visibility.kt	可见性修饰符	编译成 Java 之后各自变成了什么；internal 在 Java 里名字会变得很怪。
+K11	Kotlin	kotlin/K11_JavaInterop.kt	Kotlin 和 Java 混用要注意什么	同一个 Java 方法，三种接法，只有一种会崩；各个注解在 Java 那边的效果。
+K12	Kotlin	kotlin/K12_Destructuring.kt	解构	各种能解构的地方；给类中间加一个字段之后，解构悄悄错位。
+K13	Kotlin	kotlin/K13_Inline.kt	内联函数	不内联时每次多创建一个对象，直接数出占了多少内存；reified 能知道真实类型。
+K14	Kotlin	kotlin/K14_Constructors.kt	构造方法	init、属性、次构造方法谁先执行；父类构造时调用子类方法，val 也会是 null。
+K15	Kotlin	kotlin/K15_Sequence.kt	Sequence	打印每一步的顺序；普通集合把 100 万个全处理完，Sequence 只看了 6 个。
+K16	Kotlin	kotlin/K16_Coroutines.kt	协程	等待时线程没有闲着；同时请求省一半时间；一个失败或页面关闭，其余的自动取消。
+K17	Kotlin	kotlin/K17_LightCoroutines.kt	为什么协程比线程轻量	1 万个协程只多用十来个线程；1000 个任务各开一个线程，就要 1000 个；再看协程怎么“记住做到哪一步”。
+K18	Kotlin	kotlin/K18_NullSafety.kt	安全地处理可空类型	同样三个用户，!! 会崩，其他写法不会；每个符号遇到空时的结果。
+K19	Kotlin	kotlin/K19_AnyObject.kt	Any 与 Object	Any 编译后就是 Object；但方法少，也不能装 null；Any、Unit、Nothing 的位置。
+K20	Kotlin	kotlin/K20_NumberConversion.kt	数字没有隐式转换	不写清楚会算错；各种转换遇到特殊情况的结果。
+K21	Kotlin	kotlin/K21_ObjectVsLambda.kt	object 表达式与 lambda	循环里创建 3 次，得到几个不同的对象；this 指的是谁；移除监听为什么会失败。
+K22	Kotlin	kotlin/K22_Loops.kt	集合遍历	八种写法的输出；return 在 forEach 里会直接结束整个函数。
+A01	四大组件与基础	A01_FragmentTalk	Activity 与 Fragment 通信	点左边的按钮，右边马上变，还写着是用哪种办法送来的。
+A02	四大组件与基础	A02_LaunchModes	四种启动模式	连点两次，看任务栈里是多了一个，还是用原来的那个。
+A03	四大组件与基础	A03_Broadcasts	系统广播与本地广播	两种广播各用多少微秒；清单里注册的接收器为什么收不到。
+A04	四大组件与基础	A04_Contexts	Context 怎么选	同一句代码，用 Application 的会崩，用 Activity 的没事。
+A05	四大组件与基础	A05_IntentFilters	IntentFilter 怎么匹配	七个 Intent 逐个试，哪些能匹配到，哪些不能。
+A06	四大组件与基础	A06_Services	Service 与 IntentService	start、bind 的先后顺序不同，生命周期怎么走；任务怎么排队。
+A07	四大组件与基础	A07_Provider	ContentProvider 三兄弟	数据存在另一个进程里；加一条之后，界面自己刷新。
+A08	四大组件与基础	A08_Rotation	横竖屏切换与 ViewModel	三个计数，转一下屏幕，哪个会变回 0。
+A09	四大组件与基础	A09_IntentSize	Intent 能传多大的数据	超过 1 MB 会报异常；800 KB 更坑：不报错，整个 App 直接没了。
+A10	四大组件与基础	A10_Startup	App 启动流程与优化	每一步在第几毫秒；换四种初始化方式重启，对比多久看到首页。
+A11	消息机制与异步	A11_HandlerQueue	Handler 消息机制	消息按时间排队；没有消息时，主线程几乎不用 CPU。
+A12	消息机制与异步	A12_ThreadLooper	子线程用 Handler、HandlerThread	不准备 Looper 会报什么错；HandlerThread 怎样一条条按顺序做。
+A13	消息机制与异步	A13_ThreadUi	子线程更新界面	直接改会报什么错；三种正确的写法。
+A14	消息机制与异步	A14_AsyncTasks	AsyncTask	四个进度条：默认一个接一个，放进线程池才会一起走。
+A15	消息机制与异步	A15_SyncBarrier	同步屏障	同样先发的消息，有屏障时，后发的异步消息先执行。
+A16	界面与动画	A16_Animations	补间动画与属性动画	两个球都移到右边，点它们：一个点不到，一个点得到。
+A17	界面与动画	A17_Interpolators	插值器与估值器	七个小球同时出发，按不同的曲线跑；一个球走抛物线。
+A18	界面与动画	A18_MoveView	让 View 移动的八种办法	每种移完之后，left 和 x 各变了没有。
+A19	界面与动画	A19_TouchEvents	事件分发	按一下，日志按顺序打出谁先收到、谁拦下、谁处理。
+A20	界面与动画	A20_NestedPager	ViewPager 嵌套滑动	同一个轮播图，有冲突时滑不动，解决后能滑。
+A21	界面与动画	A21_CustomView	自定义 View 与 ViewGroup	左右两个圆环，左边少写两步，大小和边距就不对。
+A22	界面与动画	A22_RecyclerCache	RecyclerView 与 ListView 的缓存	滑过近 80 行，各新建了几个 View。
+A23	界面与动画	A23_ListUpdate	列表的几种刷新方式	被刷新的行会闪一下黄色，每行都写着刷新过几次。
+A24	界面与动画	A24_LayoutManagers	自定义 LayoutManager	同一个列表，换四种摆法；叠卡片是自己写的。
+A25	界面与动画	A25_ViewSize	获取宽高与 View.post	加完马上问是 0，用四种办法能拿到真正的大小。
+A26	界面与动画	A26_Inflate	inflate 与 XML 解析	传 null，卡片的宽高就丢了；还有自己动手解析一遍 XML。
+A27	界面与动画	A27_LayoutCost	布局效率对比	同样 8 个 View，不同写法各量了多少次、用了多久。
+A28	界面与动画	A28_Windows	Window、DecorView 与悬浮窗	从按钮一层层找到最外面；再加一个能拖的悬浮球。
+A29	界面与动画	A29_Insets	WindowInsets	不处理时标题和时间叠在一起；键盘弹出时能知道它多高。
+A30	界面与动画	A30_SurfaceViews	SurfaceView 与 TextureView	把主线程卡住 2 秒，三个小球只有一个还在动。
+A31	界面与动画	A31_Refresh	界面刷新机制	改 100 次文字只画 1 次；主线程一忙，柱子就变红。
+A32	界面与动画	A32_TextDrawing	自己画文字与取尺寸	左边的长文字冲出去了，右边自动换行。
+A33	界面与动画	A33_FragmentLife	Fragment 生命周期与懒加载	replace 和 hide 各走哪些方法；滑到哪页，才加载哪页。
+A34	界面与动画	A34_DragHelper	ViewDragHelper 拖拽	左滑出现删除；拖动小球，松手自动贴边。
+A35	界面与动画	A35_RemoteView	通知与小部件（RemoteViews）	通知栏里的进度条和按钮，点按钮会加 10%。
+A36	性能优化	A36_Leaks	内存泄漏与迷你 LeakCanary	关掉页面后，坏的写法内存还占着，好的写法被回收了。
+A37	性能优化	A37_BigImages	大图加载与 Bitmap 内存	同一张照片，原图占 46 MB，按控件大小加载不到 3 MB。
+A38	性能优化	A38_ImageFormats	WebP、SVG、GIF	四种格式各多大；放大 8 倍，位图糊了，矢量图还清楚。
+A39	性能优化	A39_Anr	ANR 与崩溃	卡住主线程，看门狗会打印卡在哪一行；还能查上次为什么退出。
+A40	性能优化	A40_Containers	ArrayMap、SparseArray、LruCache、内存抖动	装同样的东西各占多少内存；缓存满了先扔谁。
+A41	性能优化	A41_Network	网络优化与 OkHttp 拦截器	拦截器一层层进出；连接复用、一起发、有缓存，各快多少。
+A42	性能优化	A42_WebViews	WebView 与 JS 互调	网页上前三个按钮，用三种办法调 App；App 也能改网页。
+A58	性能优化	A58_Battery	电量优化	同样等 3 秒，一直问和等通知，各用多少 CPU。
+A43	系统与进程通信	A43_ApkInside	拆开 APK：瘦身、签名、混淆、64k	包里每一部分占多大，有多少个方法，用了哪几种签名。
+A44	系统与进程通信	A44_SystemInfo	系统架构、唯一 ID、各版本变化	哪些 ID 还能拿到；以前的写法在新系统上怎么报错。
+A45	系统与进程通信	A45_BinderAidl	Binder、AIDL、Messenger	让另一个进程干活、报进度；让它崩掉，自己没事。
+A46	系统与进程通信	A46_Storage	SharedPreferences 与几种存储	commit 卡多久，apply 卡多久；数据库用不用事务差几倍。
+A47	系统与进程通信	A47_Parcels	Serializable 与 Parcelable	传 1 个和传 1000 个订单，两种办法各用多久、占多大。
+A48	系统与进程通信	A48_HotFixes	热修复与类加载器	电费算错了；打上补丁重启，就算对了。
+A57	系统与进程通信	A57_Reflection	对反射的限制	同样是反射，公开的、灰名单、黑名单，结果不同。
+A49	框架原理与架构	A49_Lifecycles	Lifecycle 与 LiveData	用按钮控制假页面的状态，看观察者什么时候收到通知。
+A50	框架原理与架构	A50_EventBuses	40 行写一个 EventBus	发一个事件，两个互不认识的页面都收到，还在不同的线程。
+A51	框架原理与架构	A51_GlideCache	Glide 的四级缓存	同一张图加载四次，每次从哪里来，用了多久。
+A52	框架原理与架构	A52_ButterKnives	ButterKnife 的原理	反射绑定和生成代码绑定，效果一样，各要多久。
+A53	框架原理与架构	A53_Backpressure	RxJava 背压	生产快、处理慢，五种办法各积压多少、丢掉多少。
+A54	框架原理与架构	A54_Mvx	MVC、MVP、MVVM	同一个登录页写三遍；登录时转屏，只有 MVVM 还有结果。
+A55	框架原理与架构	A55_Screens	屏幕适配	同一个按钮在四种屏幕上各占多宽，绿色才是对的。
+A56	框架原理与架构	A56_Tracking	埋点与 AOP	业务代码里没写埋点，点按钮照样有记录。
+U01	工程化	test/java/com/demo/U01_UnitTest.java	单元测试	不开手机，1 秒内知道电费算得对不对；代码改坏了，马上告诉你哪一条错了。

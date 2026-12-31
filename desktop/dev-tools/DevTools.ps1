@@ -1,6 +1,10 @@
 param(
     # Screen rectangle of the tool button, "x,y,width,height"; the window opens directly above it.
-    [string]$Anchor = ''
+    [string]$Anchor = '',
+
+    # A tool the small round button of the toolbar asks for (see RecentTools in text.json). Only its window shows itself;
+    # the tool window stays minimized.
+    [string]$Tool = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +32,7 @@ try {
         Import-CSharp -Name 'Codex.TaskbarLook' -Path (Join-Path $PSScriptRoot 'TaskbarLook.cs.txt') -Reference @('System.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll')
         $taskbarLook = 'Codex.DevTools.TaskbarLook' -as [Type]
         $taskbarLook::SetProcessGroup('Codex.DevTools')
+        ('Codex.DevTools.OwnWindows' -as [Type])::Watch()
     }
     catch { }
 
@@ -55,10 +60,18 @@ try {
         Tasks = $null
         Install = $null
         Account = $null
+        More = $null
+        Number = $null
+        RemoteMenu = $null
+        # When the backend last wrote about the shared files, and files just dropped on their tile.
+        FileSyncWritten = $null
+        Dropped = $null
         AaptPath = $null
         Cancel = $false
         Quit = $false
         Minimized = $false
+        # Whether the toolbar has heard of the tool it asked for.
+        Told = $false
     }
 
     # Blue accents on light grey; red only for failures. No green anywhere.
@@ -99,6 +112,7 @@ try {
         StackClass = New-Object System.Drawing.Font('Consolas', 8.5)
         Badge = New-Object System.Drawing.Font($uiFont, 8)
         DropIcon = New-Object System.Drawing.Font('Segoe MDL2 Assets', 22)
+        TileSetup = New-Object System.Drawing.Font('Segoe MDL2 Assets', 11)
     }
     $glyphs = [pscustomobject]@{
         Phone = [string][char]0xE8EA
@@ -116,6 +130,13 @@ try {
         Bluetooth = [string][char]0xE702
         Globe = [string][char]0xE774
         Timeline = [string][char]0xE81C
+        Power = [string][char]0xE7E8
+        More = [string][char]0xE712
+        Calculator = [string][char]0xE8EF
+        Remote = [string][char]0xE8AF
+        FileSync = [string][char]0xE8F7
+        Folder = [string][char]0xF12B
+        Settings = [string][char]0xE713
     }
     $doubleBuffered = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic, Instance')
     $newline = [Environment]::NewLine
@@ -135,7 +156,7 @@ try {
 
     # Taskbar icons, one colour per kind of window: the blue wrench of the toolbar button for the tool window and
     # its dialogs, violet Bluetooth for the log analyzer, green globe for the network log, cyan clock for the combined
-    # log, orange chat for the AI records.
+    # log, orange chat for the AI records, magenta folder for the files shared between computers.
     if ($null -ne $taskbarLook) {
         $icons = [pscustomobject]@{
             Tools = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Wrench, [System.Drawing.Color]::FromArgb(59, 130, 246), $theme.AccentDark)
@@ -143,11 +164,12 @@ try {
             Net = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Globe, [System.Drawing.Color]::FromArgb(52, 211, 153), [System.Drawing.Color]::FromArgb(4, 120, 87))
             Combined = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Timeline, [System.Drawing.Color]::FromArgb(34, 211, 238), [System.Drawing.Color]::FromArgb(14, 116, 144))
             AiRecords = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Chat, [System.Drawing.Color]::FromArgb(251, 146, 60), [System.Drawing.Color]::FromArgb(234, 88, 12))
+            FileSync = [Codex.DevTools.TaskbarLook]::CreateIcon($glyphs.Folder, [System.Drawing.Color]::FromArgb(219, 39, 119), [System.Drawing.Color]::FromArgb(157, 23, 77))
         }
     }
     else {
         $plainIcon = [System.Drawing.SystemIcons]::Application
-        $icons = [pscustomobject]@{ Tools = $plainIcon; Ble = $plainIcon; Net = $plainIcon; Combined = $plainIcon; AiRecords = $plainIcon }
+        $icons = [pscustomobject]@{ Tools = $plainIcon; Ble = $plainIcon; Net = $plainIcon; Combined = $plainIcon; AiRecords = $plainIcon; FileSync = $plainIcon }
     }
 
     function New-Caption {
@@ -261,10 +283,12 @@ try {
         $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $graphics.Clear($theme.Page)
         $enabled = $sender.Enabled
-        $hover = $tile.Hover -and $enabled
+        # A tile with something new behind it, or with files held over it, stands out as one under the mouse does.
+        $hover = ($tile.Hover -or $tile.Count -gt 0 -or $tile.Over) -and $enabled
         $path = New-RoundedPath -X 0.5 -Y 0.5 -Width ($sender.Width - 1.5) -Height ($sender.Height - 1.5) -Radius 10
         $fill = New-Object System.Drawing.SolidBrush($(if ($hover) { $theme.AccentSoft } else { $theme.Card }))
-        $pen = New-Object System.Drawing.Pen($(if ($hover) { $theme.AccentBorder } else { $theme.Border }))
+        $pen = New-Object System.Drawing.Pen($(if ($tile.Over) { $theme.Accent } elseif ($hover) { $theme.AccentBorder } else { $theme.Border }))
+        if ($tile.Over) { $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash }
         $circle = New-Object System.Drawing.SolidBrush($(if ($hover) { $theme.Card } else { $theme.AccentSoft }))
         try {
             $graphics.FillPath($fill, $path)
@@ -277,9 +301,49 @@ try {
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Glyph, $fonts.Icon, [System.Drawing.Rectangle]::new(16, $top, $size, $size), $(if ($enabled) { $theme.Accent } else { $theme.Disabled }), $centered)
             $left = 16 + $size + 14
             $width = $sender.Width - $left - 12
+            if ($null -ne $tile.On) {
+                # A switch at the right end, for a tile that turns something on and off.
+                $width -= 58
+                $switchLeft = $sender.Width - 60
+                $switchTop = [int](($sender.Height - 22) / 2)
+                $track = New-RoundedPath -X $switchLeft -Y $switchTop -Width 42 -Height 22 -Radius 11
+                $trackFill = New-Object System.Drawing.SolidBrush($(if ($tile.On -and $enabled) { $theme.Accent } else { $theme.Disabled }))
+                $knobFill = New-Object System.Drawing.SolidBrush($theme.Card)
+                try {
+                    $graphics.FillPath($trackFill, $track)
+                    $graphics.FillEllipse($knobFill, $switchLeft + $(if ($tile.On) { 23 } else { 3 }), $switchTop + 3, 16, 16)
+                }
+                finally {
+                    $knobFill.Dispose()
+                    $trackFill.Dispose()
+                    $track.Dispose()
+                }
+            }
+            if ($null -ne $tile.Setup) {
+                # A gear at the right end, for a tile whose click needs something set beforehand.
+                $width -= 28
+                $gear = if (-not $enabled) { $theme.Disabled } elseif ($tile.SetupHover) { $theme.Accent } else { $theme.Muted }
+                [System.Windows.Forms.TextRenderer]::DrawText($graphics, $glyphs.Settings, $fonts.TileSetup, [System.Drawing.Rectangle]::new($sender.Width - 40, 0, 32, $sender.Height), $gear, $centered)
+            }
+            if ($tile.Count -gt 0) {
+                # How many new things, in a badge at the right end.
+                $count = if ($tile.Count -gt 999) { '999+' } else { [string]$tile.Count }
+                $badgeWidth = [Math]::Max(20, [System.Windows.Forms.TextRenderer]::MeasureText($count, $fonts.Caption).Width + 4)
+                $width -= $badgeWidth + 10
+                $badge = New-RoundedPath -X ($sender.Width - 14 - $badgeWidth) -Y ([int](($sender.Height - 20) / 2)) -Width $badgeWidth -Height 20 -Radius 10
+                $badgeFill = New-Object System.Drawing.SolidBrush($(if ($enabled) { $theme.Accent } else { $theme.Disabled }))
+                try {
+                    $graphics.FillPath($badgeFill, $badge)
+                    [System.Windows.Forms.TextRenderer]::DrawText($graphics, $count, $fonts.Caption, [System.Drawing.Rectangle]::new($sender.Width - 14 - $badgeWidth, [int](($sender.Height - 20) / 2), $badgeWidth, 20), $theme.Card, $centered)
+                }
+                finally {
+                    $badgeFill.Dispose()
+                    $badge.Dispose()
+                }
+            }
             $middle = [int]($sender.Height / 2)
             [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Title, $fonts.TileTitle, [System.Drawing.Rectangle]::new($left, $middle - 22, $width, 22), $(if ($enabled) { $theme.Text } else { $theme.Disabled }), $line)
-            [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Hint, $fonts.TileHint, [System.Drawing.Rectangle]::new($left, $middle + 1, $width, 20), $(if ($enabled) { $theme.Muted } else { $theme.Disabled }), $line)
+            [System.Windows.Forms.TextRenderer]::DrawText($graphics, $tile.Hint, $fonts.TileHint, [System.Drawing.Rectangle]::new($left, $middle + 1, $width, 20), $(if (-not $enabled) { $theme.Disabled } elseif ($tile.Count -gt 0 -or $tile.Over) { $theme.AccentDark } else { $theme.Muted }), $line)
         }
         finally {
             $circle.Dispose()
@@ -290,20 +354,38 @@ try {
     }
 
     function New-ActionTile {
-        param([string]$Glyph, [string]$Title, [string]$Hint, [scriptblock]$Action)
+        # On: $true or $false draws a switch in that position; without it the tile is a plain button.
+        # Setup: what the gear at the right end does, and a right-click anywhere on the tile; without it no gear.
+        param([string]$Glyph, [string]$Title, [string]$Hint, [scriptblock]$Action, $On = $null, [scriptblock]$Setup = $null)
 
         $panel = New-Object System.Windows.Forms.Panel
         $panel.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action }
+        # Count: how many new things are behind the tile, 0 for none. Over: files are held over it.
+        $panel.Tag = [pscustomobject]@{ Glyph = $Glyph; Title = $Title; Hint = $Hint; Hover = $false; Action = $Action; On = $On; Setup = $Setup; SetupHover = $false; Count = 0; Over = $false }
         $doubleBuffered.SetValue($panel, $true, $null)
         $panel.Add_Paint($tilePaint)
         $panel.Add_MouseEnter({ param($sender, $eventArgs) $sender.Tag.Hover = $true; $sender.Invalidate() })
-        $panel.Add_MouseLeave({ param($sender, $eventArgs) $sender.Tag.Hover = $false; $sender.Invalidate() })
+        $panel.Add_MouseLeave({ param($sender, $eventArgs) $sender.Tag.Hover = $false; $sender.Tag.SetupHover = $false; $sender.Invalidate() })
+        if ($null -ne $Setup) {
+            $panel.Add_MouseMove({
+                param($sender, $eventArgs)
+                $over = $eventArgs.X -ge $sender.Width - 44
+                if ($over -ne $sender.Tag.SetupHover) {
+                    $sender.Tag.SetupHover = $over
+                    $sender.Invalidate()
+                }
+            })
+        }
         $panel.Add_EnabledChanged({ param($sender, $eventArgs) $sender.Invalidate() })
         $panel.Add_Click({
             param($sender, $eventArgs)
             if ($sender.Enabled -and -not $state.Busy) {
-                & $sender.Tag.Action
+                if ($null -ne $sender.Tag.Setup -and ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Right -or $eventArgs.X -ge $sender.Width - 44)) {
+                    & $sender.Tag.Setup
+                }
+                else {
+                    & $sender.Tag.Action
+                }
             }
         })
         return $panel
@@ -320,6 +402,10 @@ try {
             [string]$FileName = $state.AdbPath
         )
 
+        if ($script:DevToolsRustAndroidPath) {
+            $request = @{op='run'; path=$FileName; arguments=$Arguments; timeout=$TimeoutSeconds}
+            return Invoke-AndroidCore -Request $request -UiState $state
+        }
         # adb runs as a child process while the window keeps responding; it is stopped after the time limit.
         $info = New-Object System.Diagnostics.ProcessStartInfo
         $info.FileName = $FileName
@@ -425,10 +511,9 @@ try {
     $form.Font = $fonts.Body
     $form.BackColor = $theme.Page
     $form.ForeColor = $theme.Text
-    # One row of tiles more than before (the combined log): 56 of its 72 pixels come from the window, 16 from the
-    # result box, which still fits on a 1080-pixel screen.
+    # As high as fits on a 1080-pixel screen; the result box takes what the tiles leave.
     $form.ClientSize = New-Object System.Drawing.Size(640, 990)
-    $form.MinimumSize = New-Object System.Drawing.Size(560, 950)
+    $form.MinimumSize = New-Object System.Drawing.Size(560, 956)
     $form.MaximizeBox = $false
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     if ($null -ne $taskbarLook) { $taskbarLook::Apply($form, $icons.Tools) } else { $form.Icon = $icons.Tools }
@@ -462,23 +547,32 @@ try {
     $refreshButton = New-SmallButton -Text $T.Refresh
 
     # Pairs: the app on screen, installing and building, screenshots, Bluetooth logs, the two log analyzers and under
-    # them, on a row of its own, the combined log of both; then the installer account and the AI records.
-    $combinedTile = New-ActionTile -Glyph $glyphs.Timeline -Title $T.CombinedLog -Hint $T.CombinedLogHint -Action { Invoke-DevAction -Title $T.CombinedLog -Body { Open-CombinedLog } }
+    # them the combined log of both beside the installer account; then the AI records and the remote connection to
+    # another computer. Last the files shared with that computer, and what is seldom needed and has a window of its own.
+    $remoteTile = New-ActionTile -Glyph $glyphs.Remote -Title $T.Remote -Hint $T.RemoteHintNone -Action { Connect-RemoteComputer } -Setup { Open-RemoteSettings }
+    $mainTips = New-Object System.Windows.Forms.ToolTip
+    $mainTips.SetToolTip($remoteTile, $T.RemoteTip)
+    $fileSyncTile = New-ActionTile -Glyph $glyphs.FileSync -Title $T.FileSync -Hint $T.FileSyncHint -Action { Invoke-DevAction -Title $T.FileSync -Body { Open-FileSync } }
+    $mainTips.SetToolTip($fileSyncTile, $T.FileSyncTip)
     $tiles = @(
         (New-ActionTile -Glyph $glyphs.Phone -Title $T.Activity -Hint $T.ActivityHint -Action { Invoke-DevAction -Title $T.Activity -Body { Invoke-ActivityCheck } }),
         (New-ActionTile -Glyph $glyphs.Layers -Title $T.TaskStacks -Hint $T.TaskStacksHint -Action { Invoke-DevAction -Title $T.TaskStacks -Body { Open-TaskWindow } }),
         (New-ActionTile -Glyph $glyphs.Package -Title $T.ApkTitle -Hint $T.ApkHint -Action { Open-InstallWindow }),
         (New-ActionTile -Glyph $glyphs.Stop -Title $T.StopGradle -Hint $T.StopGradleHint -Action { Invoke-DevAction -Title $T.StopGradle -Body { Invoke-GradleStop } }),
-        (New-ActionTile -Glyph $glyphs.Camera -Title $T.Screenshot -Hint $T.ScreenshotHint -Action { Invoke-DevAction -Title $T.Screenshot -Body { Invoke-PhoneScreenshot } }),
-        (New-ActionTile -Glyph $glyphs.Scroll -Title $T.LongScreenshot -Hint $T.LongScreenshotHint -Action { Invoke-DevAction -Title $T.LongScreenshot -Body { Invoke-LongScreenshot } }),
+        (New-ActionTile -Glyph $glyphs.Camera -Title $T.Screenshot -Hint $T.ScreenshotHint -Action { Invoke-DevAction -Title $T.Screenshot -Body { Invoke-PhoneScreenshot } } -Setup { Open-ScreenshotSettings }),
+        (New-ActionTile -Glyph $glyphs.Scroll -Title $T.LongScreenshot -Hint $T.LongScreenshotHint -Action { Invoke-DevAction -Title $T.LongScreenshot -Body { Invoke-LongScreenshot } } -Setup { Open-ScreenshotSettings }),
         (New-ActionTile -Glyph $glyphs.Download -Title $T.ExportBle -Hint $T.ExportBleHint -Action { Invoke-DevAction -Title $T.ExportBle -Body { Invoke-BleExport } }),
         (New-ActionTile -Glyph $glyphs.List -Title $T.ShowBle -Hint $T.ShowBleHint -Action { Invoke-DevAction -Title $T.ShowBle -Body { Open-LogViewer } }),
         (New-ActionTile -Glyph $glyphs.Search -Title $T.AnalyzeBle -Hint $T.AnalyzeBleHint -Action { Invoke-DevAction -Title $T.AnalyzeBle -Body { Open-BleAnalyzer } }),
         (New-ActionTile -Glyph $glyphs.Globe -Title $T.NetLog -Hint $T.NetLogHint -Action { Invoke-DevAction -Title $T.NetLog -Body { Open-NetLog } }),
-        $combinedTile,
+        (New-ActionTile -Glyph $glyphs.Timeline -Title $T.CombinedLog -Hint $T.CombinedLogHint -Action { Invoke-DevAction -Title $T.CombinedLog -Body { Open-CombinedLog } }),
         (New-ActionTile -Glyph $glyphs.Account -Title $T.AccountTitle -Hint $T.AccountHint -Action { Open-AccountWindow }),
-        (New-ActionTile -Glyph $glyphs.Chat -Title $T.AiRecords -Hint $T.AiRecordsHint -Action { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } })
+        (New-ActionTile -Glyph $glyphs.Chat -Title $T.AiRecords -Hint $T.AiRecordsHint -Action { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } }),
+        $remoteTile,
+        $fileSyncTile,
+        (New-ActionTile -Glyph $glyphs.More -Title $T.More -Hint $T.MoreHint -Action { Open-MoreWindow })
     )
+    foreach ($tile in $tiles | Where-Object { $_.Tag.Title -in $T.Screenshot, $T.LongScreenshot }) { $mainTips.SetToolTip($tile, $T.ScreenshotTip) }
 
     $pathCaption = New-Caption -Text $T.PathGroup
     # The project the Bluetooth tools work for (Octopus or evchargo): each keeps its own log folder and app package,
@@ -517,6 +611,7 @@ try {
     $statusLabel.ForeColor = $theme.Muted
     $statusLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
     $statusLabel.AutoEllipsis = $true
+    $statusLabel.UseMnemonic = $false
     $statusLabel.Text = $T.Ready
     $clearButton = New-SmallButton -Text $T.Clear
     # Shown in place of "clear" while a long screenshot is being taken.
@@ -546,34 +641,17 @@ try {
         $phoneBox.SetBounds($pad, 38, $inner - $buttonWidth - 10, 30)
         $refreshButton.SetBounds($width - $pad - $buttonWidth, 37, $buttonWidth, 32)
 
-        # Two tiles per row; the combined log spans a row of its own under the two analyzers it combines, and so does a
-        # last tile without a partner.
+        # Two tiles per row; a last tile without a partner spans the row.
         $tileWidth = [int](($inner - 12) / 2)
-        $row = 0
-        $column = 0
+        $tileHeight = 58
+        $rowHeight = $tileHeight + 8
         for ($index = 0; $index -lt $tiles.Count; $index++) {
-            $wide = [object]::ReferenceEquals($tiles[$index], $combinedTile) -or ($index -eq $tiles.Count - 1 -and $column -eq 0)
-            if ($wide -and $column -ne 0) {
-                $row++
-                $column = 0
-            }
-            $top = 86 + $row * 72
-            if ($wide) {
-                $tiles[$index].SetBounds($pad, $top, $inner, 64)
-                $row++
-            }
-            else {
-                $left = if ($column -eq 0) { $pad } else { $width - $pad - $tileWidth }
-                $tiles[$index].SetBounds($left, $top, $tileWidth, 64)
-                $column++
-                if ($column -eq 2) {
-                    $row++
-                    $column = 0
-                }
-            }
+            $column = $index % 2
+            $wide = $index -eq $tiles.Count - 1 -and $column -eq 0
+            $left = if ($column -eq 0) { $pad } else { $width - $pad - $tileWidth }
+            $tiles[$index].SetBounds($left, 86 + [int][Math]::Floor($index / 2) * $rowHeight, $(if ($wide) { $inner } else { $tileWidth }), $tileHeight)
         }
-        if ($column -ne 0) { $row++ }
-        $y = 86 + $row * 72 + 8
+        $y = 86 + [int][Math]::Ceiling($tiles.Count / 2) * $rowHeight + 8
 
         $labelWidth = 86
         $fieldLeft = $pad + $labelWidth
@@ -984,11 +1062,143 @@ try {
     }
 
     function Save-Screenshot {
+        # A file only when that was chosen (the gear on the tile). Path is empty without one; Error says why there is none
+        # although it was wanted.
         param([string]$Prefix, [byte[]]$Bytes)
 
-        $file = Join-Path ([Environment]::GetFolderPath('Desktop')) ($Prefix + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.png')
-        [IO.File]::WriteAllBytes($file, $Bytes)
-        return $file
+        $saved = [pscustomobject]@{ Name = $Prefix + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.png'; Path = ''; Error = '' }
+        if ($settings.ScreenshotSave) {
+            try {
+                $folder = Get-ScreenshotFolder -Settings $settings
+                [void][IO.Directory]::CreateDirectory($folder)
+                $file = Join-Path $folder $saved.Name
+                [IO.File]::WriteAllBytes($file, $Bytes)
+                $saved.Path = $file
+            }
+            catch {
+                $saved.Error = $T.SaveFailed -f $_.Exception.GetBaseException().Message
+            }
+        }
+        return $saved
+    }
+
+    function New-SavedLine {
+        param($Saved)
+
+        if ($Saved.Path) { return New-ResultLine -Label $T.LabelFile -Value $Saved.Path -Style Code }
+        if ($Saved.Error) { return New-ResultLine -Label $T.LabelFile -Value $Saved.Error -Style Error }
+        return New-ResultLine -Label $T.LabelFile -Value $T.ScreenshotNoFile -Style Muted
+    }
+
+    function New-ScreenshotSettings {
+        # Whether screenshots are kept as files, and where. Nothing changes until it is saved.
+        $dialog = New-Object System.Windows.Forms.Form
+        $dialog.Text = $T.ScreenshotSettings
+        $dialog.Font = $fonts.Body
+        $dialog.BackColor = $theme.Page
+        $dialog.ForeColor = $theme.Text
+        $dialog.Icon = $form.Icon
+        $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $dialog.ShowInTaskbar = $false
+        $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+        $dialog.ClientSize = New-Object System.Drawing.Size(520, 230)
+
+        $keep = New-Object System.Windows.Forms.CheckBox
+        $keep.Text = $T.ScreenshotKeep
+        $keep.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $keep.SetBounds(18, 16, 484, 24)
+        $note = New-Object System.Windows.Forms.Label
+        $note.Text = $T.ScreenshotKeepNote
+        $note.ForeColor = $theme.Muted
+        $note.SetBounds(18, 44, 484, 40)
+        $folderLabel = New-FieldLabel -Text $T.ScreenshotFolder
+        $folderLabel.SetBounds(18, 94, 56, 32)
+        $field = New-InputField
+        $field.Frame.SetBounds(74, 94, 256, 32)
+        $browse = New-SmallButton -Text $T.Browse
+        $browse.SetBounds(340, 94, 76, 32)
+        $desktop = New-SmallButton -Text $T.ScreenshotDesktop
+        $desktop.SetBounds(426, 94, 76, 32)
+        $problem = New-Object System.Windows.Forms.Label
+        $problem.ForeColor = $theme.Error
+        $problem.UseMnemonic = $false
+        $problem.SetBounds(74, 132, 428, 40)
+        $save = New-PrimaryButton -Text $T.RemoteSave
+        $save.SetBounds(296, 180, 100, 32)
+        $cancel = New-SmallButton -Text $T.AccountCancel
+        $cancel.SetBounds(406, 180, 96, 32)
+        $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+        $dialog.Controls.AddRange([System.Windows.Forms.Control[]]@($keep, $note, $folderLabel, $field.Frame, $browse, $desktop, $problem, $save, $cancel))
+        $dialog.AcceptButton = $save
+        $dialog.CancelButton = $cancel
+
+        $editor = [pscustomobject]@{ Form = $dialog; Keep = $keep; Folder = $field.Box; Browse = $browse; Desktop = $desktop; Problem = $problem; Save = $save }
+        foreach ($control in $keep, $field.Box, $browse, $desktop, $save) { $control.Tag = $editor }
+        $keep.Add_CheckedChanged({ param($sender, $eventArgs) Update-ScreenshotSettings -Editor $sender.Tag })
+        $field.Box.Add_TextChanged({ param($sender, $eventArgs) $sender.Tag.Problem.Text = '' })
+        $desktop.Add_Click({ param($sender, $eventArgs) $sender.Tag.Folder.Text = [Environment]::GetFolderPath('Desktop') })
+        $browse.Add_Click({
+            param($sender, $eventArgs)
+            $editor = $sender.Tag
+            $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+            try {
+                $picker.Description = $T.ScreenshotPick
+                if (Test-Path -LiteralPath $editor.Folder.Text -PathType Container -ErrorAction SilentlyContinue) { $picker.SelectedPath = $editor.Folder.Text }
+                if ($picker.ShowDialog($editor.Form) -eq [System.Windows.Forms.DialogResult]::OK) { $editor.Folder.Text = $picker.SelectedPath }
+            }
+            finally { $picker.Dispose() }
+        })
+        $save.Add_Click({
+            param($sender, $eventArgs)
+            if (Save-ScreenshotSettings -Editor $sender.Tag) { $sender.Tag.Form.DialogResult = [System.Windows.Forms.DialogResult]::OK }
+        })
+        $field.Box.Text = Get-ScreenshotFolder -Settings $settings
+        $keep.Checked = $settings.ScreenshotSave
+        Update-ScreenshotSettings -Editor $editor
+        $dialog.ActiveControl = $keep
+        return $editor
+    }
+
+    function Update-ScreenshotSettings {
+        # The folder only counts while files are kept.
+        param($Editor)
+
+        foreach ($control in $Editor.Folder, $Editor.Browse, $Editor.Desktop) { $control.Enabled = $Editor.Keep.Checked }
+        $Editor.Problem.Text = ''
+    }
+
+    function Save-ScreenshotSettings {
+        # True when it could be saved. A folder that is not there yet is made.
+        param($Editor)
+
+        $folder = $Editor.Folder.Text.Trim().Trim('"')
+        if ($Editor.Keep.Checked) {
+            try {
+                if ($folder -notmatch '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { throw $T.ScreenshotFullPath }
+                [void][IO.Directory]::CreateDirectory($folder)
+            }
+            catch {
+                $Editor.Problem.Text = $T.ScreenshotBadFolder -f $_.Exception.GetBaseException().Message
+                return $false
+            }
+            # The desktop is not written down as a path, so it is still found after it has moved.
+            $settings.ScreenshotFolder = if ($folder.TrimEnd('\') -eq [Environment]::GetFolderPath('Desktop')) { '' } else { $folder }
+        }
+        $settings.ScreenshotSave = $Editor.Keep.Checked
+        try { Save-DevToolsSettings -Path $settingsPath -Settings $settings }
+        catch {
+            $Editor.Problem.Text = $T.SaveFailed -f $_.Exception.GetBaseException().Message
+            return $false
+        }
+        return $true
+    }
+
+    function Open-ScreenshotSettings {
+        $editor = New-ScreenshotSettings
+        try { [void]$editor.Form.ShowDialog($form) }
+        finally { $editor.Form.Dispose() }
     }
 
     function Invoke-PhoneScreenshot {
@@ -1006,8 +1216,8 @@ try {
             return
         }
         try {
-            $file = Save-Screenshot -Prefix 'phone_screenshot_' -Bytes $screen.Bytes
-            $lines.Add((New-ResultLine -Label $T.LabelFile -Value $file -Style Code))
+            $saved = Save-Screenshot -Prefix 'phone_screenshot_' -Bytes $screen.Bytes
+            $lines.Add((New-SavedLine -Saved $saved))
             $lines.Add((New-ResultLine -Label $T.LabelSize -Value ('{0} x {1}' -f $screen.Bitmap.Width, $screen.Bitmap.Height)))
             $copyError = Copy-ImageToClipboard -Image $screen.Bitmap
         }
@@ -1021,8 +1231,9 @@ try {
         else {
             $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.ScreenshotCopied -Style Strong))
         }
-        Write-Result -Title $T.Screenshot -Lines $lines.ToArray() -Success (-not $copyError) -Summary $(if ($copyError) { $message } else { $T.ScreenshotDone })
-        Show-ScreenshotPreview -Path $file -Bytes $screen.Bytes
+        $summary = if ($copyError) { $message } elseif ($saved.Error) { $saved.Error } elseif ($saved.Path) { $T.ScreenshotDone } else { $T.ScreenshotOnlyCopied }
+        Write-Result -Title $T.Screenshot -Lines $lines.ToArray() -Success (-not $copyError -and -not $saved.Error) -Summary $summary
+        Show-ScreenshotPreview -Saved $saved -Bytes $screen.Bytes
     }
 
     function Invoke-LongScreenshot {
@@ -1092,9 +1303,9 @@ try {
                 $image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
                 $bytes = $stream.ToArray()
                 $stream.Dispose()
-                $file = Save-Screenshot -Prefix 'phone_long_screenshot_' -Bytes $bytes
+                $saved = Save-Screenshot -Prefix 'phone_long_screenshot_' -Bytes $bytes
                 $copyError = Copy-ImageToClipboard -Image $image
-                $lines.Add((New-ResultLine -Label $T.LabelFile -Value $file -Style Code))
+                $lines.Add((New-SavedLine -Saved $saved))
                 $lines.Add((New-ResultLine -Label $T.LabelSize -Value ($T.LongSize -f $image.Width, $image.Height, $frames.Count)))
                 $lines.Add((New-ResultLine -Label $T.LabelNote -Value $(if ($frames.Count -eq 1) { $T.LongNoScroll } else { $stopNote }) -Style Muted))
             }
@@ -1108,8 +1319,9 @@ try {
             else {
                 $lines.Add((New-ResultLine -Label $T.LabelResult -Value $T.ScreenshotCopied -Style Strong))
             }
-            Write-Result -Title $T.LongScreenshot -Lines $lines.ToArray() -Success (-not $copyError) -Summary $(if ($copyError) { $message } else { $T.LongDone -f $frames.Count })
-            Show-ScreenshotPreview -Path $file -Bytes $bytes
+            $summary = if ($copyError) { $message } elseif ($saved.Error) { $saved.Error } elseif ($saved.Path) { $T.LongDone -f $frames.Count } else { $T.LongOnlyCopied -f $frames.Count }
+            Write-Result -Title $T.LongScreenshot -Lines $lines.ToArray() -Success (-not $copyError -and -not $saved.Error) -Summary $summary
+            Show-ScreenshotPreview -Saved $saved -Bytes $bytes
         }
         finally {
             foreach ($frame in $frames) { $frame.Dispose() }
@@ -1150,6 +1362,8 @@ try {
 
         $copyButton = New-PrimaryButton -Text $T.CopyImage
         $refreshButton = New-SmallButton -Text $T.RefreshScreen
+        # In the place of the two for the file while there is none.
+        $keepButton = New-SmallButton -Text $T.KeepImage
         $openButton = New-SmallButton -Text $T.OpenImage
         $folderButton = New-SmallButton -Text $T.OpenFolder
         $info = New-Object System.Windows.Forms.Label
@@ -1175,11 +1389,12 @@ try {
         $previewStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
         $previewStatus.AutoEllipsis = $true
 
-        $previewForm.Controls.AddRange([System.Windows.Forms.Control[]]@($copyButton, $refreshButton, $openButton, $folderButton, $info, $frame, $previewStatus))
+        $previewForm.Controls.AddRange([System.Windows.Forms.Control[]]@($copyButton, $refreshButton, $keepButton, $openButton, $folderButton, $info, $frame, $previewStatus))
         $preview = [pscustomobject]@{
             Form = $previewForm
             Copy = $copyButton
             RefreshButton = $refreshButton
+            Keep = $keepButton
             Open = $openButton
             Folder = $folderButton
             Info = $info
@@ -1188,6 +1403,9 @@ try {
             Picture = $picture
             Status = $previewStatus
             Image = $null
+            # The picture as the phone gave it, its proposed file name, and its file when there is one.
+            Bytes = $null
+            Name = ''
             Path = ''
         }
 
@@ -1205,8 +1423,8 @@ try {
                 $preview.Status.Text = $T.ScreenshotCopied
             }
         })
-        # A new screenshot of what the phone shows now, the same as the tool's screenshot button (saved to the
-        # desktop and copied), shown here in place of the old one.
+        # A new screenshot of what the phone shows now, the same as the tool's screenshot button (copied, and saved when
+        # that was chosen), shown here in place of the old one.
         $refreshButton.Add_Click({
             $preview = $state.Preview
             if ($null -eq $preview -or $state.Busy) { return }
@@ -1233,6 +1451,20 @@ try {
                 }
             }
         })
+        $keepButton.Add_Click({
+            $preview = $state.Preview
+            if ($null -eq $preview -or $null -eq $preview.Bytes) { return }
+            $dialog = New-Object System.Windows.Forms.SaveFileDialog
+            try {
+                $dialog.Title = $T.KeepImage
+                $dialog.FileName = $preview.Name
+                $dialog.DefaultExt = 'png'
+                $dialog.Filter = $T.PngFiles + '|*.png'
+                $dialog.InitialDirectory = Get-ScreenshotFolder -Settings $settings
+                if ($dialog.ShowDialog($preview.Form) -eq [System.Windows.Forms.DialogResult]::OK) { Save-PreviewImage -Path $dialog.FileName }
+            }
+            finally { $dialog.Dispose() }
+        })
         $openButton.Add_Click({
             if ($null -ne $state.Preview -and (Test-Path -LiteralPath $state.Preview.Path)) {
                 Start-Process -FilePath $state.Preview.Path
@@ -1256,6 +1488,33 @@ try {
         return $preview
     }
 
+    function Save-PreviewImage {
+        param([string]$Path)
+
+        $preview = $state.Preview
+        try {
+            [IO.File]::WriteAllBytes($Path, $preview.Bytes)
+            Set-PreviewFile -Path $Path
+            $preview.Status.ForeColor = $theme.Accent
+            $preview.Status.Text = $T.Saved -f $Path
+        }
+        catch {
+            $preview.Status.ForeColor = $theme.Error
+            $preview.Status.Text = $T.SaveFailed -f $_.Exception.GetBaseException().Message
+        }
+    }
+
+    function Set-PreviewFile {
+        # The file of the picture shown, or none: then the picture can still be saved.
+        param([string]$Path)
+
+        $preview = $state.Preview
+        $preview.Path = $Path
+        $preview.Form.Text = if ($Path) { $T.PreviewTitle -f (Split-Path -Leaf $Path) } else { $T.PreviewNoFile }
+        $preview.Keep.Visible = -not $Path
+        $preview.Open.Visible = $preview.Folder.Visible = [bool]$Path
+    }
+
     function Update-PreviewLayout {
         $preview = $state.Preview
         if ($null -eq $preview) { return }
@@ -1264,6 +1523,7 @@ try {
         $pad = 14
         $preview.Copy.SetBounds($pad, 12, 104, 32)
         $preview.RefreshButton.SetBounds($pad + 110, 12, 92, 32)
+        $preview.Keep.SetBounds($pad + 208, 12, 86, 32)
         $preview.Open.SetBounds($pad + 208, 12, 86, 32)
         $preview.Folder.SetBounds($pad + 300, 12, 104, 32)
         $preview.Frame.SetBounds($pad, 54, $width - 2 * $pad, [Math]::Max(60, $height - 54 - 38))
@@ -1284,7 +1544,7 @@ try {
     }
 
     function Show-ScreenshotPreview {
-        param([string]$Path, [byte[]]$Bytes)
+        param($Saved, [byte[]]$Bytes)
 
         if ($null -eq $state.Preview) {
             $state.Preview = New-ScreenshotPreview
@@ -1303,12 +1563,13 @@ try {
         finally {
             $stream.Dispose()
         }
-        $preview.Path = $Path
+        $preview.Bytes = $Bytes
+        $preview.Name = $Saved.Name
+        Set-PreviewFile -Path $Saved.Path
         $preview.Picture.Image = $preview.Image
-        $preview.Form.Text = $T.PreviewTitle -f (Split-Path -Leaf $Path)
         $preview.Info.Text = '{0} x {1}  {2}  {3}' -f $preview.Image.Width, $preview.Image.Height, [char]0x00B7, (Format-ByteSize -Bytes $Bytes.Length)
-        $preview.Status.ForeColor = $theme.Accent
-        $preview.Status.Text = $T.ScreenshotCopied
+        $preview.Status.ForeColor = if ($Saved.Error) { $theme.Error } else { $theme.Accent }
+        $preview.Status.Text = if ($Saved.Error) { $Saved.Error } else { $T.ScreenshotCopied }
         if (-not $preview.Form.Visible) {
             # Beside the tool window, about as tall as the screen allows.
             $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
@@ -1369,24 +1630,659 @@ try {
         }
     }
 
-    function Stop-GradleAsAdministrator {
-        param([object[]]$Targets = @())
+    function Move-OverToolWindow {
+        param([System.Windows.Forms.Form]$Child)
+
+        # Centred over the tool window, or over the place it has when it is not minimized, and kept on that screen.
+        $place = if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { $form.RestoreBounds } else { $form.Bounds }
+        $area = [System.Windows.Forms.Screen]::FromRectangle($place).WorkingArea
+        $left = [Math]::Max($area.Left, [Math]::Min($place.Left + [int](($place.Width - $Child.Width) / 2), $area.Right - $Child.Width))
+        $top = [Math]::Max($area.Top, [Math]::Min($place.Top + [int](($place.Height - $Child.Height) / 2), $area.Bottom - $Child.Height))
+        $Child.Location = New-Object System.Drawing.Point($left, $top)
+    }
+
+    function Invoke-AsAdministrator {
+        # A program from System32.
+        param([string]$Program, [string[]]$Arguments)
 
         # Windows asks for permission; false when it was not given.
-        Set-Status -Text $T.GradleAdmin
-        $arguments = @('/F') + @($Targets | ForEach-Object { '/PID'; [string]$_.ProcessId })
         try {
-            $killer = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\taskkill.exe') -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -PassThru
+            $process = Start-Process -FilePath (Join-Path $env:WINDIR ('System32\' + $Program)) -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -PassThru
         }
         catch { return $false }
         try {
-            while (-not $killer.HasExited) {
+            while (-not $process.HasExited) {
                 [System.Windows.Forms.Application]::DoEvents()
                 Start-Sleep -Milliseconds 50
             }
         }
-        finally { $killer.Dispose() }
+        finally { $process.Dispose() }
         return $true
+    }
+
+    function Stop-GradleAsAdministrator {
+        param([object[]]$Targets = @())
+
+        Set-Status -Text $T.GradleAdmin
+        return (Invoke-AsAdministrator -Program 'taskkill.exe' -Arguments (@('/F') + @($Targets | ForEach-Object { '/PID'; [string]$_.ProcessId })))
+    }
+
+    function New-MoreWindow {
+        $moreForm = New-Object System.Windows.Forms.Form
+        $moreForm.Text = $T.More
+        $moreForm.Font = $fonts.Body
+        $moreForm.BackColor = $theme.Page
+        $moreForm.ForeColor = $theme.Text
+        $moreForm.ClientSize = New-Object System.Drawing.Size(810, 750)
+        $moreForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
+        $moreForm.MaximizeBox = $false
+        $moreForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $moreForm.Icon = $form.Icon
+        $powerTile = New-ActionTile -Glyph $glyphs.Power -Title $T.FastStartup -On $false -Action { Invoke-DevAction -Title $T.FastStartup -Body { Switch-FastStartup } }
+        # Three in a row, one for each page of the phone window; the switch takes the two places left in the last row.
+        $phoneTiles = @()
+        foreach ($entry in $T.PhoneTools) {
+            $glyph = [string][char][Convert]::ToInt32($entry.Glyph, 16)
+            $tile = New-ActionTile -Glyph $glyph -Title $entry.Title -Hint $entry.Hint -Action { Open-PhonePage -Page $sender.Tag.Page }
+            $tile.Tag | Add-Member -NotePropertyName Page -NotePropertyValue $entry.Page
+            $place = $phoneTiles.Count
+            $tile.SetBounds(18 + 262 * ($place % 3), 18 + 74 * [Math]::Floor($place / 3), 250, 64)
+            $phoneTiles += $tile
+        }
+        $powerTile.SetBounds(280, 314, 512, 64)
+        # Under them what is done on this computer's own screen, three in a row as well.
+        $screenCaption = New-Caption -Text $T.ScreenCaption
+        $screenCaption.SetBounds(18, 390, 774, 20)
+        $screenTips = New-Object System.Windows.Forms.ToolTip
+        $screenTiles = @()
+        foreach ($entry in $T.ScreenTools) {
+            $glyph = [string][char][Convert]::ToInt32($entry.Glyph, 16)
+            $tile = New-ActionTile -Glyph $glyph -Title $entry.Title -Hint $entry.Hint -Action { Open-ScreenTool -Tile $sender }
+            $tile.Tag | Add-Member -NotePropertyName Tool -NotePropertyValue $entry.Tool
+            $screenTips.SetToolTip($tile, $entry.Tip)
+            $place = $screenTiles.Count
+            # The last one takes the rest of its row.
+            $cells = if ($place -eq $T.ScreenTools.Count - 1) { 3 - $place % 3 } else { 1 }
+            $tile.SetBounds(18 + 262 * ($place % 3), 418 + 74 * [Math]::Floor($place / 3), 262 * $cells - 12, 64)
+            $screenTiles += $tile
+        }
+        $numberTile = New-ActionTile -Glyph $glyphs.Calculator -Title $T.Number -Hint $T.NumberHint -Action { Open-NumberWindow }
+        $numberTile.SetBounds(18, 566, 774, 64)
+        $result = New-FramedRichText
+        $result.Frame.SetBounds(18, 642, 774, 90)
+        $moreForm.Controls.AddRange([System.Windows.Forms.Control[]](@($phoneTiles) + @($powerTile, $screenCaption) + @($screenTiles) + @($numberTile, $result.Frame)))
+        # It may have been changed elsewhere while another window was in front.
+        $moreForm.Add_Activated({ if (-not $state.Busy) { Update-FastStartupTile } })
+        $moreForm.Add_FormClosed({ $state.More = $null })
+        return [pscustomobject]@{ Form = $moreForm; Power = $powerTile; Result = $result.Box }
+    }
+
+    # ---------------- The tool used last, on the small round button of the toolbar ----------------
+
+    function Send-RecentTool {
+        # Tells the toolbar which tool was used and which window of this program it has, if any. An empty name says that
+        # a tool the toolbar asked for did not open.
+        param([string]$Tool, [System.Windows.Forms.Form]$Window = $null)
+
+        $state.Told = $true
+        if ($null -eq $taskbarLook -or -not $env:DESKTOP_RUST_BAR) { return }
+        [void][Codex.DevTools.ToolbarLink]::Tell($env:DESKTOP_RUST_BAR, $Tool, $Window)
+    }
+
+    function Open-RecentTool {
+        # A tool the toolbar asks for. This window stays as it is, unless it has to say why the tool did not open.
+        param([string]$Tool)
+
+        $state.Told = $false
+        # Phones may have been plugged in or out while this window was tucked away.
+        $phones = { if ($state.Minimized) { Update-DeviceList } }
+        switch ($Tool) {
+            'NetLog' { Invoke-DevAction -Title $T.NetLog -Body { . $phones; Open-NetLog } }
+            'AnalyzeBle' { Invoke-DevAction -Title $T.AnalyzeBle -Body { . $phones; Open-BleAnalyzer } }
+            'CombinedLog' { Invoke-DevAction -Title $T.CombinedLog -Body { . $phones; Open-CombinedLog } }
+            'AiRecords' { Invoke-DevAction -Title $T.AiRecords -Body { Open-AiRecords } }
+            'FileSync' { Invoke-DevAction -Title $T.FileSync -Body { Open-FileSync } }
+            'Number' { Invoke-DevAction -Title $T.Number -Body { Open-NumberWindow } }
+        }
+        if ($state.Told -or $form.IsDisposed) { return }
+        Send-RecentTool -Tool ''
+        $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        $form.Activate()
+    }
+
+    function Open-PhonePage {
+        # A page of the phone window (desktop-phone.exe), for the phone chosen here. An open window changes to it.
+        param([string]$Page)
+
+        $box = $state.More.Result
+        $program = if ($env:DESKTOP_RUST_BIN) { Join-Path $env:DESKTOP_RUST_BIN 'desktop-phone.exe' } else { '' }
+        if (-not $program -or -not (Test-Path -LiteralPath $program)) {
+            Write-Result -Title $T.More -Lines @($T.PhoneProgramMissing) -Success $false -Summary $T.PhoneProgramMissing -Box $box
+            return
+        }
+        $arguments = "--page $Page"
+        if ($state.AdbPath) { $arguments += ' --adb "' + $state.AdbPath + '"' }
+        $index = $phoneBox.SelectedIndex
+        if ($index -ge 0 -and $index -lt @($state.Devices).Count) {
+            $device = @($state.Devices)[$index]
+            if ($device.State -eq 'device') { $arguments += ' --serial "' + $device.Serial + '"' }
+        }
+        try {
+            Start-Process -FilePath $program -ArgumentList $arguments
+            Send-RecentTool -Tool "Phone:$Page"
+        }
+        catch {
+            $message = $T.PhoneProgramFailed -f $_.Exception.Message
+            Write-Result -Title $T.More -Lines @($message) -Success $false -Summary $message -Box $box
+        }
+    }
+
+    function Open-ScreenTool {
+        # One job of desktop-screen.exe. It puts both windows of these tools out of the way while the screen is picked
+        # from, brings them back when that is cancelled, and shows by itself what came of it.
+        param($Tile)
+
+        $title = $Tile.Tag.Title
+        $box = $state.More.Result
+        $program = if ($env:DESKTOP_RUST_BIN) { Join-Path $env:DESKTOP_RUST_BIN 'desktop-screen.exe' } else { '' }
+        if (-not $program -or -not (Test-Path -LiteralPath $program)) {
+            Write-Result -Title $title -Lines @($T.ScreenProgramMissing) -Success $false -Summary $T.ScreenProgramMissing -Box $box
+            return
+        }
+        try {
+            Start-Process -FilePath $program -ArgumentList ('{0} --tools {1},{2}' -f $Tile.Tag.Tool, $form.Handle, $state.More.Form.Handle)
+            Send-RecentTool -Tool $Tile.Tag.Tool
+        }
+        catch {
+            $message = $T.ScreenProgramFailed -f $_.Exception.Message
+            Write-Result -Title $title -Lines @($message) -Success $false -Summary $message -Box $box
+        }
+    }
+
+    function Open-MoreWindow {
+        if ($null -eq $state.More) {
+            $state.More = New-MoreWindow
+            Update-FastStartupTile
+        }
+        $window = $state.More
+        if (-not $window.Form.Visible) {
+            Move-OverToolWindow -Child $window.Form
+            $window.Form.Show()
+            $window.Form.ActiveControl = $null
+        }
+        if ($window.Form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) {
+            $window.Form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        }
+        $window.Form.Activate()
+    }
+
+    # ---------------- Number converter ----------------
+
+    $byteTablePaint = {
+        # One row for each byte of the number, the lowest first: the byte, its value, its bits, its character.
+        param($sender, $eventArgs)
+
+        $graphics = $eventArgs.Graphics
+        $graphics.Clear($theme.Page)
+        if ($null -eq $sender.Tag) { return }
+        $bytes = [byte[]]$sender.Tag
+        $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $height = 26 + 23 * $bytes.Length
+        $path = New-RoundedPath -X 0.5 -Y 0.5 -Width ($sender.Width - 1.5) -Height ($height - 0.5) -Radius 8
+        $fill = New-Object System.Drawing.SolidBrush($theme.Card)
+        $pen = New-Object System.Drawing.Pen($theme.Border)
+        $lefts = @(14, 104, 178, 278)
+        $line = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding, NoPrefix'
+        try {
+            $graphics.FillPath($fill, $path)
+            $graphics.DrawPath($pen, $path)
+            for ($column = 0; $column -lt 4; $column++) {
+                [System.Windows.Forms.TextRenderer]::DrawText($graphics, @($T.NumberColumns)[$column], $fonts.TileHint, [System.Drawing.Rectangle]::new($lefts[$column], 1, 90, 25), $theme.Muted, $line)
+            }
+            for ($i = 0; $i -lt $bytes.Length; $i++) {
+                $top = 26 + 23 * $i
+                $graphics.DrawLine($pen, 1, $top, $sender.Width - 2, $top)
+                $value = $bytes[$i]
+                $cells = @(
+                    ($T.NumberByte -f ($i + 1), $value.ToString('X2')),
+                    [string]$value,
+                    [Convert]::ToString($value, 2).PadLeft(8, '0').Insert(4, ' '),
+                    $(if ($value -gt 0x20 -and $value -lt 0x7F) { [string][char]$value } else { [string][char]0x2014 })
+                )
+                for ($column = 0; $column -lt 4; $column++) {
+                    [System.Windows.Forms.TextRenderer]::DrawText($graphics, $cells[$column], $fonts.ResultCode, [System.Drawing.Rectangle]::new($lefts[$column], $top, 90, 23), $(if ($column) { $theme.Text } else { $theme.Muted }), $line)
+                }
+            }
+        }
+        finally {
+            $pen.Dispose()
+            $fill.Dispose()
+            $path.Dispose()
+        }
+    }
+
+    function New-ConverterField {
+        # A label, a box to type in and a button that copies it, in one row of a page. Returns the box.
+        param($Page, $Entry, [int]$Left, [int]$Top, [int]$LabelWidth, [int]$Width, [int]$Height, $Tips, [scriptblock]$Changed)
+
+        $label = New-Object System.Windows.Forms.Label
+        $label.Text = $Entry.Title
+        $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $label.SetBounds($Left, $Top, $LabelWidth, 32)
+        $field = New-InputField
+        $box = $field.Box
+        $box.AccessibleName = $Entry.Title
+        $box.Tag = $Entry.Field
+        if ($Entry.Field -ne 'Text') {
+            $box.Font = $fonts.ResultCode
+            $box.ImeMode = [System.Windows.Forms.ImeMode]::Disable
+        }
+        if ($Height -gt 32) {
+            $box.Multiline = $true
+            $box.Parent.Padding = New-Object System.Windows.Forms.Padding(5, 6, 6, 2)
+        }
+        if ($Height -gt 50) {
+            $box.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+            $box.Parent.Padding = New-Object System.Windows.Forms.Padding(5, 6, 1, 2)
+            $box.MaxLength = 0
+        }
+        $field.Frame.SetBounds($Left + $LabelWidth, $Top, $Width, $Height)
+        $box.Add_TextChanged($Changed)
+        $box.Add_KeyDown({
+            param($sender, $eventArgs)
+            # Only a text has lines.
+            if ($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter -and $sender.Tag -ne 'Text') { $eventArgs.SuppressKeyPress = $true }
+            elseif ($eventArgs.Control -and $eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::A) {
+                $sender.SelectAll()
+                $eventArgs.SuppressKeyPress = $true
+            }
+        })
+        $copy = New-SmallButton -Text $T.NumberCopy
+        $copy.AccessibleName = $T.NumberCopy + ' ' + $Entry.Title
+        $copy.Tag = $box
+        $copy.SetBounds($Left + $LabelWidth + $Width + 6, $Top, 62, 32)
+        $copy.Add_Click({ param($sender, $eventArgs) Copy-NumberField -Button $sender })
+        if ($null -ne $Entry.PSObject.Properties['Tip']) {
+            $Tips.SetToolTip($label, $Entry.Tip)
+            $Tips.SetToolTip($box, $Entry.Tip)
+        }
+        $Page.Controls.AddRange([System.Windows.Forms.Control[]]@($label, $field.Frame, $copy))
+        return $box
+    }
+
+    function Set-ChosenButton {
+        # Of a row of buttons, the one that is chosen is white on blue.
+        param($Buttons, $Chosen)
+
+        foreach ($button in $Buttons) {
+            $on = $button.Tag -eq $Chosen
+            $button.BackColor = if ($on) { $theme.Accent } else { $theme.Card }
+            $button.ForeColor = if ($on) { [System.Drawing.Color]::White } else { $theme.Accent }
+            $button.FlatAppearance.BorderColor = if ($on) { $theme.Accent } else { $theme.Border }
+            $button.FlatAppearance.MouseOverBackColor = if ($on) { $theme.AccentDark } else { $theme.AccentSoft }
+        }
+    }
+
+    function New-NumberWindow {
+        # Two pages. A number on the left and its bytes in a message on the right; a text and its bytes.
+        # Every field can be typed in, the others follow.
+        $numberForm = New-Object System.Windows.Forms.Form
+        $numberForm.Text = $T.Number
+        $numberForm.Font = $fonts.Body
+        $numberForm.BackColor = $theme.Page
+        $numberForm.ForeColor = $theme.Text
+        $numberForm.ClientSize = New-Object System.Drawing.Size(852, 488)
+        $numberForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
+        $numberForm.MaximizeBox = $false
+        $numberForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $numberForm.Icon = $form.Icon
+        $tips = New-Object System.Windows.Forms.ToolTip
+        $pages = @{}
+        $notes = @{}
+        $pageButtons = @()
+        foreach ($entry in $T.NumberPages) {
+            $button = New-SmallButton -Text $entry.Title
+            $button.Tag = $entry.Page
+            $button.SetBounds(18 + 92 * $pageButtons.Count, 12, 90, 30)
+            $button.Add_Click({ param($sender, $eventArgs) Show-NumberPage -Page $sender.Tag })
+            $pageButtons += $button
+            $page = New-Object System.Windows.Forms.Panel
+            $page.SetBounds(0, 46, 852, 442)
+            $page.Visible = $false
+            $pages[$entry.Page] = $page
+            $note = New-Object System.Windows.Forms.Label
+            $note.UseMnemonic = $false
+            $page.Controls.Add($note)
+            $notes[$entry.Page] = $note
+        }
+        $numberForm.Controls.AddRange([System.Windows.Forms.Control[]](@($pageButtons) + @($pages.Values)))
+
+        # The number.
+        $page = $pages['Number']
+        $caption = New-Caption -Text $T.NumberSide
+        $caption.SetBounds(18, 8, 476, 20)
+        $page.Controls.Add($caption)
+        $caption = New-Caption -Text $T.NumberBytesSide
+        $caption.SetBounds(512, 8, 322, 20)
+        $page.Controls.Add($caption)
+        $fields = @{}
+        $top = 34
+        foreach ($entry in $T.NumberFields) {
+            $place = @{ Page = $page; Entry = $entry; Tips = $tips; Changed = { param($sender, $eventArgs) Read-NumberField -Field $sender.Tag } }
+            # Eight bytes take two lines of 32 digits.
+            $height = if ($entry.Field -in 'Binary', 'Sign', 'Ones', 'Twos') { 50 } else { 32 }
+            if ($entry.Field -eq 'Little') { $top = 34 }
+            $fields[$entry.Field] = if ($entry.Field -in 'Little', 'Big') { New-ConverterField @place -Left 512 -Top $top -LabelWidth 44 -Width 210 -Height $height }
+                else { New-ConverterField @place -Left 18 -Top $top -LabelWidth 108 -Width 300 -Height $height }
+            $top += $height + 8
+        }
+        $label = New-Object System.Windows.Forms.Label
+        $label.Text = $T.NumberSize
+        $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $label.SetBounds(512, 114, 44, 30)
+        $page.Controls.Add($label)
+        $sizes = @()
+        foreach ($count in 1, 2, 4, 8) {
+            $button = New-SmallButton -Text ($T.NumberSizeUnit -f $count)
+            $button.Tag = $count
+            $button.SetBounds(556 + 70 * $sizes.Count, 114, 68, 30)
+            $button.Add_Click({ param($sender, $eventArgs) Set-NumberSize -Size $sender.Tag })
+            $sizes += $button
+            $page.Controls.Add($button)
+        }
+        $notes['Number'].SetBounds(512, 152, 322, 58)
+        $table = New-Object System.Windows.Forms.Panel
+        $table.SetBounds(512, 212, 322, 212)
+        $doubleBuffered.SetValue($table, $true, $null)
+        $table.Add_Paint($byteTablePaint)
+        $page.Controls.Add($table)
+
+        # The text.
+        $page = $pages['Text']
+        $label = New-Object System.Windows.Forms.Label
+        $label.Text = $T.NumberEncoding
+        $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $label.SetBounds(18, 8, 108, 30)
+        $page.Controls.Add($label)
+        $encodings = @()
+        foreach ($name in 'UTF-8', 'GBK') {
+            $button = New-SmallButton -Text $name
+            $button.Tag = $name
+            $button.SetBounds(126 + 86 * $encodings.Count, 8, 84, 30)
+            $button.Add_Click({ param($sender, $eventArgs) Set-TextEncoding -Encoding $sender.Tag })
+            $encodings += $button
+            $page.Controls.Add($button)
+        }
+        $count = New-Object System.Windows.Forms.Label
+        $count.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $count.ForeColor = $theme.Muted
+        $count.SetBounds(312, 8, 522, 30)
+        $page.Controls.Add($count)
+        $textFields = @{}
+        $top = 50
+        foreach ($entry in $T.NumberTextFields) {
+            $height = if ($entry.Field -eq 'Unicode') { 80 } else { 110 }
+            $textFields[$entry.Field] = New-ConverterField -Page $page -Entry $entry -Left 18 -Top $top -LabelWidth 108 -Width 640 -Height $height -Tips $tips -Changed {
+                param($sender, $eventArgs)
+                Read-TextField -Field $sender.Tag
+            }
+            $top += $height + 8
+        }
+        $notes['Text'].SetBounds(18, 380, 816, 54)
+
+        # "Copied" stands on a button for a moment.
+        $timer = New-Object System.Windows.Forms.Timer
+        $timer.Interval = 1200
+        $timer.Add_Tick({ Clear-NumberCopied })
+        $numberForm.Add_FormClosed({
+            $state.Number.Timer.Dispose()
+            $state.Number.Tips.Dispose()
+            $state.Number = $null
+        })
+        return [pscustomobject]@{
+            Form = $numberForm
+            Page = ''
+            Pages = $pages
+            PageButtons = $pageButtons
+            Notes = $notes
+            Fields = $fields
+            Sizes = $sizes
+            Table = $table
+            Tips = $tips
+            Timer = $timer
+            Copied = $null
+            # The number as bytes, the lowest first; nothing while no field holds one.
+            Bytes = $null
+            # The bytes a number takes at least, as chosen, and those it takes now.
+            Chosen = 2
+            Size = 2
+            # The field typed in last. It also says whether the highest bit is a sign when the size changes.
+            Last = ''
+            Updating = $false
+            TextFields = $textFields
+            Encodings = $encodings
+            Encoding = 'UTF-8'
+            TextLast = ''
+            Count = $count
+        }
+    }
+
+    function Open-NumberWindow {
+        if ($null -eq $state.Number) {
+            $state.Number = New-NumberWindow
+            Show-NumberPage -Page 'Text'
+            Set-ChosenButton -Buttons $state.Number.Encodings -Chosen $state.Number.Encoding
+            Show-NumberPage -Page 'Number'
+            Update-NumberWindow
+        }
+        $window = $state.Number
+        if (-not $window.Form.Visible) {
+            Move-OverToolWindow -Child $window.Form
+            $window.Form.Show()
+            $window.Form.ActiveControl = $window.Fields['Hex']
+        }
+        if ($window.Form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) {
+            $window.Form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        }
+        $window.Form.Activate()
+        Send-RecentTool -Tool 'Number' -Window $window.Form
+    }
+
+    function Show-NumberPage {
+        param([string]$Page)
+
+        $window = $state.Number
+        if ($window.Page -eq $Page) { return }
+        $first = -not $window.Notes[$Page].Text
+        $window.Page = $Page
+        foreach ($name in $window.Pages.Keys) { $window.Pages[$name].Visible = $name -eq $Page }
+        Set-ChosenButton -Buttons $window.PageButtons -Chosen $Page
+        if ($first) { Set-NumberNote }
+        $window.Form.ActiveControl = if ($Page -eq 'Text') { $window.TextFields['Text'] } else { $window.Fields['Hex'] }
+    }
+
+    function Set-NumberNote {
+        # On the page in front: what is wrong, something to know about this number, or else how the page works.
+        param([string]$Problem = '', [string]$Hint = '')
+
+        $window = $state.Number
+        $note = $window.Notes[$window.Page]
+        $note.Text = if ($Problem) { $Problem } elseif ($Hint) { $Hint } else { $T.NumberNotes.($window.Page) }
+        $note.ForeColor = if ($Problem) { $theme.Error } else { $theme.Muted }
+    }
+
+    function Set-ConverterTexts {
+        # Fills the boxes of a page except the one being typed in.
+        param($Boxes, $Texts, [string]$Except)
+
+        $window = $state.Number
+        $window.Updating = $true
+        try {
+            foreach ($name in $Boxes.Keys) {
+                if ($name -ne $Except) { $Boxes[$name].Text = [string]$Texts[$name] }
+            }
+        }
+        finally {
+            $window.Updating = $false
+        }
+    }
+
+    function Update-NumberWindow {
+        # Writes the number into every field except the one being typed in.
+        param([string]$Except = '')
+
+        $window = $state.Number
+        $texts = if ($null -ne $window.Bytes) { ConvertTo-NumberTexts -Bytes $window.Bytes } else { @{} }
+        Set-ConverterTexts -Boxes $window.Fields -Texts $texts -Except $Except
+        if ($null -ne $window.Bytes -and -not $texts['Sign']) { Set-NumberNote -Hint ($T.NumberNoCodes -f $texts['Signed'], $window.Size) }
+        Set-ChosenButton -Buttons $window.Sizes -Chosen $window.Size
+        $window.Table.Tag = $window.Bytes
+        $window.Table.Invalidate()
+    }
+
+    function Read-NumberField {
+        param([string]$Field)
+
+        $window = $state.Number
+        if ($null -eq $window -or $window.Updating) { return }
+        # These say themselves how many bytes they are.
+        $sized = 'Little', 'Big', 'Sign', 'Ones', 'Twos'
+        if ($Field -notin $sized -and $window.Last -in $sized) {
+            # A number typed after some bytes takes as many as they were, or 4 after 3 and 8 after 5.
+            $window.Chosen = @(1, 2, 4, 8 | Where-Object { $_ -ge $window.Size })[0]
+        }
+        $window.Last = $Field
+        $read = ConvertFrom-NumberText -Field $Field -Text $window.Fields[$Field].Text -Size $window.Chosen
+        $window.Bytes = $read.Bytes
+        $window.Size = if ($null -ne $read.Bytes) { $read.Count } else { $window.Chosen }
+        Set-NumberNote -Problem $(if ($read.Problem) { $T.NumberProblems.($read.Problem) -f $read.Count } else { '' })
+        Update-NumberWindow -Except $Field
+    }
+
+    function Set-NumberSize {
+        param([int]$Size)
+
+        $window = $state.Number
+        if ($null -eq $window.Bytes) {
+            $window.Chosen = $Size
+            $window.Size = $Size
+            if ($window.Last) { Read-NumberField -Field $window.Last } else { Update-NumberWindow }
+            return
+        }
+        $resized = Resize-NumberBytes -Bytes $window.Bytes -Size $Size -Signed ($window.Last -in 'Signed', 'Sign', 'Ones', 'Twos')
+        if ($null -eq $resized) {
+            Set-NumberNote -Problem ($T.NumberNoFit -f $Size)
+            return
+        }
+        $window.Bytes = $resized
+        $window.Chosen = $Size
+        $window.Size = $Size
+        Set-NumberNote
+        Update-NumberWindow
+    }
+
+    function Read-TextField {
+        param([string]$Field)
+
+        $window = $state.Number
+        if ($null -eq $window -or $window.Updating) { return }
+        $window.TextLast = $Field
+        $read = ConvertFrom-TextField -Field $Field -Text $window.TextFields[$Field].Text -Encoding $window.Encoding
+        Set-ConverterTexts -Boxes $window.TextFields -Texts (ConvertTo-TextFields -Text $read.Text -Bytes $read.Bytes) -Except $Field
+        $window.Count.Text = if ($null -eq $read.Bytes -or -not $read.Bytes.Length) { '' }
+            else {
+                ($T.NumberTextCount -f (New-Object System.Globalization.StringInfo($read.Text)).LengthInTextElements, $read.Bytes.Length) +
+                    $(if ($read.Padding) { $T.NumberTextPadding -f $read.Padding } else { '' })
+            }
+        Set-NumberNote -Problem $(if ($read.Problem) { $T.NumberProblems.($read.Problem) -f $window.Encoding, $read.Detail } else { '' })
+    }
+
+    function Set-TextEncoding {
+        param([string]$Encoding)
+
+        $window = $state.Number
+        $window.Encoding = $Encoding
+        Set-ChosenButton -Buttons $window.Encodings -Chosen $Encoding
+        if ($window.TextLast) { Read-TextField -Field $window.TextLast }
+    }
+
+    function Copy-NumberField {
+        param($Button)
+
+        $text = $Button.Tag.Text
+        if (-not $text) { return }
+        try {
+            # Another program may hold the clipboard for a moment.
+            [System.Windows.Forms.Clipboard]::SetDataObject($text, $true, 5, 60)
+        }
+        catch {
+            Set-NumberNote -Problem ($T.NumberCopyFailed -f $_.Exception.Message)
+            return
+        }
+        Clear-NumberCopied
+        $Button.Text = $T.NumberCopied
+        $state.Number.Copied = $Button
+        $state.Number.Timer.Start()
+    }
+
+    function Clear-NumberCopied {
+        $window = $state.Number
+        if ($null -eq $window) { return }
+        $window.Timer.Stop()
+        if ($null -ne $window.Copied) { $window.Copied.Text = $T.NumberCopy }
+        $window.Copied = $null
+    }
+
+    function Update-FastStartupTile {
+        param($Power = (Get-FastStartupState), [string]$Hint = '')
+
+        if ($null -eq $state.More) { return }
+        $powerTile = $state.More.Power
+        $powerTile.Tag.On = $Power.Hibernation
+        $powerTile.Tag.Hint = if ($Hint) { $Hint }
+            elseif (-not $Power.Hibernation) { $T.FastStartupOff }
+            elseif ($Power.FastStartup) { $T.FastStartupOn -f $Power.Drive, $Power.Size }
+            else { $T.FastStartupAlone -f $Power.Drive, $Power.Size }
+        $powerTile.Invalidate()
+    }
+
+    function Switch-FastStartup {
+        # Fast startup is a kind of hibernation, so both go off and on together, and the hibernation file with them.
+        $before = Get-FastStartupState
+        $word = if ($before.Hibernation) { 'off' } else { 'on' }
+        Update-FastStartupTile -Power $before -Hint $T.FastStartupAsking
+        $allowed = Invoke-AsAdministrator -Program 'powercfg.exe' -Arguments @('/h', $word)
+        $after = Get-FastStartupState
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($allowed -and $after.Hibernation -eq $before.Hibernation -and $watch.Elapsed.TotalSeconds -lt 5) {
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 100
+            $after = Get-FastStartupState
+        }
+        Update-FastStartupTile -Power $after
+        $box = if ($null -ne $state.More) { $state.More.Result } else { $output.Box }
+        if ($after.Hibernation -eq $before.Hibernation) {
+            if (-not $allowed) {
+                Write-Result -Title $T.FastStartup -Lines @((New-ResultLine -Label $T.LabelResult -Value $T.FastStartupDeclined -Style Muted)) -Success $false -Summary $T.FastStartupDeclined -Word $T.Cancelled -Box $box
+                return
+            }
+            $summary = $T.FastStartupFailed -f $word
+            Write-Result -Title $T.FastStartup -Lines @((New-ResultLine -Label $T.LabelResult -Value $summary -Style Error)) -Success $false -Summary $summary -Box $box
+            return
+        }
+        $lines = New-Object System.Collections.Generic.List[object]
+        if ($after.Hibernation) {
+            $summary = $(if ($after.FastStartup) { $T.FastStartupTurnedOn } else { $T.FastStartupHibernation }) -f $after.Drive, $after.Size
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Strong))
+            if (-not $after.FastStartup) { $lines.Add((New-ResultLine -Label $T.LabelNote -Value $T.FastStartupStillOff)) }
+        }
+        else {
+            $summary = $T.FastStartupTurnedOff -f $before.Drive, $before.Size
+            $lines.Add((New-ResultLine -Label $T.LabelResult -Value $summary -Style Strong))
+            $lines.Add((New-ResultLine -Label $T.LabelNote -Value $T.FastStartupOffNote))
+            $lines.Add((New-ResultLine -Label $T.LabelNote -Value $T.FastStartupBattery))
+        }
+        Write-Result -Title $T.FastStartup -Lines $lines.ToArray() -Success $true -Summary $summary -Box $box
     }
 
     function Invoke-GradleStop {
@@ -1403,6 +2299,8 @@ try {
         # Processes of an Android Studio that runs as administrator refuse to be ended from here (Refused).
         $refused = @()
         foreach ($target in $targets) {
+            # The snapshot may be stale by the time Gradle classification finishes.
+            if (-not (Test-GradleTarget -Target $target)) { continue }
             try { Stop-Process -Id $target.ProcessId -Force -ErrorAction Stop }
             catch { if ($null -ne (Get-Process -Id $target.ProcessId -ErrorAction SilentlyContinue)) { $refused += $target } }
         }
@@ -2198,7 +3096,46 @@ try {
         . (Join-Path $PSScriptRoot 'ai-records.ps1')
         Initialize-AiRecords
         [Codex.AiRecords.AiRecordsWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.AiRecords, 'Codex.DevTools.AiRecords') }
-        Show-AiRecords -Owner $form
+        Send-RecentTool -Tool 'AiRecords' -Window (Show-AiRecords -Owner $form)
+    }
+
+    function Initialize-FileSyncWindow {
+        . (Join-Path $PSScriptRoot 'file-sync.ps1')
+        Initialize-FileSync
+        [Codex.FileSync.FileSyncWindow]::Prepare = { param($window) [Codex.DevTools.TaskbarLook]::Apply($window, $icons.FileSync, 'Codex.DevTools.FileSync') }
+    }
+
+    function Open-FileSync {
+        # Files shared with the other computer: folders to drag files into, and what has come from there.
+        Initialize-FileSyncWindow
+        Send-RecentTool -Tool 'FileSync' -Window ([Codex.FileSync.FileSyncWindow]::Open($form))
+        Set-Status -Text $T.Ready
+    }
+
+    function Add-FileSyncFiles {
+        param([string[]]$Files)
+
+        # Files dropped on the tile go into the folder used last, without the window.
+        Initialize-FileSyncWindow
+        [Codex.FileSync.FileSyncWindow]::Put($form, $Files, [Action[string, bool]]{
+            param($text, $good)
+            Set-Status -Text ($T.FileSync + '  ' + $text) -Kind $(if ($good) { 'Success' } else { 'Failure' })
+        })
+    }
+
+    function Update-FileSyncTile {
+        # The notes backend writes how it stands into a file, and only when that is different.
+        try { $written = [IO.File]::GetLastWriteTimeUtc($fileSyncStatusPath) } catch { return }
+        if ($written -eq $state.FileSyncWritten) { return }
+        $state.FileSyncWritten = $written
+        . (Join-Path $PSScriptRoot 'file-sync.ps1')
+        $status = Read-FileSyncStatus -Path $fileSyncStatusPath
+        $fileSyncTile.Tag.Count = $status.Fresh
+        $fileSyncTile.Tag.Hint = if ($null -ne $status.Up) { $T.FileSyncUp -f $status.Up }
+        elseif ($null -ne $status.Down) { $T.FileSyncDown -f $status.Down }
+        elseif ($status.Fresh -gt 0) { $T.FileSyncFresh -f $status.Fresh }
+        else { $T.FileSyncHint }
+        $fileSyncTile.Invalidate()
     }
 
     function Open-BleAnalyzer {
@@ -2229,7 +3166,7 @@ try {
         # One current project for both windows: a project picked in the analyzer switches this window too.
         [Codex.Ble.AnalyzerWindow]::ProjectChanged = [Action[string]]{ param($key) Set-DevProject -Key $key -FromAnalyzer }
         Sync-BleProjectPackages
-        Show-BleAnalyzer -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings)
+        Send-RecentTool -Tool 'AnalyzeBle' -Window (Show-BleAnalyzer -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings))
     }
 
     function Open-NetLog {
@@ -2260,7 +3197,7 @@ try {
         # A project picked there switches this window and the BLE analyzer too.
         [Codex.NetLog.NetLogWindow]::ProjectChanged = [Action[string]]{ param($key) Set-DevProject -Key $key }
         Sync-BleProjectPackages
-        Show-NetLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings)
+        Send-RecentTool -Tool 'NetLog' -Window (Show-NetLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Lines $Lines -Source $Source -Project (Get-DevProjectKey -Settings $settings))
     }
 
     function Open-CombinedLog {
@@ -2291,7 +3228,7 @@ try {
             else { Open-NetLog -Lines $lines -Source $source }
         }
         Sync-BleProjectPackages
-        Show-CombinedLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Project (Get-DevProjectKey -Settings $settings)
+        Send-RecentTool -Tool 'CombinedLog' -Window (Show-CombinedLog -Owner $form -AdbPath ([string]$state.AdbPath) -Serial $serial -DeviceName $deviceName -Project (Get-DevProjectKey -Settings $settings))
     }
 
     function Open-LogViewer {
@@ -2360,7 +3297,9 @@ try {
     function Enable-ApkDrop {
         param($Control)
 
-        # Dropping an APK anywhere on the window (or on the tool window) picks it for installing.
+        # Dropping an APK anywhere on the window (or on the tool window) picks it for installing. The tile for shared
+        # files takes every file itself.
+        if ([object]::ReferenceEquals($Control, $fileSyncTile)) { return }
         $Control.AllowDrop = $true
         $Control.Add_DragEnter($apkDragEnter)
         $Control.Add_DragDrop($apkDragDrop)
@@ -2587,11 +3526,7 @@ try {
         }
         $window = $state.Install
         if (-not $window.Form.Visible) {
-            # Centred over the tool window, kept on its screen.
-            $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-            $left = [Math]::Max($area.Left, [Math]::Min($form.Left + [int](($form.Width - $window.Form.Width) / 2), $area.Right - $window.Form.Width))
-            $top = [Math]::Max($area.Top, [Math]::Min($form.Top + [int](($form.Height - $window.Form.Height) / 2), $area.Bottom - $window.Form.Height))
-            $window.Form.Location = New-Object System.Drawing.Point($left, $top)
+            Move-OverToolWindow -Child $window.Form
             $window.Form.Show()
             Update-InstallLayout
         }
@@ -3853,11 +4788,7 @@ try {
         }
         $window = $state.Account
         if (-not $window.Form.Visible) {
-            # Centred over the tool window, kept on its screen.
-            $area = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-            $left = [Math]::Max($area.Left, [Math]::Min($form.Left + [int](($form.Width - $window.Form.Width) / 2), $area.Right - $window.Form.Width))
-            $top = [Math]::Max($area.Top, [Math]::Min($form.Top + [int](($form.Height - $window.Form.Height) / 2), $area.Bottom - $window.Form.Height))
-            $window.Form.Location = New-Object System.Drawing.Point($left, $top)
+            Move-OverToolWindow -Child $window.Form
             $window.Form.Show()
             Update-AccountLayout
             $window.Form.ActiveControl = $window.Login
@@ -3868,6 +4799,344 @@ try {
         $window.Form.Activate()
         Update-AccountWindow
     }
+    # ---------------- Remote connection (RustDesk) ----------------
+
+    function Save-RemoteComputers {
+        param([object[]]$Computers = @())
+
+        $settings.RemoteComputers = [object[]]@($Computers)
+        try { Save-DevToolsSettings -Path $settingsPath -Settings $settings }
+        catch {
+            $message = $T.RemoteNotSaved -f $_.Exception.Message
+            Write-Result -Title $T.Remote -Lines @($message) -Success $false -Summary $message
+        }
+        Update-RemoteTile
+    }
+
+    function Get-RemoteLabel {
+        param($Computer)
+
+        if ($Computer.Name) { return $Computer.Name }
+        return (Format-RemoteId -Id $Computer.Id)
+    }
+
+    function Update-RemoteTile {
+        $computers = @($settings.RemoteComputers | Where-Object { $null -ne $_ })
+        $remoteTile.Tag.Hint = switch ($computers.Count) {
+            0 { $T.RemoteHintNone }
+            1 { $(if ($computers[0].Mode -eq 'mstsc') { $T.RemoteHintRdp } else { $T.RemoteHintOne }) -f (Get-RemoteLabel -Computer $computers[0]) }
+            default { $T.RemoteHintMany -f $computers.Count }
+        }
+        $remoteTile.Invalidate()
+    }
+
+    function Import-RemoteShortcuts {
+        # Until a computer has been saved here, those of the RustDesk shortcuts on the desktop are taken over.
+        if ($null -eq $settings.RemoteComputers) {
+            $found = @(Read-RemoteShortcuts)
+            if ($found.Count -gt 0) { Save-RemoteComputers -Computers $found }
+        }
+        Update-RemoteTile
+    }
+
+    function Start-RemoteComputer {
+        param($Computer)
+
+        $program = Find-RustDesk
+        if (-not $program) {
+            Write-Result -Title $T.Remote -Lines @($T.RustDeskMissing) -Success $false -Summary $T.RustDeskMissing
+            return
+        }
+        $label = Get-RemoteLabel -Computer $Computer
+        try {
+            Start-Process -FilePath $program -ArgumentList (ConvertTo-ProcessArgumentString -Arguments (Get-RustDeskArguments -Computer $Computer)) -WorkingDirectory (Split-Path -Parent $program)
+        }
+        catch {
+            $message = $T.RemoteFailed -f $_.Exception.Message
+            Write-Result -Title $T.Remote -Lines @($message) -Success $false -Summary $message
+            return
+        }
+        # Whether the other computer answers is seen in RustDesk's own window, so this is not called a success.
+        $lines = @((New-ResultLine -Label $T.RemoteComputer -Value $label -Style Strong))
+        if ($Computer.Mode -eq 'mstsc') {
+            $summary = $T.RemoteRdpStarted -f $label
+            foreach ($note in $T.RemoteRdpNotes) { $lines += New-ResultLine -Label $T.LabelNote -Value $note }
+        }
+        else {
+            $summary = $T.RemoteStarted -f $label
+            $lines += New-ResultLine -Label $T.LabelNote -Value $T.RemotePassword
+        }
+        Write-Result -Title $T.Remote -Lines $lines -Success $true -Summary $summary -Word $T.RemoteOpened
+    }
+
+    function Connect-RemoteComputer {
+        # One computer is connected to at once, several are offered in a menu, none are asked for.
+        Import-RemoteShortcuts
+        $computers = @($settings.RemoteComputers | Where-Object { $null -ne $_ })
+        if ($computers.Count -eq 0) {
+            if (-not (Open-RemoteSettings -Connect)) { return }
+            $computers = @($settings.RemoteComputers)
+        }
+        if ($computers.Count -eq 1) {
+            Invoke-DevAction -Title $T.Remote -Body { Start-RemoteComputer -Computer $computers[0] }
+            return
+        }
+        if ($null -eq $state.RemoteMenu) {
+            $state.RemoteMenu = New-Object System.Windows.Forms.ContextMenuStrip
+            $state.RemoteMenu.Font = $fonts.Body
+            $state.RemoteMenu.ShowImageMargin = $false
+        }
+        $menu = $state.RemoteMenu
+        $menu.Items.Clear()
+        foreach ($computer in $computers) {
+            $label = Get-RemoteLabel -Computer $computer
+            if ($computer.Mode -eq 'mstsc') { $label = $T.RemoteMenuRdp -f $label }
+            $item = $menu.Items.Add($label.Replace('&', '&&'))
+            $item.Tag = $computer
+            if ($computer.Name) { $item.ShortcutKeyDisplayString = Format-RemoteId -Id $computer.Id }
+            $item.Add_Click({
+                param($sender, $eventArgs)
+                Invoke-DevAction -Title $T.Remote -Body { Start-RemoteComputer -Computer $sender.Tag }
+            })
+        }
+        [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+        $menu.Items.Add($T.RemoteSettings).Add_Click({ [void](Open-RemoteSettings) })
+        $menu.Show($remoteTile, (New-Object System.Drawing.Point(0, $remoteTile.Height)))
+    }
+
+    function Get-RemoteEntryText {
+        # An entry of the settings window, which may still be half typed.
+        param($Entry)
+
+        if ($Entry.Name.Trim()) { return $Entry.Name.Trim() }
+        if ($Entry.Id.Trim()) { return (Format-RemoteId -Id ($Entry.Id -replace '\s', '')) }
+        return $T.RemoteNew
+    }
+
+    function Show-RemoteEntry {
+        param($Editor, [int]$Index)
+
+        # Fills the fields with one entry of the list, without taking that for typing.
+        $Editor.Loading = $true
+        try {
+            $Editor.List.SelectedIndex = $Index
+            $entry = $Editor.Entries[$Index]
+            $Editor.IdBox.Text = $entry.Id
+            $Editor.NameBox.Text = $entry.Name
+            $Editor.RdpBox.Checked = $entry.Mode -eq 'mstsc'
+            $Editor.DeskBox.Checked = -not $Editor.RdpBox.Checked
+            $Editor.ModeNote.Text = if ($Editor.RdpBox.Checked) { $T.RemoteModeRdpNote } else { $T.RemoteModeDeskNote }
+            $Editor.RelayBox.Checked = $entry.Relay
+            $Editor.Problem.Text = ''
+        }
+        finally { $Editor.Loading = $false }
+    }
+
+    function Add-RemoteEntry {
+        param($Editor, [string]$Name = '', [string]$Id = '', [string]$Mode = 'rustdesk', [bool]$Relay = $false)
+
+        $entry = [pscustomobject]@{ Name = $Name; Id = $Id; Mode = $Mode; Relay = $Relay }
+        $Editor.Entries.Add($entry)
+        [void]$Editor.List.Items.Add((Get-RemoteEntryText -Entry $entry))
+    }
+
+    function Update-RemoteEntry {
+        # What is typed goes to the entry chosen in the list, and shows there.
+        param($Editor)
+
+        $index = $Editor.List.SelectedIndex
+        if ($Editor.Loading -or $index -lt 0) { return }
+        $entry = $Editor.Entries[$index]
+        $entry.Id = $Editor.IdBox.Text
+        $entry.Name = $Editor.NameBox.Text
+        $entry.Mode = if ($Editor.RdpBox.Checked) { 'mstsc' } else { 'rustdesk' }
+        $entry.Relay = $Editor.RelayBox.Checked
+        $Editor.ModeNote.Text = if ($Editor.RdpBox.Checked) { $T.RemoteModeRdpNote } else { $T.RemoteModeDeskNote }
+        $Editor.Problem.Text = ''
+        $Editor.Loading = $true
+        try {
+            $Editor.List.Items[$index] = Get-RemoteEntryText -Entry $entry
+            $Editor.List.SelectedIndex = $index
+        }
+        finally { $Editor.Loading = $false }
+    }
+
+    function Save-RemoteEntries {
+        # True when all entries could be saved; the first that could not is shown with the reason.
+        param($Editor)
+
+        $computers = @()
+        for ($index = 0; $index -lt $Editor.Entries.Count; $index++) {
+            $entry = $Editor.Entries[$index]
+            if (-not $entry.Id.Trim() -and -not $entry.Name.Trim()) { continue }
+            $computer = ConvertTo-RemoteComputer -Name $entry.Name -Id $entry.Id -Mode $entry.Mode -Relay $entry.Relay
+            if ($null -eq $computer) {
+                Show-RemoteEntry -Editor $Editor -Index $index
+                $Editor.Problem.Text = if ($entry.Id.Trim()) { $T.RemoteBadId } else { $T.RemoteNoId }
+                [void]$Editor.IdBox.Focus()
+                return $false
+            }
+            $computers += $computer
+        }
+        if ($computers.Count -eq 0 -and $Editor.Connect) {
+            $Editor.Problem.Text = $T.RemoteNoId
+            [void]$Editor.IdBox.Focus()
+            return $false
+        }
+        Save-RemoteComputers -Computers $computers
+        return $true
+    }
+
+    function New-RemoteSettings {
+        param([bool]$Connect)
+
+        $dialog = New-Object System.Windows.Forms.Form
+        $dialog.Text = $T.RemoteSettingsTitle
+        $dialog.Font = $fonts.Body
+        $dialog.BackColor = $theme.Page
+        $dialog.ForeColor = $theme.Text
+        $dialog.Icon = $form.Icon
+        $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $dialog.ShowInTaskbar = $false
+        $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+        $dialog.ClientSize = New-Object System.Drawing.Size(580, 372)
+
+        $help = New-Object System.Windows.Forms.Label
+        $help.Text = $T.RemoteHelp
+        $help.ForeColor = $theme.Muted
+        $help.SetBounds(18, 14, 544, 42)
+
+        $listFrame = New-Object System.Windows.Forms.Panel
+        $listFrame.BackColor = $theme.Border
+        $listFrame.Padding = New-Object System.Windows.Forms.Padding(1)
+        $listFrame.SetBounds(18, 66, 190, 242)
+        $list = New-Object System.Windows.Forms.ListBox
+        $list.BorderStyle = [System.Windows.Forms.BorderStyle]::None
+        $list.IntegralHeight = $false
+        $list.BackColor = $theme.Card
+        $list.ForeColor = $theme.Text
+        $list.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $listFrame.Controls.Add($list)
+        $addButton = New-SmallButton -Text $T.RemoteAdd
+        $addButton.SetBounds(18, 322, 90, 32)
+        $removeButton = New-SmallButton -Text $T.RemoteRemove
+        $removeButton.SetBounds(118, 322, 90, 32)
+
+        $idLabel = New-FieldLabel -Text $T.RemoteId
+        $idLabel.SetBounds(228, 66, 70, 32)
+        $idField = New-InputField
+        $idField.Frame.SetBounds(298, 66, 264, 32)
+        $nameLabel = New-FieldLabel -Text $T.RemoteName
+        $nameLabel.SetBounds(228, 108, 70, 32)
+        $nameField = New-InputField
+        $nameField.Frame.SetBounds(298, 108, 264, 32)
+        $modeLabel = New-FieldLabel -Text $T.RemoteMode
+        $modeLabel.SetBounds(228, 150, 70, 24)
+        $deskBox = New-Object System.Windows.Forms.RadioButton
+        $deskBox.Text = $T.RemoteModeDesk
+        $deskBox.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $deskBox.SetBounds(298, 150, 86, 24)
+        $rdpBox = New-Object System.Windows.Forms.RadioButton
+        $rdpBox.Text = $T.RemoteModeRdp
+        $rdpBox.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $rdpBox.SetBounds(384, 150, 178, 24)
+        $modeNote = New-Object System.Windows.Forms.Label
+        $modeNote.Font = $fonts.TileHint
+        $modeNote.ForeColor = $theme.Muted
+        $modeNote.SetBounds(298, 174, 264, 20)
+        $relay = New-Object System.Windows.Forms.CheckBox
+        $relay.Text = $T.RemoteRelay
+        $relay.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $relay.SetBounds(298, 206, 264, 24)
+        $relayNote = New-Object System.Windows.Forms.Label
+        $relayNote.Text = $T.RemoteRelayNote
+        $relayNote.Font = $fonts.TileHint
+        $relayNote.ForeColor = $theme.Muted
+        $relayNote.SetBounds(298, 230, 264, 20)
+        $problem = New-Object System.Windows.Forms.Label
+        $problem.ForeColor = $theme.Error
+        $problem.SetBounds(228, 262, 334, 46)
+
+        $saveButton = New-PrimaryButton -Text $(if ($Connect) { $T.RemoteSaveConnect } else { $T.RemoteSave })
+        $saveButton.SetBounds(356, 322, 100, 32)
+        $cancelButton = New-SmallButton -Text $T.AccountCancel
+        $cancelButton.SetBounds(466, 322, 96, 32)
+        $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+        $dialog.Controls.AddRange([System.Windows.Forms.Control[]]@($help, $idLabel, $idField.Frame, $nameLabel, $nameField.Frame, $modeLabel, $deskBox, $rdpBox, $modeNote, $relay, $relayNote, $problem, $listFrame, $addButton, $removeButton, $saveButton, $cancelButton))
+        $dialog.AcceptButton = $saveButton
+        $dialog.CancelButton = $cancelButton
+
+        # Entries are copies: nothing changes until they are saved.
+        $editor = [pscustomobject]@{
+            Form = $dialog
+            Entries = (New-Object System.Collections.Generic.List[object])
+            List = $list
+            IdBox = $idField.Box
+            NameBox = $nameField.Box
+            DeskBox = $deskBox
+            RdpBox = $rdpBox
+            ModeNote = $modeNote
+            RelayBox = $relay
+            Problem = $problem
+            Add = $addButton
+            Remove = $removeButton
+            Save = $saveButton
+            Connect = $Connect
+            Loading = $false
+        }
+        foreach ($control in $list, $idField.Box, $nameField.Box, $rdpBox, $relay, $addButton, $removeButton, $saveButton) { $control.Tag = $editor }
+        $list.Add_SelectedIndexChanged({
+            param($sender, $eventArgs)
+            if (-not $sender.Tag.Loading -and $sender.SelectedIndex -ge 0) { Show-RemoteEntry -Editor $sender.Tag -Index $sender.SelectedIndex }
+        })
+        $idField.Box.Add_TextChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        $nameField.Box.Add_TextChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        # One of the two changes with the other, so listening to one is enough.
+        $rdpBox.Add_CheckedChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        $relay.Add_CheckedChanged({ param($sender, $eventArgs) Update-RemoteEntry -Editor $sender.Tag })
+        $addButton.Add_Click({
+            param($sender, $eventArgs)
+            Add-RemoteEntry -Editor $sender.Tag
+            Show-RemoteEntry -Editor $sender.Tag -Index ($sender.Tag.Entries.Count - 1)
+            [void]$sender.Tag.IdBox.Focus()
+        })
+        $removeButton.Add_Click({
+            param($sender, $eventArgs)
+            $editor = $sender.Tag
+            $index = $editor.List.SelectedIndex
+            if ($index -lt 0) { return }
+            $editor.Loading = $true
+            $editor.Entries.RemoveAt($index)
+            $editor.List.Items.RemoveAt($index)
+            # The fields always belong to an entry; an empty one is not saved.
+            if ($editor.Entries.Count -eq 0) { Add-RemoteEntry -Editor $editor }
+            Show-RemoteEntry -Editor $editor -Index ([Math]::Min($index, $editor.Entries.Count - 1))
+        })
+        $saveButton.Add_Click({
+            param($sender, $eventArgs)
+            if (Save-RemoteEntries -Editor $sender.Tag) { $sender.Tag.Form.DialogResult = [System.Windows.Forms.DialogResult]::OK }
+        })
+
+        foreach ($computer in @($settings.RemoteComputers | Where-Object { $null -ne $_ })) {
+            Add-RemoteEntry -Editor $editor -Name $computer.Name -Id (Format-RemoteId -Id $computer.Id) -Mode $computer.Mode -Relay $computer.Relay
+        }
+        if ($editor.Entries.Count -eq 0) { Add-RemoteEntry -Editor $editor }
+        Show-RemoteEntry -Editor $editor -Index 0
+        $dialog.ActiveControl = $idField.Box
+        return $editor
+    }
+
+    function Open-RemoteSettings {
+        # The computers to connect to. True when they were saved.
+        param([switch]$Connect)
+
+        $editor = New-RemoteSettings -Connect ([bool]$Connect)
+        try { return ($editor.Form.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) }
+        finally { $editor.Form.Dispose() }
+    }
+
     # ---------------- Events ----------------
 
     $refreshButton.Add_Click({
@@ -3921,6 +5190,10 @@ try {
     })
     $form.Add_Resize({ Update-MainLayout })
     $form.Add_Shown({
+        if ($Tool) {
+            Open-RecentTool -Tool $Tool
+            return
+        }
         # Started from a toolbar click: come to the front once, then behave like a normal window.
         $form.TopMost = $true
         $form.Activate()
@@ -3937,12 +5210,22 @@ try {
     # everything as it was. It closes for good with Shift held while clicking it, with Alt+F4, with the toolbar's
     # quit item (a named signal, checked a few times a second) and when Windows shuts down.
     $quitSignal = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'Local\CodexDevToolsQuit')
+    # The toolbar signals this one when the window has been tucked away for a while (its menu has the choice).
+    $idleSignal = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'Local\CodexDevToolsIdle')
     $quitTimer = New-Object System.Windows.Forms.Timer
     $quitTimer.Interval = 300
     $quitTimer.Add_Tick({
         if ($quitSignal.WaitOne(0)) {
             $state.Quit = $true
             $form.Close()
+        }
+        elseif ($idleSignal.WaitOne(0) -and $state.Minimized -and -not $state.Busy) {
+            # A log or preview window that is still open keeps the tools running, with its capture.
+            $others = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Visible -and $_ -ne $form })
+            if ($others.Count -eq 0) {
+                $state.Quit = $true
+                $form.Close()
+            }
         }
     })
     $form.Add_Shown({ $quitTimer.Start() })
@@ -3969,26 +5252,55 @@ try {
         }
         $quitTimer.Stop()
         $state.Closing = $true
-        if ($null -ne $state.Viewer) {
-            $state.Viewer.Form.Close()
-        }
-        if ($null -ne $state.Preview) {
-            $state.Preview.Form.Close()
-        }
-        if ($null -ne $state.Tasks) {
-            $state.Tasks.Form.Close()
-        }
-        if ($null -ne $state.Install) {
-            $state.Install.Form.Close()
-        }
-        if ($null -ne $state.Account) {
-            $state.Account.Form.Close()
+        # Every other window stands on its own and would only be cut off: closed, the log tools also stop reading the phone.
+        foreach ($other in @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form })) {
+            $other.Close()
         }
     })
 
     # An APK dropped anywhere on the tool window opens the install window with it.
     Enable-ApkDrop -Control $form
 
+    # Files dropped on their tile are shared with the other computer.
+    $fileSyncDrag = {
+        param($sender, $eventArgs)
+        $fits = $eventArgs.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)
+        $eventArgs.Effect = if ($fits) { [System.Windows.Forms.DragDropEffects]::Copy } else { [System.Windows.Forms.DragDropEffects]::None }
+        $sender.Tag.Over = $fits
+        $sender.Invalidate()
+    }
+    $fileSyncTile.AllowDrop = $true
+    $fileSyncTile.Add_DragEnter($fileSyncDrag)
+    $fileSyncTile.Add_DragLeave({ param($sender, $eventArgs) $sender.Tag.Over = $false; $sender.Invalidate() })
+    $fileSyncTile.Add_DragDrop({
+        param($sender, $eventArgs)
+        $sender.Tag.Over = $false
+        $sender.Invalidate()
+        $state.Dropped = [string[]]@($eventArgs.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))
+        # The program the files come from waits until this ends, so the work begins right after it.
+        [void]$form.BeginInvoke([Action]{
+            $dropped = $state.Dropped
+            $state.Dropped = $null
+            if ($dropped) { Invoke-DevAction -Title $T.FileSync -Body { Add-FileSyncFiles -Files $dropped } }
+        })
+    })
+    $fileSyncStatusPath = Join-Path $(if ($env:TNOTES_DATA) { $env:TNOTES_DATA } else { Join-Path $env:LOCALAPPDATA 'TNotes' }) 'files-status.json'
+    $fileSyncTimer = New-Object System.Windows.Forms.Timer
+    $fileSyncTimer.Interval = 1000
+    $fileSyncTimer.Add_Tick({ if (-not $state.Minimized) { Update-FileSyncTile } })
+    $form.Add_Shown({ $fileSyncTimer.Start() })
+    $form.Add_FormClosed({ $fileSyncTimer.Stop() })
+    Update-FileSyncTile
+
+    if ($null -ne $taskbarLook) {
+        [Codex.DevTools.ToolbarLink]::Listen($form, [Func[bool]]{ [bool]$state.Busy }, [Action[string]]{ param($wanted) Open-RecentTool -Tool $wanted })
+    }
+    if ($Tool) {
+        $form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
+        $state.Minimized = $true
+    }
+
+    Import-RemoteShortcuts
     Update-MainLayout
     $anchorParts = @()
     if ($Anchor -and (Get-Command -Name 'ConvertFrom-TNotesAnchor' -CommandType Function -ErrorAction SilentlyContinue)) {

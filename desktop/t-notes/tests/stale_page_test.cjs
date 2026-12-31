@@ -1,9 +1,9 @@
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const fs=require('node:fs');
 const path=require('node:path');
 const [port,work]=process.argv.slice(2);
 (async()=>{
- const browser=await chromium.launch({headless:true,channel:'chrome'});
+ const browser=await startChrome();
  try {
   const page=await browser.newPage();
   await page.goto('http://127.0.0.1:'+port);

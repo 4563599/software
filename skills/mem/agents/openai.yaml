@@ -1,0 +1,4 @@
+interface:
+  display_name: "备忘录"
+  short_description: "把回答存进随手记的备忘录，或更新已有的一条"
+  default_prompt: "使用 $mem 把上一个回答存进备忘录。"

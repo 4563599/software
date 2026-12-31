@@ -133,7 +133,8 @@ namespace Codex.Toolbar
             }
             var text = new StringBuilder(64);
             InternalGetWindowText(window, text, text.Capacity);
-            if (text.ToString() != Title)
+            // Something not saved is noted behind the name.
+            if (!text.ToString().StartsWith(Title, StringComparison.Ordinal))
             {
                 return IntPtr.Zero;
             }

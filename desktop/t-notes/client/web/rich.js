@@ -5,6 +5,29 @@ let measureCanvas=null;
 // How a link in a record opens: the desktop asks its local backend to use the default browser; elsewhere a new tab.
 let openLinkHandler=href=>window.open(href,'_blank','noopener,noreferrer');
 export function setLinkOpener(handler){openLinkHandler=handler;}
+// A list that draws its rows as far as they are looked at: some at once, more when the end comes near. So it takes no
+// longer with thousands of records than with a few. `scroller` is what scrolls, `ready` finishes rows about to be added.
+export function longList(list,{scroller=list,ready=()=>{}}={}){
+ let rows=[],drawn=0,shown=null,top=0;
+ function more(){
+  const part=document.createDocumentFragment();
+  for(const end=Math.min(drawn+80,rows.length);drawn<end;drawn++)part.append(rows[drawn]());
+  ready(part);list.append(part);
+ }
+ // Draws as far as this place, and a screen beyond what shows there.
+ const reach=place=>{while(drawn<rows.length&&scroller.clientHeight&&scroller.scrollHeight<place+2*scroller.clientHeight+600)more();};
+ scroller.addEventListener('scroll',()=>{top=scroller.scrollTop;reach(top);});
+ return {reach,
+  // `next` holds a function for each row. `shows` says what the list shows: the list keeps its place while that stays the
+  // same and starts from the top when it changes.
+  fill(shows,next){
+   const same=shown===null||shows===shown,before=same&&top?drawn:0;
+   shown=shows;rows=next;drawn=0;list.replaceChildren();
+   if(!same&&top)scroller.scrollTop=top=0;
+   do more();while(drawn<Math.min(before,rows.length));
+  },
+  clear(){rows=[];drawn=top=0;shown=null;list.replaceChildren();}};
+}
 // Web addresses in notes become links (see setLinkOpener for how they open).
 const linkPattern=/(?:https?:\/\/|www\.)[^\s<>"'`，。；、！？（）【】《》「」]+/gi;
 const trailing=/[.,;:!?'"。，；：！？…]+$/u;
@@ -53,12 +76,15 @@ const tableRule=line=>line.includes('|')&&line.includes('-')&&/^[\s|:-]+$/.test(
 const tabCells=line=>/^\S[^\t]*\t/.test(line)?line.split('\t').length:0;
 const splitRow=line=>line.trim().replace(/^\|/,'').replace(/(?<!\\)\|$/,'').split(/(?<!\\)\|/).map(cell=>cell.trim().replace(/\\\|/g,'|'));
 const inlinePattern=/(`+)(.+?)\1(?!`)|\*\*(?=\S)(.+?)\*\*|\[([^\]\n]+)\]\(([^\s)]+)\)|<br\s*\/?>/gi;
-function renderInline(parent,text){
+// Answers in the question bank (bank.js) are Markdown throughout, so there *italics* and ~~struck out~~ count too.
+const fullPattern=new RegExp(inlinePattern.source+String.raw`|(?<![\w*])\*(?=[^\s*])([^*\n]*[^\s*])\*(?![\w*])|~~(?=\S)(.+?)~~`,'gi');
+function renderInline(parent,text,full=false){
  let last=0;
- for(const m of text.matchAll(inlinePattern)){
+ for(const m of text.matchAll(full?fullPattern:inlinePattern)){
   if(m.index>last)appendLinked(parent,text.slice(last,m.index));
   if(m[1]){const code=document.createElement('code');code.className='md-code';code.textContent=m[2].replace(/^ (.+) $/,'$1');parent.append(code);}
-  else if(m[3]){const strong=document.createElement('strong');renderInline(strong,m[3]);parent.append(strong);}
+  else if(m[3]){const strong=document.createElement('strong');renderInline(strong,m[3],full);parent.append(strong);}
+  else if(m[6]||m[7]){const mark=document.createElement(m[6]?'em':'del');renderInline(mark,m[6]||m[7],full);parent.append(mark);}
   // A link to a web page opens in the browser; one to anything else (a local file, as in Codex answers) shows its name,
   // with where it points when the pointer rests on it.
   else if(m[4]){const href=/^https?:\/\//i.test(m[5])&&linkTarget(m[5]);if(href)parent.append(linkElement(m[4],href));else{const name=document.createElement('span');name.className='md-file';name.textContent=m[4];name.title=m[5];parent.append(name);}}
@@ -83,14 +109,14 @@ function cellLineWidth(line){
  return width;
 }
 // Each cell carries its column's name, shown above the value when a narrow window stacks the table into cards.
-function tableBlock(head,rows){
+function tableBlock(head,rows,full=false){
  const wrap=document.createElement('div'),table=document.createElement('table'),thead=document.createElement('thead'),tbody=document.createElement('tbody'),top=document.createElement('tr');
  wrap.className='md-table-wrap';table.className='md-table';
- for(const cell of head){const th=document.createElement('th');renderInline(th,cell);top.append(th);}
+ for(const cell of head){const th=document.createElement('th');renderInline(th,cell,full);top.append(th);}
  thead.append(top);
  for(const row of rows){
   const tr=document.createElement('tr');
-  head.forEach((name,index)=>{const td=document.createElement('td');td.dataset.label=plainText(name);renderInline(td,index===head.length-1?row.slice(index).join(' | '):row[index]||'');tr.append(td);});
+  head.forEach((name,index)=>{const td=document.createElement('td');td.dataset.label=plainText(name);renderInline(td,index===head.length-1?row.slice(index).join(' | '):row[index]||'',full);tr.append(td);});
   tbody.append(tr);
  }
  // Each column's share of the width follows how wide its longest line is (up to 380 px; longer text wraps anyway), so
@@ -100,13 +126,16 @@ function tableBlock(head,rows){
   const lines=[name,...rows.map(row=>row[index]||'')].flatMap(cell=>cell.split(/<br\s*\/?>/i)).map(cellLineWidth);
   return Math.min(380,Math.max(30,...lines))+40;
  }),total=weights.reduce((sum,weight)=>sum+weight,0);table.dataset.width=String(Math.ceil(total+2));
+ // Too much to stand side by side on a phone: there its rows become cards.
+ if(head.length>3||head.length>2&&total>760)table.classList.add('wide');
  for(const weight of weights){const col=document.createElement('col');col.style.width=(weight/total*100).toFixed(1)+'%';colgroup.append(col);}
  table.append(colgroup,thead,tbody);wrap.append(table);return wrap;
 }
-const fenceFormats={json:'json',jsonc:'json',yaml:'yaml',yml:'yaml',ini:'ini',toml:'ini',env:'ini',properties:'ini',xml:'xml',html:'xml',svg:'xml',sh:'shell',bash:'shell',shell:'shell',zsh:'shell',powershell:'powershell',ps1:'powershell',pwsh:'powershell',bat:'bat',cmd:'bat',js:'js',javascript:'js',ts:'js',typescript:'js',jsx:'js',tsx:'js',java:'clike',kotlin:'clike',kt:'clike',kts:'clike',c:'clike',cpp:'clike','c++':'clike',cs:'clike',csharp:'clike',go:'clike',rust:'clike',swift:'clike',dart:'clike',python:'python',py:'python',sql:'sql',css:'css',scss:'css',nginx:'conf',conf:'conf'};
+const fenceFormats={json:'json',jsonc:'json',yaml:'yaml',yml:'yaml',ini:'ini',toml:'ini',env:'ini',properties:'ini',xml:'xml',html:'xml',svg:'xml',sh:'shell',bash:'shell',shell:'shell',zsh:'shell',powershell:'powershell',ps1:'powershell',pwsh:'powershell',bat:'bat',cmd:'bat',js:'js',javascript:'js',ts:'js',typescript:'js',jsx:'js',tsx:'js',java:'java',kotlin:'kotlin',kt:'kotlin',kts:'kotlin',gradle:'kotlin',groovy:'java',c:'clike',cpp:'clike','c++':'clike',cs:'clike',csharp:'clike',go:'clike',rust:'clike',swift:'clike',dart:'clike',python:'python',py:'python',sql:'sql',css:'css',scss:'css',nginx:'conf',conf:'conf'};
+const codeTokens=(code,lang)=>tokenize(code,grammars[fenceFormats[(lang||'').toLowerCase()]]||[]);
 function codeBlock(code,lang){
  const pre=document.createElement('pre');pre.className='md-pre';
- for(const [type,text] of tokenize(code,grammars[fenceFormats[lang.toLowerCase()]]||[])){
+ for(const [type,text] of codeTokens(code,lang)){
   if(!type){pre.append(text);continue;}
   const span=document.createElement('span');span.className='tk-'+type;span.textContent=text;pre.append(span);
  }
@@ -156,7 +185,7 @@ function htmlInline(node){
   if(child.nodeType===3){out+=child.nodeValue.replace(/\s+/g,' ');continue;}
   if(child.nodeType!==1)continue;
   const tag=child.tagName;
-  if(['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','HEAD','TITLE'].includes(tag))continue;
+  if(['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','HEAD','TITLE','BUTTON'].includes(tag))continue;
   if(tag==='BR'){out+='\n';continue;}
   if(blockTags.has(tag)||child.querySelector(blockSelector)){out+='\n'+(blockTags.has(tag)?htmlBlock(child):htmlBlocks(child))+'\n';continue;}
   if(['CODE','KBD','SAMP','TT'].includes(tag)){const code=child.textContent.replace(/\s+/g,' '),ticks=code.includes('`')?'`` ':'`';if(code.trim())out+=ticks+code+[...ticks].reverse().join('');continue;}
@@ -186,12 +215,36 @@ function htmlTable(table){
 function htmlBlock(element){
  const tag=element.tagName;
  if(/^H[1-6]$/.test(tag))return '#'.repeat(Number(tag[1]))+' '+htmlInline(element).trim().replace(/\s*\n\s*/g,' ');
- if(tag==='PRE'){const code=element.querySelector('code'),lang=((code||element).className.match(/(?:language|lang)-([\w+#-]+)/)||[])[1]||'',text=(code||element).textContent.replace(/\n$/,''),fence=text.includes('```')?'~~~':'```';return fence+lang+'\n'+text+'\n'+fence;}
+ if(tag==='PRE'){const code=element.querySelector('code'),lang=((code||element).className.match(/(?:language|lang)-([\w+#-]+)/)||[])[1]||codeLabel(element,code);return fenced((code||element).textContent,lang);}
+ if(tag==='DIV'&&isCodeBox(element))return fenced(boxText(element),'');
  if(tag==='UL'||tag==='OL')return htmlList(element,0);
  if(tag==='TABLE')return htmlTable(element);
  if(tag==='HR')return '---';
  if(tag==='BLOCKQUOTE')return htmlBlocks(element).split('\n').map(line=>'> '+line).join('\n');
  return htmlBlocks(element);
+}
+function fenced(code,lang){const text=code.replace(/\r\n?/g,'\n').replace(/\n$/,''),fence=text.includes('```')?'~~~':'```';return fence+lang+'\n'+text+'\n'+fence;}
+// Some pages put the language's name beside the code inside the block ("java", "Copy code") instead of in a class.
+function codeLabel(pre,code){
+ if(!code)return '';
+ for(const part of pre.querySelectorAll('div,span'))if(!code.contains(part)&&!part.contains(code)){const name=part.textContent.trim().toLowerCase();if(Object.hasOwn(fenceFormats,name))return name;}
+ return '';
+}
+// Code copied from an editor (VS Code, Android Studio) is a box in a fixed-width font with a line per child.
+function isCodeBox(element){
+ const style=element.style;
+ return /^pre/.test(style?.whiteSpace||'')&&/mono|consolas|menlo|courier|cascadia/i.test(style.fontFamily||'')&&!element.querySelector('pre,table,ul,ol,p,h1,h2,h3,h4');
+}
+function boxText(node){
+ let out='';
+ for(const child of node.childNodes){
+  if(child.nodeType===3){out+=child.nodeValue;continue;}
+  if(child.nodeType!==1)continue;
+  if(child.tagName==='BR'){out+='\n';continue;}
+  if(child.tagName==='DIV'){if(out&&!out.endsWith('\n'))out+='\n';out+=boxText(child);if(!out.endsWith('\n')||!child.textContent)out+='\n';continue;}
+  out+=boxText(child);
+ }
+ return out;
 }
 function htmlBlocks(node){
  const parts=[];let line='';
@@ -261,8 +314,12 @@ function words(keywords,literals,{types=false,fold=false}={}){
 const literalWords=wordSet('true false null undefined NaN nil None');
 const jsKeywords=wordSet('const let var function return if else for while do switch case break continue new class extends import export from default async await try catch finally throw typeof instanceof in of this super yield delete void static get set interface type enum implements public private protected readonly as declare namespace abstract keyof satisfies');
 const clikeKeywords=wordSet('abstract as break case catch class const continue data default defer do else enum extends final finally for fun func go goto if implements import in interface internal is lateinit let namespace new object open override package private protected public return sealed static struct super switch this throw throws try typealias using val var void when where while yield chan range select fn impl mut pub mod trait use async await suspend companion init by lazy inline reified vararg operator infix tailrec annotation record');
+const javaKeywords=wordSet('abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package permits private protected public record return sealed short static strictfp super switch synchronized this throw throws transient try var void volatile while yield');
+const kotlinKeywords=wordSet('abstract actual annotation as break by catch class companion const constructor continue crossinline data do else enum expect external final finally for fun get if import in infix init inline inner interface internal is it lateinit noinline object open operator out override package private protected public reified return sealed set super suspend tailrec this throw try typealias val value var vararg when where while');
 const pyKeywords=wordSet('and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self');
 const sqlKeywords=wordSet('SELECT FROM WHERE AND OR NOT INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE ALTER DROP INDEX VIEW JOIN LEFT RIGHT INNER OUTER FULL CROSS ON AS GROUP BY ORDER HAVING LIMIT OFFSET UNION ALL DISTINCT CASE WHEN THEN ELSE END IS LIKE IN BETWEEN EXISTS PRIMARY KEY FOREIGN REFERENCES DEFAULT UNIQUE CHECK CONSTRAINT DATABASE SCHEMA GRANT REVOKE COMMIT ROLLBACK BEGIN TRANSACTION IF DESC ASC WITH RETURNING CASCADE AUTO_INCREMENT INT INTEGER BIGINT SMALLINT VARCHAR CHAR TEXT DATE DATETIME TIMESTAMP BOOLEAN DECIMAL NUMERIC FLOAT DOUBLE REAL SERIAL USE SHOW REPLACE TRUNCATE ADD COLUMN RENAME TO EXPLAIN');
+const codeNumber=String.raw`(?:0[xXbB][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)[fFdDlLuU]*(?![\w.])`;
+const kotlinString=[rule('variable',String.raw`\$\{[^{}\n]*\}|\$[A-Za-z_]\w*`),rule('string',String.raw`(?:[^$\\]|\\[\s\S]|\$(?![A-Za-z_{]))+`),rule('string',String.raw`[\s\S]`)];
 const xmlInside=[rule('tag',String.raw`<[/?!]?[\w:.-]*|[/?]?>`),rule('attr',String.raw`[\w:.-]+(?=\s*=)`),rule('string',String.raw`"[^"]*"|'[^']*'`),rule('punct','='),plainWord];
 const grammars={
  json:[lineComment,blockComment,rule('key',dq+String.raw`(?=\s*:)`),rule('string',dq),rule('literal',String.raw`(?:true|false|null)(?![\w$])`),rule('number',num),rule('punct',String.raw`[{}\[\],:]`),plainWord],
@@ -293,6 +350,11 @@ const grammars={
  js:[lineComment,blockComment,rule('string',dq),rule('string',sq),rule('string',String.raw`\x60(?:[^\x60\\]|\\[\s\S])*\x60`),rule('attr',String.raw`@[\w.]+`),words(jsKeywords,literalWords,{types:true}),rule('number',num)],
  clike:[lineComment,blockComment,rule('string',String.raw`"""[\s\S]*?(?:"""|$)`),rule('string',dq),rule('string',sq),rule('string',String.raw`\x60[^\x60]*\x60`),rule('attr',String.raw`@[\w.]+`),
   words(clikeKeywords,literalWords,{types:true}),rule('number',String.raw`(?:0[xX][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)[fFdDlLuU]*(?![\w.])`)],
+ java:[lineComment,blockComment,rule('string',String.raw`"""[\s\S]*?(?:"""|$)`),rule('string',dq),rule('string',sq),rule('attr',String.raw`@[\w.]+`),
+  words(javaKeywords,literalWords,{types:true}),rule('number',codeNumber)],
+ // What a Kotlin string fills in ("$name", "${user.name}") stands out from the string around it.
+ kotlin:[lineComment,blockComment,{...rule('string',String.raw`"""[\s\S]*?(?:"""|$)`),inside:kotlinString},{...rule('string',dq),inside:kotlinString},rule('string',sq),rule('attr',String.raw`@[\w.]+`),
+  words(kotlinKeywords,literalWords,{types:true}),rule('number',codeNumber)],
  python:[rule('comment','#.*'),rule('string',String.raw`[rRbBuUfF]{0,2}(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|${dq}|${sq})`),rule('attr',String.raw`@[\w.]+`),words(pyKeywords,wordSet('True False None')),rule('number',num)],
  sql:[rule('comment','--.*'),blockComment,rule('string',String.raw`'(?:[^']|'')*'`),rule('key',String.raw`"[^"\n]*"|\x60[^\x60\n]*\x60`),words(sqlKeywords,wordSet('NULL TRUE FALSE'),{fold:true}),rule('number',num)],
  css:[blockComment,rule('string',dq),rule('string',sq),rule('keyword',String.raw`@[\w-]+|!important`),rule('number',String.raw`#[\da-fA-F]{3,8}(?![\w-])`),
@@ -369,4 +431,13 @@ function shortTime(ms){
  return d.getFullYear()===now.getFullYear()?(d.getMonth()+1)+'月'+d.getDate()+'日 '+hm:d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日';
 }
 function promptVariables(template){return [...new Set([...(template||'').matchAll(/\{\{([^{}]+)\}\}/g)].map(m=>m[1]))];}
-export {detectLang,firstLink,formatNames,formatOf,formats,htmlToMarkdown,linkTarget,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,shortTime,tabCells,tabsToMarkdown};
+// The runs of one repeated character in a selected piece of a line, longest first: all of it from two characters on, or
+// the runs of three and more (at most three of them, spaces left out) when the selection holds other characters too.
+function sameRuns(text){
+ text=text.replace(/^[\r\n]+|[\r\n]+$/g,'');if(/[\r\n]/.test(text))return [];
+ const runs=[];
+ for(const char of text){const last=runs.at(-1);if(last?.char===char)last.count++;else runs.push({char,count:1});}
+ if(runs.length===1)return runs[0].count>1?runs:[];
+ return runs.filter(({char,count})=>count>2&&char.trim()).sort((a,b)=>b.count-a.count).slice(0,3);
+}
+export {sameRuns,codeTokens,detectLang,fenceFormats,firstLink,formatNames,formatOf,formats,htmlToMarkdown,linkTarget,pasteRich,plainText,promptVariables,renderCode,renderInline,renderLinked,renderRich,renderSite,richPaste,shortTime,splitRow,tabCells,tableBlock,tableRule,tabsToMarkdown};

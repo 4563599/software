@@ -1,9 +1,9 @@
-const {chromium}=require('playwright');
+const startChrome=require('./start_chrome.cjs');
 const path=require('node:path');
 const [portA,portB,out,phase]=process.argv.slice(2);
 const assert=(condition,message)=>{if(!condition)throw Error(message);};
 (async()=>{
- const browser=await chromium.launch({headless:true,channel:'chrome'});
+ const browser=await startChrome();
  try {
   const contextA=await browser.newContext({viewport:{width:470,height:950}}),contextB=await browser.newContext({viewport:{width:1060,height:950}});
   await contextA.addInitScript(()=>{window.qaClipboard='';Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.qaClipboard=value;},readText:async()=>window.qaClipboard}});});
@@ -15,7 +15,7 @@ const assert=(condition,message)=>{if(!condition)throw Error(message);};
   const row=(p,title)=>p.locator('#recent-list .record').filter({has:p.getByText(title,{exact:true})});
   if(phase==='restart'){
    await b.goto('http://127.0.0.1:'+portB);await visible(b);await syncDone(b);await viewing(b);
-   assert(await b.locator('#record-list .record').count()===4,'Records missing after restarting desktop agent');
+   assert(await b.locator('#recent-list .record').count()===4,'Records missing after restarting desktop agent');
    assert(await b.locator('#master').inputValue()==='','Master password retained in form');
    console.log(JSON.stringify({remember_after_agent_restart:'passed',runtime_errors:errors}));return;
   }

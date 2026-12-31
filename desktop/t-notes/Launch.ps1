@@ -78,7 +78,9 @@ try {
                     try { & $node (Join-Path $client 'browser-prefs.cjs') $browserProfile | Out-Null } catch {}
                 }
                 # --disable-sync: this profile exists only to show the vault; nothing in it belongs in a browser account.
-                $browserArguments = @(('--app=' + $appUrl), '--new-window', ('--user-data-dir="' + $browserProfile + '"'), '--no-first-run', '--no-default-browser-check', '--disable-sync')
+                # AutofillAiWalletPrivatePasses: with a new profile it tries to sign in to Windows with an empty password, and
+                # ten wrong passwords lock the account (https://issues.chromium.org/issues/541310282).
+                $browserArguments = @(('--app=' + $appUrl), '--new-window', ('--user-data-dir="' + $browserProfile + '"'), '--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-features=AutofillAiWalletPrivatePasses')
                 $bounds = @(ConvertFrom-TNotesAnchor -Anchor $Anchor)
                 if ($bounds.Count -eq 4) {
                     # Ask the browser to open above the T button straight away, so the window does not jump there afterwards.

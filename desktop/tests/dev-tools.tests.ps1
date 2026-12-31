@@ -295,6 +295,14 @@ try{
  $defaults=Read-DevToolsSettings -Path $file
  if($defaults.RemoteLogPath -ne '/sdcard/Android/data/com.enplus.caro_sdk/files/BLEBluetoothLog' -or -not $defaults.ExportPath){throw 'Default dev tool settings regressed.'}
  if($defaults.SaveFolder -ne ''){throw 'The save folder must start empty.'}
+ # Screenshots: no files unless that was chosen, then on the desktop or in the chosen folder.
+ if($defaults.ScreenshotSave -isnot [bool] -or $defaults.ScreenshotSave -or $defaults.ScreenshotFolder -ne '' -or (Get-ScreenshotFolder -Settings $defaults) -ne [Environment]::GetFolderPath('Desktop')){throw 'Screenshots must not be saved by default.'}
+ Save-DevToolsSettings -Path $file -Settings ([pscustomobject]@{RemoteLogPath='/sdcard/x';ExportPath='D:\Logs';Serial='';ScreenshotSave=$true;ScreenshotFolder='D:\Pictures\phone'})
+ $shots=Read-DevToolsSettings -Path $file
+ if(-not $shots.ScreenshotSave -or (Get-ScreenshotFolder -Settings $shots) -ne 'D:\Pictures\phone'){throw 'The screenshot settings did not round-trip.'}
+ $shots.ScreenshotSave=$false;Save-DevToolsSettings -Path $file -Settings $shots;$shots=Read-DevToolsSettings -Path $file
+ if($shots.ScreenshotSave -or $shots.ScreenshotFolder -ne 'D:\Pictures\phone'){throw 'The screenshot folder must be remembered while nothing is saved.'}
+ foreach($text in '{"ScreenshotSave":"yes"}','{"ScreenshotSave":1}','{"Serial":"x"}'){[IO.File]::WriteAllText($file,$text);if((Read-DevToolsSettings -Path $file).ScreenshotSave){throw "Settings without a clear choice must not save screenshots: $text"}}
  if($defaults.ApLogPackage -ne 'energy.octopus.installer'){throw 'Default AP log app regressed.'}
  if($defaults.InstallFlags -ne 'r' -or $defaults.ApkFolder -ne ''){throw 'Default install options regressed.'}
  if($defaults.InstallerEnv -ne 'dev' -or $defaults.InstallerEmail -ne '' -or $defaults.InstallerPassword -ne ''){throw 'The account tool must start on dev with no saved account.'}
@@ -931,6 +939,13 @@ try{
   $tagCounts=([Codex.AiRecords.ChatFavorites]::AllTags($again)|ForEach-Object{$_.Key+'='+$_.Value}) -join ','
   if($tagCounts -notmatch '^(流程图=1,解绑=1|解绑=1,流程图=1)$'){throw "AI records: the tag counts are wrong: $tagCounts"}
   if([Codex.AiRecords.ChatFavorites]::Toggle($again,$loaded[2]) -or $loaded[2].Starred -or $loaded[2].Tags.Count -ne 0 -or $again.Items.Count -ne 1){throw 'AI records: unstarring must drop the favorite and its tags.'}
+  # 加入题库: bank.json beside them, read by the notes backend (desktop-rust\notes\src\bank.rs).
+  $picks=[Codex.AiRecords.ChatBank]::Load()
+  if(-not [Codex.AiRecords.ChatBank]::Toggle($picks,$loaded[0]) -or -not [Codex.AiRecords.ChatBank]::Toggle($picks,$loaded[1])){throw 'AI records: a round was not picked for the question bank.'}
+  if([Codex.AiRecords.ChatBank]::Toggle($picks,$loaded[1])){throw 'AI records: picking a round again must take it back.'}
+  $saved=[IO.File]::ReadAllText((Join-Path $env:TNOTES_AI_RECORDS 'bank.json'))|ConvertFrom-Json
+  if(@($saved.Items).Count -ne 1 -or $saved.Items[0].Session -ne 'session-1' -or $saved.Items[0].QuestionTicks -ne $loaded[0].QuestionTicks){throw 'AI records: bank.json does not name the picked round.'}
+  if([Codex.AiRecords.ChatFavorites]::Load().Items.Count -ne 2){throw 'AI records: picks for the question bank must leave the favorites alone.'}
   if(@(Get-ChildItem -LiteralPath $env:TNOTES_AI_RECORDS -Filter '*.tmp').Count -ne 0){throw 'AI records: saving favorites left a temporary file.'}
  }finally{$env:TNOTES_AI_RECORDS=$previousRoot}
 }finally{Remove-Item -LiteralPath $chatDir -Recurse -Force -ErrorAction SilentlyContinue}
@@ -1005,6 +1020,67 @@ $epochParser=New-Object Codex.NetLog.NetLogParser('epoch')
 $epochCalls=New-Object System.Collections.Generic.List[object]
 foreach($line in $epochLines){foreach($call in $epochParser.Feed($line)){if(-not $epochCalls.Contains($call)){$epochCalls.Add($call)}}}
 if($epochCalls.Count -ne 5 -or -not ($epochCalls|Where-Object{$_.State -eq 'Success' -and $_.Response.Url -eq $longUrl})){throw 'Network log: the epoch format was not read the same way.'}
+# HTTP 200 with "result": false is a failure, with the interface's own code; "result": true is not.
+$refused=New-Object Codex.NetLog.Exchange
+$refused.StatusCode=200;$refused.Response=New-Object Codex.NetLog.HttpPart
+$refused.Response.Body='{"result":false,"code":7039,"message":"no"}'
+if($refused.State -ne 'HttpFailure' -or $refused.Refusal -ne '7039' -or -not $refused.Failed){throw 'Network log: "result": false must count as a failure.'}
+$accepted=New-Object Codex.NetLog.Exchange
+$accepted.StatusCode=200;$accepted.Response=New-Object Codex.NetLog.HttpPart
+$accepted.Response.Body='{"result":true,"code":2000,"data":{"result":false}}'
+if($accepted.State -ne 'Success' -or $null -ne $accepted.Refusal){throw 'Network log: "result": true was taken for a failure.'}
+
+# WebSocket log (WSManager through LogUtils): messages paired by msgId, a push cut into two boxes joined, what changed
+# since the push before, connection events, and one time line with the HTTP calls.
+$wsLines=New-Object System.Collections.Generic.List[string]
+function Add-WsBox([string]$Time,[string]$Thread,[string[]]$Text,[switch]$Rest){
+ $head="12-04 $Time  8154  $Thread E WSManager: "
+ $wsLines.Add($head+' ')
+ $wsLines.Add($head+[char]0x250C+($dash*20))
+ if(-not $Rest){$wsLines.Add($head+"$bar main, com.pway.baselibrary.network.webSocket.WSManager.send(WSManager.kt:189)");$wsLines.Add($head+[char]0x251C+([string][char]0x2504*20))}
+ foreach($line in $Text){$wsLines.Add($head+"$bar $line")}
+ $wsLines.Add($head+[char]0x2514+($dash*20))
+}
+function Add-WsReceived([string]$Time,[string]$Json,[int]$Cut=0){
+ $first=if($Cut){$Json.Substring(0,$Cut)}else{$Json}
+ Add-WsBox $Time '400' @('args[0] = WSManager',"args[1] = 客户端收到消息:$first")
+ if($Cut){Add-WsBox $Time '400' @($Json.Substring($Cut)) -Rest}
+}
+Add-WsBox '10:00:00.100' '8154' @('args[0] = WSManager','args[1] = mWbSocketUrl=ws://example.com:54408/')
+Add-WsBox '10:00:00.100' '8154' @('retry connect --> 5')
+Add-WsBox '10:00:00.160' '400' @('args[0] = WSManager','args[1] = 连接成功！')
+Add-WsBox '10:00:01.100' '8154' @('send --> {"actionId":"syncCurrentCp","msgType":"req","msgId":"q1","data":{"cpId":"SN1","connectorNum":1}}')
+Add-WsReceived '10:00:01.150' '{"actionId":"syncCurrentCp","msgType":"resp","msgId":"q1","data":{"cpId":"SN1","status":"Accepted"}}'
+Add-WsReceived '10:00:03.200' '{"actionId":"syncCpInfo","msgType":"req","msgId":"p1","data":{"cpId":"SN1","connectorNum":1,"runStatus":"Charging","chargingData":{"energy":0.10,"soc":0}}}' -Cut 90
+Add-WsBox '10:00:03.205' '8154' @('send --> {"actionId":"syncCpInfo","msgType":"resp","msgId":"p1","data":null}')
+Add-WsReceived '10:00:07.000' '{"actionId":"syncCpInfo","msgType":"req","msgId":"p2","data":{"cpId":"SN1","connectorNum":1,"runStatus":"Preparing","chargingData":{"energy":0.100,"soc":5}}}'
+Add-WsBox '10:00:08.000' '8154' @('isReceivePong : true')
+Add-WsBox '10:00:08.001' '8154' @('send --> {"actionId":"heartBeat","msgType":"req","msgId":"h1","data":null}')
+Add-WsReceived '10:00:08.020' '{"actionId":"heartBeat","msgType":"resp","msgId":"h1","data":null}'
+Add-WsBox '10:00:09.000' '8154' @('send --> {"actionId":"syncCurrentCp","msgType":"req","msgId":"q2","data":{"cpId":"SN1","connectorNum":1}}')
+Add-WsBox '10:00:09.500' '400' @('args[0] = WSManager','args[1] = onFailure！Connection reset')
+Add-WsBox '10:00:20.000' '8154' @('retry connect --> 4')
+Add-WsBox '10:00:20.100' '401' @('args[0] = WSManager','args[1] = 连接成功！')
+Add-WsBox '10:00:30.000' '401' @('args[0] = WSManager','args[1] = onFailure！Socket closed')
+$wsParser=New-Object Codex.NetLog.SocketLogParser('test')
+$wsItems=New-Object System.Collections.Generic.List[object]
+foreach($line in $wsLines){foreach($call in $wsParser.Feed($line)){if(-not $wsItems.Contains($call)){$wsItems.Add($call)}}}
+foreach($call in $wsParser.EndOfLog()){if(-not $wsItems.Contains($call)){$wsItems.Add($call)}}
+$wsNames=($wsItems|ForEach-Object{"$($_.Socket):$($_.Action)"}) -join ','
+if($wsNames -ne 'Link:已连接,Sent:syncCurrentCp,Received:syncCpInfo,Received:syncCpInfo,Sent:heartBeat,Sent:syncCurrentCp,Link:连接断开,Link:已连接,Link:App 断开连接'){throw "WebSocket log: wrong messages: $wsNames"}
+if($wsItems[0].ElapsedMs -ne 60 -or $wsItems[0].Url -ne 'ws://example.com:54408/'){throw 'WebSocket log: the connection lost its time or address.'}
+if($wsItems[1].ElapsedMs -ne 50 -or $wsItems[1].Note -ne 'Accepted' -or $wsItems[1].State -ne 'Success'){throw 'WebSocket log: the answer was not paired by msgId.'}
+if($wsItems[2].Response.Partial -or $null -eq [Codex.NetLog.JsonText]::Parse($wsItems[2].Response.Body) -or $wsItems[2].ElapsedMs -ne 5 -or $null -eq $wsItems[2].Request -or $null -ne $wsItems[2].Changes){throw 'WebSocket log: the push cut into two boxes was not joined and answered.'}
+$wsChanges=($wsItems[3].Changes|ForEach-Object{"$($_.Path) $($_.Old)>$($_.New)"}) -join ','
+if($wsChanges -ne 'runStatus Charging>Preparing,chargingData.soc 0>5'){throw "WebSocket log: wrong changes: $wsChanges"}
+$wsPretty=[Codex.NetLog.JsonText]::Pretty($wsItems[3].Response.Body)
+$wsMarked=($wsItems[3].Marks|ForEach-Object{$wsPretty.Substring($_.Start,$_.Length)}) -join '|'
+if($wsMarked -ne '"runStatus": "Preparing",|"soc": 5'){throw "WebSocket log: the wrong text is marked as changed: $wsMarked"}
+if(-not $wsItems[4].Heartbeat -or $null -eq $wsParser.LastHeartbeat){throw 'WebSocket log: the heartbeat was not recognised.'}
+if($wsItems[5].State -ne 'NoResponse' -or -not $wsItems[5].Failed){throw 'WebSocket log: a message without an answer must count as failed when the connection breaks.'}
+if($wsItems[6].Error -ne 'Connection reset' -or $wsItems[7].Note -ne '第 1 次重试' -or $wsItems[8].Failed -or $wsParser.Connected -ne $false){throw 'WebSocket log: connection events are wrong.'}
+if([Codex.Combined.FlowParser] -as [type] -and [Codex.Combined.FlowParser]::Relevant($wsLines[1])){throw 'WebSocket lines must not reach the combined log.'}
+
 # Search history: newest first, no case-only duplicates, at most 20, kept on disk.
 $netHistory=Join-Path ([IO.Path]::GetTempPath()) ('net-history-'+[guid]::NewGuid().ToString('N')+'.txt')
 [Codex.NetLog.NetLogWindow]::HistoryFile=$netHistory
@@ -1028,6 +1104,7 @@ $netOwner.Show()
 try{
  [Codex.NetLog.NetLogWindow]::Prepare=[Action[System.Windows.Forms.Form]]{param($w) $w.Opacity=0;$w.ShowInTaskbar=$false}
  $netWindow=[Codex.NetLog.NetLogWindow]::Open($netOwner,'','','','evchargo')
+ if($null -ne $netWindow.Owner){throw 'The network log window must stand on its own, not go away with the dev tools.'}
  $netWindow.Location=New-Object System.Drawing.Point(-30000,-30000)
  $netWindow.ImportLog($netLines.ToArray(),'test.log')
  [System.Windows.Forms.Application]::DoEvents()
@@ -1060,6 +1137,32 @@ try{
  $netHits=Find-InCall 'login'
  if($netHits.Count -ne 0 -or $netWindow.GetType().GetField('findCount',$netFlags).GetValue($netWindow).Text.Length -eq 0){throw 'Network log window: a word of another call must not be found in the picked one.'}
  $netFind.Text=''
+ # WebSocket beside HTTP: one time line, newest first, at most a second apart in a row; heartbeats only when asked for.
+ # The column is off when the window opens: calls only, the messages are kept and show as soon as the switch is ticked.
+ $netShowSockets=$netWindow.GetType().GetField('showSockets',$netFlags).GetValue($netWindow)
+ $netWindow.ImportLog($wsLines.ToArray(),'ws.log')
+ if($netShowSockets.Checked -or $netWindow.ShownCalls.Count -ne 5 -or $netWindow.ShownSockets.Count -ne 0 -or $netWindow.ShownRows.Count -ne 5){throw "Network log window: WebSocket messages must stay hidden until asked for, got $($netWindow.ShownSockets.Count) in $($netWindow.ShownRows.Count) rows."}
+ $netShowSockets.Checked=$true
+ if($netWindow.ShownCalls.Count -ne 5 -or $netWindow.ShownSockets.Count -ne 8){throw "Network log window: expected 5 calls and 8 messages, got $($netWindow.ShownCalls.Count) and $($netWindow.ShownSockets.Count)."}
+ $netRows=($netWindow.ShownRows|ForEach-Object{$(if($_.Call){$_.Call.Url -replace '^.*/|\?.*$',''}else{'-'})+'+'+$(if($_.Socket){$_.Socket.Started.ToString('ss.f')}else{'-'})}) -join ' '
+ if($netRows -ne '-+30.0 -+20.0 -+09.5 -+09.0 -+07.0 login+- second+03.2 first+- slow+01.1 items+00.1'){throw "Network log window: the two columns are not on one time line: $netRows"}
+ $netPick=$netWindow.GetType().GetMethod('PickRow',$netFlags)
+ [void]$netPick.Invoke($netWindow,@(4,1))
+ $netResponseView=$netWindow.GetType().GetField('responseView',$netFlags).GetValue($netWindow)
+ $netBody=$netResponseView.GetType().GetField('text',$netFlags).GetValue($netResponseView)
+ if($netSelected.GetValue($netWindow).Note -ne 'Preparing' -or $netBody.Text -notmatch '"runStatus": "Preparing"' -or $netWindow.GetType().GetField('url',$netFlags).GetValue($netWindow).Text -notmatch 'runStatus Charging → Preparing'){throw 'Network log window: the picked push does not show its content and changes.'}
+ [void]$netPick.Invoke($netWindow,@(8,0))
+ if($netSelected.GetValue($netWindow).Url -notlike '*/slow'){throw 'Network log window: a call beside a message could not be picked.'}
+ $netWindow.GetType().GetField('heartbeats',$netFlags).GetValue($netWindow).Checked=$true
+ if($netWindow.ShownSockets.Count -ne 9){throw 'Network log window: the heartbeats do not show when asked for.'}
+ $netWindow.GetType().GetField('heartbeats',$netFlags).GetValue($netWindow).Checked=$false
+ $netWindow.GetType().GetField('failedOnly',$netFlags).GetValue($netWindow).Checked=$true
+ if($netWindow.ShownSockets.Count -ne 2){throw "Network log window: only-failed should leave the break and the unanswered message, got $($netWindow.ShownSockets.Count)."}
+ $netWindow.GetType().GetField('failedOnly',$netFlags).GetValue($netWindow).Checked=$false
+ # Switched off with a message picked: the newest call is shown instead.
+ [void]$netPick.Invoke($netWindow,@(4,1))
+ $netShowSockets.Checked=$false
+ if($netWindow.ShownRows.Count -ne 5 -or $netSelected.GetValue($netWindow) -ne $netWindow.ShownCalls[0]){throw 'Network log window: switching WebSocket off must go back to the newest call.'}
  $netWindow.Close()
 }finally{[Codex.NetLog.NetLogWindow]::Prepare=$null;$netOwner.Close();Remove-Item -LiteralPath $netHistory -ErrorAction SilentlyContinue}
 
@@ -1104,6 +1207,7 @@ $mixOwner.Show()
 try{
  [Codex.Combined.CombinedLogWindow]::Prepare=[Action[System.Windows.Forms.Form]]{param($w) $w.Opacity=0;$w.ShowInTaskbar=$false}
  $mixWindow=[Codex.Combined.CombinedLogWindow]::Open($mixOwner,'','','','octopus')
+ if($null -ne $mixWindow.Owner){throw 'The combined log window must stand on its own.'}
  $mixWindow.Location=New-Object System.Drawing.Point(-30000,-30000)
  $mixWindow.ImportLog($mixLines,'mix.log')
  [System.Windows.Forms.Application]::DoEvents()
@@ -1126,10 +1230,292 @@ try{
  $mixWindow.Close()
 }finally{[Codex.Combined.CombinedLogWindow]::Prepare=$null;$mixOwner.Close()}
 
-# Every text the window uses exists in text.json.
-$text=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json
+# Fast startup: the hibernation file says whether hibernation is on, whatever Windows' own switch says.
+$powerRoot=Join-Path ([IO.Path]::GetTempPath()) ('dev-tools-power-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($powerRoot)
+try{
+ $power=Get-FastStartupState -Root $powerRoot -Boot 1
+ if($power.Hibernation -or $power.FastStartup){throw 'Without the hibernation file fast startup must be off.'}
+ $file=[IO.File]::Create((Join-Path $powerRoot 'hiberfil.sys'));try{$file.SetLength(1288490189)}finally{$file.Dispose()}
+ $power=Get-FastStartupState -Root $powerRoot -Boot 1
+ if(-not $power.Hibernation -or -not $power.FastStartup -or $power.Size -ne '1.2 GB' -or $power.Drive -ne $powerRoot.Substring(0,1)){throw 'The hibernation file and its size must be found.'}
+ $power=Get-FastStartupState -Root $powerRoot -Boot 0
+ if(-not $power.Hibernation -or $power.FastStartup){throw 'Fast startup turned off on its own must leave hibernation on.'}
+ if(-not (Get-FastStartupState -Root $powerRoot -Boot $null).FastStartup){throw 'Fast startup is on unless Windows says otherwise.'}
+}finally{[IO.Directory]::Delete($powerRoot,$true)}
+
+# Remote connection: the IDs that may reach RustDesk's command line, its arguments, and the shortcuts already on the desktop.
+# The IDs here are made up.
+$ids=@(@('123 456 789','123456789'),@(' 1 234 567 890 ','1234567890'),@('１２３４５６７８９','123456789'),@('office-pc','office-pc'),@('192.168.1.20:21118','192.168.1.20:21118'),@('',''),@($null,''),@('1234',''),@('1234567890123',''),@('--password',''),@('123456789 --password x',''),@('123456789"&calc',''),@('a@b?key=c',''))
+foreach($case in $ids){if((ConvertTo-RemoteId -Text $case[0]) -cne $case[1]){throw "Remote ID check regressed: $($case[0])"}}
+if((Format-RemoteId -Id '1234567890') -ne '1 234 567 890' -or (Format-RemoteId -Id '123456789') -ne '123 456 789' -or (Format-RemoteId -Id 'office-pc') -ne 'office-pc'){throw 'Remote IDs must be grouped as RustDesk shows them.'}
+$remote=ConvertTo-RemoteComputer -Name ' Office ' -Id '123 456 789' -Relay $true
+if($remote.Name -ne 'Office' -or ((Get-RustDeskArguments -Computer $remote) -join ' ') -ne '--connect 123456789 --relay'){throw 'RustDesk arguments through the relay regressed.'}
+$remote.Relay=$false
+if(((Get-RustDeskArguments -Computer $remote) -join ' ') -ne '--connect 123456789'){throw 'RustDesk arguments regressed.'}
+$desk=ConvertTo-RemoteComputer -Name 'Office' -Id '123456789' -Mode 'mstsc' -Relay $true
+if(((Get-RustDeskArguments -Computer $desk) -join ' ') -ne '--rdp 123456789 --relay'){throw 'Remote Desktop through RustDesk regressed.'}
+if((ConvertTo-RemoteComputer -Name '' -Id '123456789' -Mode 'other').Mode -ne 'rustdesk' -or $remote.Mode -ne 'rustdesk'){throw 'Without a known way to connect RustDesk itself must be used.'}
+if($null -ne (ConvertTo-RemoteComputer -Name 'Office' -Id '')){throw 'A computer without an ID cannot be connected to.'}
+$links=@(
+ @('RustDesk 远程 office','C:\Apps\rustdesk\rustdesk.exe','--connect 123456789 --relay','office|123456789|True'),
+ @('RustDesk','C:\Apps\RustDesk.exe','--relay --connect "987654321"','|987654321|True'),
+ @('123456789','C:\Apps\rustdesk-1.4.9-x86_64.exe','--connect 123456789 --password secret','|123456789|False'),
+ @('RustDesk','C:\Apps\rustdesk.exe','',''),
+ @('Files','C:\Apps\rustdesk.exe','--file-transfer 123456789',''),
+ @('Other','C:\Apps\other.exe','--connect 123456789','')
+)
+foreach($case in $links){
+ $found=ConvertFrom-RemoteShortcut -Name $case[0] -Target $case[1] -Arguments $case[2]
+ $text=if($null -eq $found){''}else{$found.Name+'|'+$found.Id+'|'+$found.Relay}
+ if($text -ne $case[3]){throw "RustDesk shortcut reading regressed: $($case[0]) -> $text"}
+ if($null -ne $found -and (($found.PSObject.Properties|ForEach-Object Name) -join ',') -ne 'Name,Id,Mode,Relay' -or ($null -ne $found -and $found.Mode -ne 'rustdesk')){throw 'Nothing but name, ID and relay may be taken from a shortcut.'}
+}
+$remoteRoot=Join-Path ([IO.Path]::GetTempPath()) ('dev-tools-remote-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($remoteRoot)
+try{
+ $shell=New-Object -ComObject WScript.Shell
+ foreach($entry in @('RustDesk office','--connect 123456789 --relay'),@('RustDesk second','--connect 123456789'),@('RustDesk','')){
+  $link=$shell.CreateShortcut((Join-Path $remoteRoot ($entry[0]+'.lnk')));$link.TargetPath=Join-Path $remoteRoot 'rustdesk.exe';$link.Arguments=$entry[1];$link.Save()
+ }
+ $found=@(Read-RemoteShortcuts -Folders @($remoteRoot,(Join-Path $remoteRoot 'none'),''))
+ if($found.Count -ne 1 -or $found[0].Name -ne 'office' -or -not $found[0].Relay){throw 'Each computer of the desktop shortcuts must be found once.'}
+ if($null -ne (Find-RustDesk -Folders @('',$remoteRoot))){throw 'RustDesk must not be found where it is not.'}
+ [IO.File]::WriteAllText((Join-Path $remoteRoot 'rustdesk.exe'),'x')
+ if((Find-RustDesk -Folders @('',$remoteRoot)) -ne (Join-Path $remoteRoot 'rustdesk.exe')){throw 'RustDesk was not found in its folder.'}
+ # Saved computers come back; "never set" and "all removed" stay apart, and unusable entries are dropped.
+ $file=Join-Path $remoteRoot 'dev-tools.json'
+ $remoteSettings=Read-DevToolsSettings -Path $file
+ if($null -ne $remoteSettings.RemoteComputers){throw 'No computer may be set at first.'}
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ if($null -ne (Read-DevToolsSettings -Path $file).RemoteComputers){throw 'Unset computers must stay unset.'}
+ $remoteSettings.RemoteComputers=[object[]]@($remote)
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
+ if(@($loaded).Count -ne 1 -or $loaded[0].Name -ne 'Office' -or $loaded[0].Id -ne '123456789' -or $loaded[0].Relay -ne $false){throw 'One computer did not round-trip.'}
+ $remoteSettings.RemoteComputers=[object[]]@($remote,(ConvertTo-RemoteComputer -Name '' -Id '987654321' -Mode 'mstsc' -Relay $true))
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
+ if((@($loaded)|ForEach-Object{$_.Id+$_.Mode+$_.Relay}) -join ',' -ne '123456789rustdeskFalse,987654321mstscTrue'){throw 'Several computers did not round-trip.'}
+ $remoteSettings.RemoteComputers=[object[]]@()
+ Save-DevToolsSettings -Path $file -Settings $remoteSettings
+ $loaded=(Read-DevToolsSettings -Path $file).RemoteComputers
+ if($null -eq $loaded -or $loaded.Count -ne 0){throw 'Removing the last computer must be remembered.'}
+ [IO.File]::WriteAllText($file,'{"Serial":"abc","RemoteComputers":[{"Name":"bad","Id":"--password","Relay":false},{"Name":"good","Id":"123456789","Relay":true}]}')
+ $loaded=Read-DevToolsSettings -Path $file
+ if($loaded.Serial -ne 'abc' -or @($loaded.RemoteComputers).Count -ne 1 -or $loaded.RemoteComputers[0].Name -ne 'good' -or $loaded.RemoteComputers[0].Mode -ne 'rustdesk'){throw 'An unusable ID in the settings must be dropped.'}
+}finally{Remove-Item -LiteralPath $remoteRoot -Recurse -Force -ErrorAction SilentlyContinue}
+
+# File sync: what the notes backend answers becomes words for the table; the number on the button comes from its file.
+. (Join-Path $root 'dev-tools\file-sync.ps1')
+Initialize-FileSync
+$syncJson=@'
+{"version":7,"opened":true,"status":"ok","text":"","root":"E:\\share","folder":"f1","place":"E:\\share\\logs",
+"folders":[{"id":"f1","name":"logs","auto":false,"files":4,"fresh":2},{"id":"f2","name":"docs","auto":true,"files":0,"fresh":0}],
+"rows":[{"key":"a1","name":"net.log","files":1,"size":3984588,"added":1766900000000,"here":"get","percent":null,"text":"","there":"have","locked":false},
+{"key":"photos/","name":"photos","files":12,"size":2147483648,"added":1766900000000,"here":"down","percent":45,"text":"","there":"some","locked":false},
+{"key":"copy-3","name":"a.txt","files":1,"size":12,"added":1766900000000,"here":"copy","percent":null,"text":"","there":"nobody","locked":true},
+{"key":"a2","name":"b.txt","files":1,"size":655360,"added":1766900000000,"here":"fail","percent":null,"text":"disk full","there":"wait","locked":false}],
+"more":0,"fresh":2,"others":[{"name":"HOME","seen":1}],"loose":0,"used":100,"limit":1000,"note":"","notes":0,
+"up":{"files":0,"left":0,"percent":null,"speed":0},"down":{"files":1,"left":1048576,"percent":45,"speed":2048}}
+'@
+$serializer=New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$syncView=[Codex.FileSync.SyncView]::Read($serializer.DeserializeObject($syncJson))
+if($syncView.Open.Hint -ne ('4 '+[char]0x4E2A+' '+[char]0xB7+' '+[string]([char[]](0x9700,0x8981,0x65F6,0x4E0B,0x8F7D) -join '')) -or $syncView.Open.Fresh -ne 2 -or $syncView.Others -ne 1){throw 'File sync: the folder was not read.'}
+$syncRows=$syncView.Rows
+if(-not $syncRows[0].Waits -or $syncRows[0].Moves -or $syncRows[0].IsHere -or -not $syncRows[1].IsFolder -or -not $syncRows[1].Moves -or $syncRows[1].HereText -notmatch ' 45%$' -or -not $syncRows[2].IsCopy -or $syncRows[2].Percent -ne -1 -or -not $syncRows[2].Locked -or $syncRows[3].HereText -ne 'disk full'){throw 'File sync: the state of a file was not read.'}
+$syncSizes=($syncRows|ForEach-Object{[Codex.FileSync.SyncText]::Size($_.Size)}) -join '|'
+if($syncSizes -ne '3.8 MB|2.00 GB|12 B|640 KB'){throw "File sync: sizes are written wrong: $syncSizes"}
+$noon=[datetime]'2026-12-25 12:00:00'
+$syncTimes=(@(0,-3,-200,-1200,-20000,-600000)|ForEach-Object{[Codex.FileSync.SyncText]::When($noon.AddMinutes($_),$noon) -replace '[^\d:\- ]',''}) -join '|'
+if($syncTimes -ne '|3 | 08:40| 16:00|12-11 14:40|2025-11-03'){throw "File sync: times are written wrong: $syncTimes"}
+if([Codex.FileSync.SyncText]::Moving($syncView.Up,$syncView.Down) -notmatch '1 .*1\.0 MB.*2 KB$'){throw 'File sync: what is on its way is not told.'}
+$syncFile=Join-Path ([IO.Path]::GetTempPath()) ('files-status-'+[guid]::NewGuid().ToString('N')+'.json')
+try{
+ if((Read-FileSyncStatus -Path $syncFile).Fresh -ne 0){throw 'File sync: no status file should mean nothing new.'}
+ [IO.File]::WriteAllText($syncFile,'{"down":45,"fresh":3,"opened":true,"up":null}')
+ $syncStatus=Read-FileSyncStatus -Path $syncFile
+ if($syncStatus.Fresh -ne 3 -or $syncStatus.Down -ne 45 -or $null -ne $syncStatus.Up){throw 'File sync: the status for the button was not read.'}
+}finally{Remove-Item -LiteralPath $syncFile -ErrorAction SilentlyContinue}
+# The backend answers in its own words when it refuses, and is not there at all when it does not run.
+$syncListener=New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0);$syncListener.Start();$syncPort=$syncListener.LocalEndpoint.Port;$syncListener.Stop()
+$syncProblem=$null
+try{[void](New-Object Codex.FileSync.SyncClient($syncPort)).View('',0,0)}catch{$syncProblem=$_.Exception.InnerException}
+if($null -eq $syncProblem -or $syncProblem -is [Codex.FileSync.SyncRefusal] -or [Codex.FileSync.SyncClient]::Words($syncProblem) -eq $syncProblem.Message){throw 'File sync: a backend that is not running must be told in plain words.'}
+
+# One that was started again wants its new token, and what it refuses it says itself.
+$syncServer=[powershell]::Create().AddScript({
+ param($listener)
+ $token=1
+ foreach($n in 1..5){
+  $client=$listener.AcceptTcpClient();$stream=$client.GetStream();$buffer=New-Object byte[] 65536;$text=''
+  # The body may come after the head.
+  do{$count=$stream.Read($buffer,0,$buffer.Length);$text+=[Text.Encoding]::UTF8.GetString($buffer,0,$count)}while($count -and ($text -notmatch "`r`n`r`n" -or ($text -match '^POST' -and $text -notmatch '\}$')))
+  $status='200 OK'
+  if($text -match '^GET /api/bootstrap'){$body='{"csrf":"token-'+$token+'"}';$token=2}
+  elseif($text -notmatch 'X-TNotes-CSRF: token-2'){$status='403 Forbidden';$body='{"error":"stale"}'}
+  else{$status='409 Conflict';$body='{"error":"refused '+$(if($text -match '"folder":"f1"'){'f1'})+'"}'}
+  $answer=[Text.Encoding]::UTF8.GetBytes("HTTP/1.1 $status`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body")
+  $stream.Write($answer,0,$answer.Length);$client.Close()
+ }
+})
+$syncListener.Start()
+$syncWork=$syncServer.AddArgument($syncListener).BeginInvoke()
+try{
+ $syncClient=New-Object Codex.FileSync.SyncClient($syncListener.LocalEndpoint.Port)
+ $syncValues=New-Object 'System.Collections.Generic.Dictionary[string,object]';$syncValues['folder']='f1'
+ $syncProblem=$null
+ try{[void]$syncClient.Act('folder/delete',$syncValues)}catch{$syncProblem=$_.Exception.InnerException}
+ if($syncProblem -isnot [Codex.FileSync.SyncRefusal] -or $syncProblem.Message -ne 'refused f1'){throw "File sync: a refusal must be told as the backend says it: $syncProblem"}
+}finally{$syncListener.Stop();$syncServer.Stop();$syncServer.Dispose()}
+
+# The buttons for this computer's own screen; that desktop-screen.exe knows each job is checked with the program.
+$screenTools=@(([IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json).ScreenTools)
+if($screenTools.Count -ne 5){throw "There are five buttons for the screen, not $($screenTools.Count)."}
+foreach($entry in $screenTools){
+ if(-not $entry.Tool -or -not $entry.Title -or -not $entry.Hint -or -not $entry.Tip -or $entry.Glyph -notmatch '^[0-9A-F]{4}$'){throw "The screen button is incomplete: $($entry.Tool)"}
+}
+
+# The round button of the toolbar shows a tool by the name it has everywhere else, each with a picture of its own.
+$recentTexts=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)|ConvertFrom-Json
+$recentTools=@($recentTexts.RecentTools)
+if((@($recentTools|ForEach-Object Key) -join ',') -ne 'Capture,Color,Ruler,Text,Hosts,NetLog,AnalyzeBle,CombinedLog,AiRecords,FileSync,Number,Phone'){throw "The round button of the toolbar knows other tools: $(@($recentTools|ForEach-Object Key) -join ', ')."}
+foreach($entry in $recentTools){
+ $known=@(@($recentTexts.ScreenTools|Where-Object Tool -eq $entry.Key|ForEach-Object Title)+@($recentTexts.PSObject.Properties|Where-Object Name -eq $entry.Key|ForEach-Object Value))[0]
+ if($entry.Key -eq 'Phone'){$known=$entry.Title}
+ if(-not $entry.Title -or $entry.Title -ne $known){throw "The round button calls $($entry.Key) '$($entry.Title)', elsewhere it is '$known'."}
+ if($entry.Glyph -notmatch '^[0-9A-F]{4}$' -or @($entry.Colors|Where-Object{$_ -match '^[0-9A-F]{6}$'}).Count -ne 2){throw "The picture of $($entry.Key) on the round button is incomplete."}
+}
+if(@($recentTools|Group-Object{$_.Colors -join ','}|Where-Object Count -gt 1).Count){throw 'Two tools on the round button have the same colours.'}
+
+# Number converter: what is typed in one field gives the texts of all seven, in the bytes chosen or the next size that holds it.
+$numberShow={param($Field,$Text,$Size)
+ $read=ConvertFrom-NumberText -Field $Field -Text $Text -Size $Size
+ if($read.Problem){return "$($read.Problem):$($read.Count)"}
+ if($null -eq $read.Bytes){return ''}
+ $texts=ConvertTo-NumberTexts -Bytes $read.Bytes
+ return (@('Hex','Unsigned','Signed','Binary','Octal','Little','Big')|ForEach-Object{$texts[$_]}) -join '|'
+}
+$minus200='FF38|65336|-200|1111 1111 0011 1000|177470|38 FF|FF 38'
+$tenThousand='2710|10000|10000|0010 0111 0001 0000|23420|10 27|27 10'
+$allBits='FFFFFFFFFFFFFFFF|18446744073709551615|-1|'+((@('1111')*16) -join ' ')+'|1777777777777777777777|'+((@('FF')*8) -join ' ')+'|'+((@('FF')*8) -join ' ')
+$lowest='8000000000000000|9223372036854775808|-9223372036854775808|1000 '+((@('0000')*15) -join ' ')+'|1000000000000000000000|00 00 00 00 00 00 00 80|80 00 00 00 00 00 00 00'
+foreach($case in @(
+ @('Hex','0x2710',2,$tenThousand),@('Unsigned','10,000',2,$tenThousand),@('Signed','10000',2,$tenThousand),@('Binary','0b10 0111 0001 0000',2,$tenThousand),@('Octal','23420',2,$tenThousand),@('Little','10 27',2,$tenThousand),@('Big','2710',2,$tenThousand),
+ @('Hex','ff38',1,$minus200),@('Signed','-200',1,$minus200),@('Little','38 FF',8,$minus200),@('Little','0x38,0xFF',1,$minus200),@('Little','\x38\xff',1,$minus200),@('Little','[38-ff]',1,$minus200),@('Big','FF:38',1,$minus200),
+ # As a Chinese input method and a web page write them.
+ @('Signed',([string][char]0x2212+[char]0xFF12+'00'),1,$minus200),
+ # The size grows only as far as needed, and the sign needs its own bit.
+ @('Unsigned','255',1,'FF|255|-1|1111 1111|377|FF|FF'),@('Signed','-128',1,'80|128|-128|1000 0000|200|80|80'),@('Signed','128',1,'0080|128|128|0000 0000 1000 0000|200|80 00|00 80'),@('Signed','-129',1,'FF7F|65407|-129|1111 1111 0111 1111|177577|7F FF|FF 7F'),
+ @('Unsigned','65536',2,'00010000|65536|65536|0000 0000 0000 0001 0000 0000 0000 0000|200000|00 00 01 00|00 01 00 00'),@('Hex','5',4,'00000005|5|5|0000 0000 0000 0000 0000 0000 0000 0101|5|05 00 00 00|00 00 00 05'),
+ @('Hex','0',1,'00|0|0|0000 0000|0|00|00'),@('Signed','-0',1,'00|0|0|0000 0000|0|00|00'),@('Little','1 2 3',1,'030201|197121|197121|0000 0011 0000 0010 0000 0001|601001|01 02 03|03 02 01'),
+ @('Unsigned','18446744073709551615',1,$allBits),@('Signed','-1',8,$allBits),@('Binary',('1'*64),1,$allBits),@('Octal','1777777777777777777777',1,$allBits),@('Signed','-9223372036854775808',1,$lowest),@('Hex','00008000000000000000',1,$lowest),
+ @('Unsigned','18446744073709551616',1,'Large:0'),@('Signed','9223372036854775808',1,'Large:0'),@('Signed','-9223372036854775809',1,'Large:0'),@('Hex','10000000000000000',1,'Large:0'),@('Binary',('1'*65),1,'Large:0'),@('Octal','2000000000000000000000',1,'Large:0'),
+ @('Hex','12G',1,'Hex:0'),@('Unsigned','1F',1,'Decimal:0'),@('Signed','1-2',1,'Decimal:0'),@('Binary','102',1,'Binary:0'),@('Octal','8',1,'Octal:0'),@('Unsigned','-5',1,'Negative:0'),@('Hex','-5',1,'Negative:0'),
+ @('Little','38 ZZ',1,'Bytes:0'),@('Little','38F',1,'HalfByte:0'),@('Big','010203040506070809',1,'ManyBytes:9'),
+ @('Hex','',2,''),@('Hex','0x',2,''),@('Signed','-',2,''),@('Little',' ',2,''),@('Big','0x',2,'')
+)){
+ $shown=& $numberShow $case[0] $case[1] $case[2]
+ if($shown -cne $case[3]){throw "Number converter: '$($case[1])' as $($case[0]) in $($case[2]) bytes gave '$shown', not '$($case[3])'."}
+}
+# Sign and magnitude, ones' and two's complement: read from each of the three, in the bytes their digits fill.
+$codeShow={param($Field,$Text,$Size)
+ $read=ConvertFrom-NumberText -Field $Field -Text $Text -Size $Size
+ if($read.Problem){return "$($read.Problem):$($read.Count)"}
+ if($null -eq $read.Bytes){return ''}
+ $texts=ConvertTo-NumberTexts -Bytes $read.Bytes
+ return (@('Signed','Hex','Sign','Ones','Twos')|ForEach-Object{$texts[$_]}) -join '|'
+}
+$codes5='-5|FB|1000 0101|1111 1010|1111 1011'
+$codes200='-200|FF38|1000 0000 1100 1000|1111 1111 0011 0111|1111 1111 0011 1000'
+$codes256='-256|FF00|1000 0001 0000 0000|1111 1110 1111 1111|1111 1111 0000 0000'
+$codesZero='0|00|0000 0000|0000 0000|0000 0000'
+foreach($case in @(
+ @('Signed','-5',1,$codes5),@('Sign','1000 0101',2,$codes5),@('Ones','11111010',8,$codes5),@('Twos','0b1111_1011',4,$codes5),@('Signed','5',1,'5|05|0000 0101|0000 0101|0000 0101'),@('Sign','101',2,'5|05|0000 0101|0000 0101|0000 0101'),
+ @('Signed','-200',2,$codes200),@('Sign','1000000011001000',1,$codes200),@('Ones','1111111100110111',1,$codes200),@('Twos','1111111100111000',1,$codes200),
+ @('Signed','-256',2,$codes256),@('Sign','1000000100000000',1,$codes256),@('Ones','1111111011111111',1,$codes256),
+ # Both have a second way to write zero. The lowest number has neither code.
+ @('Sign','10000000',1,$codesZero),@('Ones','11111111',1,$codesZero),@('Signed','-128',1,'-128|80|||1000 0000'),@('Signed','-128',2,'-128|FF80|1000 0000 1000 0000|1111 1111 0111 1111|1111 1111 1000 0000'),
+ @('Twos',('1'+'0'*63),1,('-9223372036854775808|8000000000000000|||1000 '+((@('0000')*15) -join ' '))),@('Sign',('1'*17),1,'131071|01FFFF|0000 0001 1111 1111 1111 1111|0000 0001 1111 1111 1111 1111|0000 0001 1111 1111 1111 1111'),
+ @('Sign','102',1,'Binary:0'),@('Ones','-1',1,'Binary:0'),@('Twos',('1'*65),1,'Large:0'),@('Sign','',1,'')
+)){
+ $shown=& $codeShow $case[0] $case[1] $case[2]
+ if($shown -cne $case[3]){throw "Number converter: '$($case[1])' as $($case[0]) in $($case[2]) bytes gave '$shown', not '$($case[3])'."}
+}
+# Text converter: text, its bytes and its \u form, each read from the other two. <n> stands for a new line, <0D> for the picture of 0D.
+$textShow={param($Field,$Text,$Encoding)
+ $read=ConvertFrom-TextField -Field $Field -Text $Text -Encoding $Encoding
+ $shown=ConvertTo-TextFields -Text $read.Text -Bytes $read.Bytes
+ $back=[regex]::Replace($shown.Text.Replace("`r`n",'<n>'),'[\u2400-\u2421]',{param($match) '<'+([int]$match.Value[0]-0x2400).ToString('X2')+'>'})
+ return "$back|$($shown.Bytes)|$($shown.Unicode)|$($read.Problem)$($read.Detail)|$($read.Padding)"
+}
+$smile=[char]::ConvertFromUtf32(0x1F600)
+$broken=[string][char]0xFFFD
+$hello='你好 A1|E4 BD A0 E5 A5 BD 20 41 31|\u4f60\u597d A1||0'
+$helloGbk='你好 A1|C4 E3 BA C3 20 41 31|\u4f60\u597d A1||0'
+foreach($case in @(
+ @('Text','你好 A1','UTF-8',$hello),@('Bytes','E4BDA0E5A5BD204131','UTF-8',$hello),@('Unicode','\u4F60\u597d A1','UTF-8',$hello),
+ @('Text','你好 A1','GBK',$helloGbk),@('Bytes','0xC4,0xE3,0xBA,0xC3,0x20,0x41,0x31','GBK',$helloGbk),@('Unicode','你\u597d \u00411','GBK',$helloGbk),
+ @('Text','','UTF-8','||||0'),@('Bytes',' ','GBK','||||0'),
+ # Zeros at the end fill a field up, a zero between is shown.
+ @('Bytes','53 4E 30 31 00 00 00','UTF-8','SN01|53 4E 30 31 00 00 00|SN01||3'),@('Bytes','00','UTF-8','|00|||1'),@('Bytes','41 00 42','UTF-8','A<00>B|41 00 42|A\u0000B||0'),
+ @('Text',('A'+[char]0x2400+'B'),'UTF-8','A<00>B|41 00 42|A\u0000B||0'),@('Text',('A'+[char]0x2421),'UTF-8','A<21>|41 7F|A\u007f||0'),
+ # Enter is 0A; 0D keeps its place.
+ @('Text',"A`r`nB",'UTF-8','A<n>B|41 0A 42|A\u000aB||0'),@('Bytes','41 0D 0A 09 42','UTF-8',"A<0D><n>`tB|41 0D 0A 09 42|A\u000d\u000a\u0009B||0"),@('Text',('A'+[char]0x240D+"`r`n"),'UTF-8','A<0D><n>|41 0D 0A|A\u000d\u000a||0'),
+ @('Text',$smile,'UTF-8',"$smile|F0 9F 98 80|\ud83d\ude00||0"),@('Unicode','\uD83D\uDE00','UTF-8',"$smile|F0 9F 98 80|\ud83d\ude00||0"),@('Text',$smile,'GBK',"$smile||\ud83d\ude00|NoCharacter$smile|0"),
+ @('Text','한','GBK','한||\ud55c|NoCharacter한|0'),
+ # Bytes that are no text, and those that are text in the other encoding.
+ @('Bytes','C4 E3 BA C3','UTF-8',"$($broken*3)|C4 E3 BA C3|\ufffd\ufffd\ufffd|OtherTextGBK|0"),@('Bytes','41 FF','UTF-8',"A$broken|41 FF|A\ufffd|NotTextGBK|0"),@('Bytes','41 FF','GBK',"A$broken|41 FF|A\ufffd|NotTextUTF-8|0"),@('Bytes','E4 BD A0','GBK',"浣$broken|E4 BD A0|\u6d63\ufffd|OtherTextUTF-8|0"),
+ @('Bytes','4','UTF-8','<04>|04|\u0004||0'),@('Bytes','414','UTF-8','|||HalfByte|0'),@('Bytes','4G','UTF-8','|||Bytes|0'),@('Unicode','\u4f6','UTF-8','|||Unicode|0'),
+ # A backslash and a u that were typed as such.
+ @('Text','C:\user \n','UTF-8','C:\user \n|43 3A 5C 75 73 65 72 20 5C 6E|C:\u005cuser \n||0'),@('Unicode','C:\u005cuser \n','UTF-8','C:\user \n|43 3A 5C 75 73 65 72 20 5C 6E|C:\u005cuser \n||0')
+)){
+ $shown=& $textShow $case[0] $case[1] $case[2]
+ if($shown -cne $case[3]){throw "Text converter: '$($case[1])' as $($case[0]) in $($case[2]) gave '$shown', not '$($case[3])'."}
+}
+$half=ConvertFrom-TextField -Field 'Unicode' -Text 'A\ud83d'
+if($half.Problem -ne 'HalfCharacter' -or $null -ne $half.Bytes){throw "Text converter: half a character gave '$($half.Problem)'."}
+$sizes=@(
+ @(@(0x38,0xFF),4,$true,'38 FF FF FF'),@(@(0x38,0xFF),4,$false,'38 FF 00 00'),@(@(0x10,0x27,0,0),2,$false,'10 27'),@(@(0x38,0xFF,0xFF,0xFF),2,$true,'38 FF'),
+ @(@(0x38,0xFF,0xFF,0xFF),2,$false,''),@(@(0x80,0),1,$true,''),@(@(0x80,0),1,$false,'80'),@(@(0x7F,0xFF),1,$true,'')
+)
+foreach($case in $sizes){
+ $resized=Resize-NumberBytes -Bytes ([byte[]]$case[0]) -Size $case[1] -Signed $case[2]
+ $shown=if($null -eq $resized){''}else{($resized|ForEach-Object{$_.ToString('X2')}) -join ' '}
+ if($shown -ne $case[3]){throw "Number converter: $($case[0] -join ',') in $($case[1]) bytes, signed $($case[2]), gave '$shown', not '$($case[3])'."}
+}
+
+# Every text the window uses exists in text.json, once: of two with the same name the later one would replace the other.
+$textSource=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\text.json'),[Text.Encoding]::UTF8)
+$text=$textSource|ConvertFrom-Json
+$twice=@([regex]::Matches($textSource,'(?m)^  "([A-Za-z]+)":')|ForEach-Object{$_.Groups[1].Value}|Group-Object|Where-Object Count -gt 1|ForEach-Object Name)
+if($twice.Count){throw ('Dev tool texts with the same name: '+($twice -join ', '))}
 $source=[IO.File]::ReadAllText((Join-Path $root 'dev-tools\DevTools.ps1'))+[IO.File]::ReadAllText((Join-Path $root 'codex-floating-button.ps1'))
 $missing=@([regex]::Matches($source,'\$(?:T|devToolsText)\.([A-Za-z]+)')|ForEach-Object{$_.Groups[1].Value}|Sort-Object -Unique|Where-Object{$null -eq $text.PSObject.Properties[$_]})
 if($missing.Count){throw ('Missing dev tool texts: '+($missing -join ', '))}
+$numberFields=(@($text.NumberFields)|ForEach-Object Field) -join ','
+if($numberFields -ne 'Hex,Unsigned,Signed,Binary,Octal,Sign,Ones,Twos,Little,Big'){throw "Number converter: the window has the fields $numberFields."}
+$numberProblems=(@($text.NumberProblems.PSObject.Properties)|ForEach-Object Name) -join ','
+if($numberProblems -ne 'Hex,Decimal,Binary,Octal,Negative,Large,Bytes,HalfByte,ManyBytes,Unicode,NotText,OtherText,NoCharacter,HalfCharacter'){throw "Number converter: there are texts for the problems $numberProblems."}
 
-Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records.'
+# Labels keep their smooth edges after the taskbar icons are drawn. GDI+ decides that once for a process, so it takes a new one.
+$smooth=@'
+$ProgressPreference='SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+if(-not [System.Windows.Forms.SystemInformation]::IsFontSmoothingEnabled){'off';exit}
+. '{0}\csharp-loader.ps1'
+Import-CSharp -Name 'Codex.TaskbarLook' -Path '{0}\dev-tools\TaskbarLook.cs.txt' -Reference @('System.dll','System.Windows.Forms.dll','System.Drawing.dll')
+[void][Codex.DevTools.TaskbarLook]::CreateIcon([string][char]0xE90F,[System.Drawing.Color]::Blue,[System.Drawing.Color]::Navy)
+$label=New-Object System.Windows.Forms.Label
+$label.Font=New-Object System.Drawing.Font('Segoe UI',9)
+$label.Text='SOS 2358'
+$label.SetBounds(0,0,90,24)
+$picture=New-Object System.Drawing.Bitmap(90,24)
+$label.DrawToBitmap($picture,$label.Bounds)
+$colours=@(foreach($y in 0..23){foreach($x in 0..89){$picture.GetPixel($x,$y).ToArgb()}})|Sort-Object -Unique
+@($colours).Count
+'@.Replace('{0}',$root.Replace("'","''"))
+$colours=[string](& (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($smooth))))
+if($colours -ne 'off' -and [int]$colours -le 2){throw "Labels lose their smooth edges after the taskbar icons are drawn: $colours colours."}
+
+Write-Output 'PASS: Dev tools parse adb output, pick Gradle processes, check paths, keep settings, prepare remote connections, offer the screen tools, convert numbers and bytes, encrypt installer sign-ins, read BLE logs, network logs and AI conversation records, and show the shared files.'

@@ -141,7 +141,7 @@ namespace Codex.Combined
             window.Location = new Point(area.Left + (area.Width - window.Width) / 2, area.Top + (area.Height - window.Height) / 2);
             Windows[key] = window;
             window.FormClosed += delegate { Windows.Remove(key); };
-            if (owner != null) window.Show(owner); else window.Show();
+            window.Show();
             return window;
         }
 
@@ -569,7 +569,14 @@ namespace Codex.Combined
                 if (known.Add(step)) steps.Add(step);
             }
             // Time first; steps of the same moment in the order their lines came.
-            steps.Sort((a, b) =>
+            int[] order = RustLogs.Available && steps.Count > 1
+                ? RustLogs.Order(steps.Select(s => s.SortTime.Ticks).ToArray(), steps.Select(s => s.Order).ToArray()) : null;
+            if (order != null)
+            {
+                var source = steps.ToArray();
+                for (int i = 0; i < order.Length; i++) steps[i] = source[order[i]];
+            }
+            else steps.Sort((a, b) =>
             {
                 int byTime = a.SortTime.CompareTo(b.SortTime);
                 return byTime != 0 ? byTime : a.Order.CompareTo(b.Order);

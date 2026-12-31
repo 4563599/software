@@ -45,6 +45,7 @@ h1,h2,p{margin:0}
 .tab-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .tab-title h1{font-size:28px;font-weight:700;line-height:1.25}
 .tab-title-row{flex-direction:row;align-items:baseline;gap:10px}
+.parts.bank-segment{width:max-content;margin:0 0 4px -4px}.parts.bank-segment button{min-height:38px;padding:0 17px;font-size:16px}
 .sync-line{font-size:12px;color:var(--muted)}.sync-line.error{color:var(--danger)}
 .search{display:flex;align-items:center;gap:8px;height:44px;margin:12px 16px 0 20px;padding:0 14px;border-radius:12px;background:var(--soft);color:var(--muted)}
 .search input{flex:1;min-width:0;border:0;background:transparent;font-size:16px;color:var(--text);outline:none;-webkit-appearance:none;appearance:none}
@@ -54,6 +55,30 @@ h1,h2,p{margin:0}
 .chip.active{background:var(--text);color:#fff;font-weight:600}
 .chip small{color:var(--muted);font-size:12px;margin-left:4px}.chip.active small{color:#cfd6db}
 .chip.danger{background:#fff;border:1px solid #f0caca;color:var(--danger)}
+/* 备忘录 in folders: which one is shown, a tap opens the drawer with all of them. */
+.memo-folders{display:flex;align-items:center;gap:4px;padding:0 12px 4px 20px}.memo-folders[hidden]{display:none}.memo-folders .text{flex:none;font-size:13px}
+.memo-at{display:flex;align-items:center;gap:7px;min-width:0;min-height:40px;padding:0 10px;border:0;border-radius:12px;background:var(--tint);color:var(--accent-dark);font-size:14px;font-weight:600}.memo-path{display:flex;min-width:0}.memo-path>*{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre}.memo-path i{flex-shrink:9999;font-style:normal;font-weight:400}.memo-at svg{flex:none;width:17px;height:17px}.memo-at svg:last-child{width:15px;height:15px}
+#open-folders{margin-left:-12px}#open-folders svg,.drawer-head svg{width:22px;height:22px}
+/* The folders beside the page: a third of the screen at the left, pulled out and pushed back with a finger. The list, or
+   the record that is open, keeps the rest of the width and stays in use. Up and down still scrolls;
+   what scrolls has to say so itself. */
+#tab-records,.drawer,.drawer-list{touch-action:pan-y}.sheet-body{touch-action:pan-y pinch-zoom}
+:root{--beside:clamp(116px,33.34vw,300px)}
+.drawer{position:fixed;top:0;bottom:var(--tabbar);left:0;z-index:25;width:var(--beside);display:flex;flex-direction:column;border-right:1px solid var(--border);background:#f7f8fa;transform:translateX(-100%);transition:transform .22s cubic-bezier(.2,.8,.2,1);user-select:none;-webkit-user-select:none}
+.drawer.show{transform:none}.drawer.dragging{transition:none}body:has(#sheet-layer:not([hidden])) .drawer{bottom:0}
+.beside #tab-records{padding-left:var(--beside)}.beside .sheet-layer{left:var(--beside)}
+.beside .tab-head{padding-left:14px;padding-right:8px}.beside #open-folders{display:none}.beside .tab-title h1{font-size:24px;white-space:nowrap}.beside #sync-line{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.beside .row-main{gap:9px;padding-left:12px;padding-right:6px}.beside .sheet-body{padding-inline:14px}.beside .sheet-actions{gap:5px;padding-inline:8px}
+.drawer-head{flex:none;display:flex;align-items:center;justify-content:space-between;padding:calc(14px + env(safe-area-inset-top,0px)) 4px 4px}.drawer-head .round{width:36px}.drawer-head .round:only-child{margin-left:auto}
+.drawer-list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 4px calc(16px + var(--safe-bottom))}.drawer-list hr{margin:6px 8px;border:0;border-top:1px solid var(--border)}
+.drawer-row{display:flex;align-items:center;min-width:0;border-radius:10px;padding-left:calc(min(var(--depth,0),5)*9px)}.drawer-row.active{background:#e2ebfe}
+.drawer-row button{border:0;background:transparent;color:var(--text)}.drawer-row svg{flex:none;width:17px;height:17px;color:var(--muted)}
+.drawer-fold{flex:none;align-self:stretch;width:24px;min-height:44px;padding:0;display:grid;place-items:center}.drawer-row .drawer-fold svg{width:15px;height:15px;transition:transform .15s ease}.drawer-fold[aria-expanded=true] svg{transform:rotate(90deg)}
+.drawer-name{flex:1;min-width:0;min-height:44px;padding:6px 6px 6px 0;display:flex;align-items:center;gap:5px;font-size:14.5px;line-height:1.35;text-align:left}.drawer-name:first-child{padding-left:9px}
+.drawer-name span{flex:1;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}.drawer-name small{color:var(--muted);font-size:12px}
+.drawer-row.active .drawer-name{color:var(--accent-dark);font-weight:600}.drawer-row.active :is(svg,small){color:var(--accent)}
+.drawer-more{flex:none;align-self:stretch;width:30px;min-height:44px;padding:0;display:grid;place-items:center}.drawer-hint{margin:10px 8px;font-size:13px;line-height:1.7;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){.drawer,.drawer-fold svg{transition:none}}
+.folder-field{width:100%;min-height:46px;padding:11px 12px;border:1px solid var(--border);border-radius:12px;background:#fff;font-size:16px;text-align:left;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #todo-chips .chip.active{background:var(--tint);color:var(--accent-dark)}#todo-chips .chip.active small{color:var(--accent)}
 
 /* Lists: each row slides left to show pin and delete */
@@ -68,7 +93,7 @@ h1,h2,p{margin:0}
 .row-main{position:relative;z-index:1;display:flex;align-items:flex-start;gap:12px;padding:14px 12px 14px 20px;background:#fff;touch-action:pan-y;transition:transform .22s ease;will-change:transform;user-select:none;-webkit-user-select:none}
 .row.dragging .row-main{transition:none}
 .mark{flex:none;width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-size:13px;font-weight:700}
-.mark.note{background:#e8effe;color:#1d4ed8}.mark.prompt{background:#f1ebfe;color:#6d28d9}.mark.password{background:#fdf1e3;color:#b45309}.mark.config{background:#e9edf2;color:#334155}.mark.todo{background:#dcfce7;color:#166534}
+.mark.note{background:#e8effe;color:#1d4ed8}.mark.prompt{background:#f1ebfe;color:#6d28d9}.mark.password{background:#fdf1e3;color:#b45309}.mark.config{background:#e9edf2;color:#334155}.mark.todo{background:#dcfce7;color:#166534}.mark:is(.question,.page){background:var(--tint);color:var(--accent)}
 .row-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .row-title{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:600;min-width:0}
 .row-title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -92,8 +117,8 @@ h1,h2,p{margin:0}
 .tag-picks{display:flex;flex-wrap:wrap;gap:6px;padding:4px 12px 4px 40px}
 .tag-picks button{height:30px;padding:0 10px;border:0;border-radius:15px;background:var(--soft);font-size:13px}
 .todo-add-foot{display:flex;justify-content:flex-end;padding:0 10px 10px}
-.check{flex:none;width:44px;height:44px;margin:-6px 0 -6px -12px;border:0;border-radius:22px;background:transparent;color:#8a959c;display:grid;place-items:center}
-.check svg{width:23px;height:23px}.check.on{color:var(--accent)}
+button.check{flex:none;width:44px;height:44px;margin:-6px 0 -6px -12px;border:0;border-radius:22px;background:transparent;color:#8a959c;display:grid;place-items:center}
+button.check svg{width:23px;height:23px}button.check.on{color:var(--accent)}
 .row.done .row-title span{text-decoration:line-through;color:var(--muted);font-weight:500}
 .row.todo .row-title{font-weight:500}
 .done-head{display:flex;align-items:center;justify-content:space-between;padding:4px 10px 4px 12px;border-bottom:1px solid var(--line)}
@@ -115,10 +140,61 @@ h1,h2,p{margin:0}
 .log-row.done span{color:var(--muted);text-decoration:line-through}.log-row small{color:#2f7d32;font-size:12px}
 
 /* Bottom tab bar */
-.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;height:var(--tabbar);padding:6px 8px var(--safe-bottom);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--border);background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
-.tab-btn{position:relative;border:0;background:transparent;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;height:var(--tabbar);padding:6px 4px var(--safe-bottom);display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-top:1px solid var(--border);background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.tab-btn{position:relative;min-width:0;padding:0;border:0;background:transparent;color:var(--muted);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
 .tab-btn.active{color:var(--accent);font-weight:600}
 .tab-icon svg{width:24px;height:24px}
+
+/* stocker: stack related fields so the reason stays on screen in portrait. */
+#stock-days:empty{display:none}
+#stock-live{margin:4px 12px 18px;font-variant-numeric:tabular-nums}
+#stock-live .st-section{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:7px;row-gap:3px;margin:0 2px 8px}
+#stock-live h2{margin:0}
+#stock-live section+section{margin-top:20px}
+#stock-live .st-barefoot h2{color:#7139ad;font-weight:700}
+#stock-live .st-center-rule{margin:0 2px 8px;color:var(--muted);font-size:12px;line-height:1.5}
+#stock-live .st-center-rule b{color:#66378d}
+#stock-live .st-criteria,#stock-live .st-total,#stock-live .st-updated{font-size:12px;color:var(--muted)}
+#stock-live .st-criteria{color:#405779;margin-left:auto}
+#stock-live .st-updated{flex-basis:100%}
+#stock-live .st-empty{padding:12px;background:var(--soft);color:var(--muted);font-size:13px;text-align:center}
+#stock-live th[aria-sort]{background:#e9eff8;color:#253e69}
+#stock-live tr>:nth-child(2){text-align:center;width:24%}
+#stock-live tr>:nth-child(3){text-align:right;width:21%}
+#stock-days .chip.active{background:var(--tint);color:var(--accent-dark)}
+#stock-days .chip.active small{color:inherit}
+#stock-tools{display:flex;gap:8px;margin:2px 14px 16px}
+#stock-tools .search{margin:0;flex:1;min-width:0;padding:0 10px}
+#stock-tools input{font-size:16px}
+#stock-tools input::placeholder{font-size:13px}
+#stock-sector{min-width:0;width:30%;max-width:180px;background:var(--soft);border:0;border-radius:8px;font-size:13px;padding:0 6px}
+#stock-tables{padding:0 12px;font-variant-numeric:tabular-nums}
+.stock-group{margin-top:20px}
+.stock-group h2{display:flex;align-items:baseline;gap:8px;margin:0 2px 8px;font-size:17px;overflow-wrap:anywhere}
+.stock-group small{color:var(--muted);font-size:12px;font-weight:400;white-space:nowrap}
+.stock-reason,.stock-empty{margin:0 2px 10px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.stock-empty{background:var(--soft);text-align:center;padding:12px}
+.stock-group table{border-collapse:collapse;table-layout:fixed;width:100%;font-size:13px;line-height:1.45}
+.stock-group th,.stock-group td{border:1px solid var(--border);padding:8px 5px;overflow-wrap:anywhere;text-align:left}
+.stock-group th{background:var(--soft);font-size:12px;font-weight:600}
+.stock-group :is(th,td):first-child{width:22%}
+.stock-group :is(th,td):nth-child(2){width:21%;text-align:right}
+.stock-group :is(th,td):nth-child(3){width:21%;text-align:center}
+.stock-group td small{display:block;margin-top:2px;font-size:11px}
+.stock-group tr[data-stock-code]{cursor:pointer;touch-action:manipulation}
+.stock-group tr.is-kline-open td{background:var(--tint);border-color:#c2d4f4}
+.stock-group tr.is-kline-open td:first-child{box-shadow:inset 3px 0 var(--accent)}
+#stock-kline{position:fixed;z-index:9;left:50%;transform:translateX(-50%);padding:2px;border:1px solid #aebed2;border-radius:5px;background:#fff;box-shadow:0 4px 18px #17202629;cursor:pointer}
+#stock-kline img{display:block;width:100%;height:auto;aspect-ratio:auto 520/365;object-fit:contain}
+#stock-kline span{display:grid;place-items:center;aspect-ratio:520/365;color:var(--muted);font-size:13px}
+#stock-kline span:empty{display:none}
+@media(max-width:360px){
+ #stock-live{margin-inline:6px}
+ #stock-tables{padding:0 6px}
+ #stock-tools{margin-inline:6px}
+ .stock-group th,.stock-group td{padding:7px 3px;font-size:12px}
+ .stock-group th{font-size:11px}
+}
 .badge{position:absolute;top:2px;left:50%;margin-left:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger-strong);color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center}
 .dot{position:absolute;top:6px;left:50%;margin-left:8px;width:8px;height:8px;border-radius:4px;background:var(--danger-strong)}
 
@@ -134,22 +210,28 @@ h1,h2,p{margin:0}
 .sheet-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 20px 16px;overscroll-behavior:contain}
 .sheet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);touch-action:none}
 .kind-chip{padding:2px 9px;border-radius:9px;font-size:12px;font-weight:600}
-.kind-chip.note{background:#e8effe;color:#1d4ed8}.kind-chip.prompt{background:#f1ebfe;color:#6d28d9}.kind-chip.password{background:#fdf1e3;color:#b45309}.kind-chip.config{background:#e9edf2;color:#334155}.kind-chip.todo{background:#dcfce7;color:#166534}
+.kind-chip.note{background:#e8effe;color:#1d4ed8}.kind-chip.prompt{background:#f1ebfe;color:#6d28d9}.kind-chip.password{background:#fdf1e3;color:#b45309}.kind-chip.config{background:#e9edf2;color:#334155}.kind-chip.todo{background:#dcfce7;color:#166534}.kind-chip:is(.question,.page){background:var(--tint);color:var(--accent)}
 .sheet-title{margin:8px 0 6px;font-size:22px;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
 .sheet-title.done{text-decoration:line-through;color:var(--muted)}
 .sheet-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;font-size:12px;color:var(--muted)}
 .sheet-meta .tag{padding:1px 9px;border-radius:10px;background:var(--tint);color:var(--accent-dark)}
-.sheet-actions{flex:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:10px 16px calc(12px + var(--safe-bottom));border-top:1px solid var(--border);background:#fff}
+.sheet-actions{flex:none;display:grid;grid-template-columns:repeat(var(--buttons,4),minmax(0,1fr));gap:8px;padding:10px 16px calc(12px + var(--safe-bottom));border-top:1px solid var(--border);background:#fff}
 .sheet-actions button{min-height:52px;border:1px solid var(--border);border-radius:12px;background:#fff;font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
 .sheet-actions button.main{border-color:#c7d7fb;background:var(--tint);color:var(--accent-dark);font-weight:600}
 .sheet-actions button.danger{border-color:#f0caca;color:var(--danger)}
 .sheet-actions button.on{border-color:#c7d7fb;background:var(--tint);color:var(--accent-dark)}
 .sheet-actions.single{grid-template-columns:1fr}
-/* The text of a note, prompt or to-do on a soft card; at the end of the sheet it fills the space down to the buttons,
-   so a short note still reads as a page rather than one line on white. */
-.note-card{flex:none;padding:14px 16px;border-radius:16px;background:#f7f8fa}
+/* 导出: the panel, and the paper a record is drawn on for a file (export.js), which stands outside the screen. On paper
+   nothing scrolls, so code goes on in the next line. */
+.export-panel .export-forms{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;border-radius:12px;background:var(--soft)}.export-forms button{min-height:40px;border:0;border-radius:9px;background:transparent;color:var(--muted);font-size:15px}.export-forms button[aria-pressed=true]{background:#fff;color:var(--accent-dark);font-weight:600;box-shadow:0 1px 3px #0000001f}
+.export-look{height:min(34vh,280px);margin:14px 0 8px;overflow:hidden;border:1px solid var(--border);border-radius:10px;background:#fff}.export-look img{display:block;width:100%}.export-look pre{margin:0;padding:12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.export-state{font-size:13px;text-align:center;color:var(--muted)}.export-secret{margin-top:10px;padding:9px 12px;border-radius:10px;background:#fff6e5;color:#7a4b00;font-size:13px;line-height:1.6}
+.export-buttons{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.export-panel .export-buttons button{min-height:46px;border-radius:12px;font-size:15px}.export-save{border:1px solid var(--border);background:#fff}.export-buttons button:disabled{opacity:.5}
+.export{position:absolute;left:-20000px;top:0;padding:4px 14px 22px;background:#fff;color:var(--text);font-size:15px;line-height:1.5;-webkit-text-size-adjust:100%;text-size-adjust:100%}.export-title{margin:0 0 18px;padding-top:12px;font-size:25px;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.export :is(.bank-pre,.md-pre,.code,.nb-code pre){white-space:pre-wrap;overflow:visible;overflow-wrap:anywhere;max-height:none}.export :is(.md-table-wrap,.code-box){overflow:visible}
+/* The text of a note, prompt or to-do, over the whole width: tables and code are boxes of their own in it. */
+.note-card{flex:none;padding-top:16px;border-top:1px solid var(--line)}
 .note-card:last-child{flex-grow:1}
-.note-card .md-table tr,.note-card .md-table td{background:#fff}
 @media (min-width:720px){.sheet{margin:0 auto;max-width:680px}}
 .secret-field{display:flex;align-items:center;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
 .secret-field>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
@@ -174,12 +256,17 @@ h1,h2,p{margin:0}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .toast.error{background:var(--danger)}
 
-/* Rich text in records (shared with the desktop, rich.js): tables, code, headings, rules, links. On a phone a table
-   becomes cards: the first cell as the heading, the others under the names of their columns. */
-.rich{font-size:16px;line-height:1.8;overflow-wrap:anywhere;container-type:inline-size;user-select:text;-webkit-user-select:text}
+/* Rich text in records (shared with the desktop, rich.js and bank.js): tables, code, headings, rules, links. On a phone a
+   table with more than it can show side by side becomes cards: the first cell as the heading, the others beside the names
+   of their columns. */
+.rich{font-size:16px;line-height:1.75;overflow-wrap:anywhere;container-type:inline-size;user-select:text;-webkit-user-select:text}
 .md-text{white-space:pre-wrap}
 .md-code{font-family:var(--mono);font-size:.86em;background:#f1f3f6;color:#24292f;border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
-.md-h{font-weight:600;line-height:1.5;margin:14px 0 6px}.md-h1{font-size:20px}.md-h2{font-size:18px}.md-h3{font-size:16px}.rich>.md-h:first-child{margin-top:0}
+.md-h{font-weight:600;line-height:1.5;margin:14px 0 6px}.md-h1{font-size:20px}.md-h2{font-size:18px}.md-h3{font-size:16px}.rich .md-h{font-weight:700;line-height:1.4;margin:22px 0 8px}.rich .md-h1{font-size:22px}.rich .md-h2{font-size:19px;margin-top:28px;padding-bottom:7px;border-bottom:1px solid var(--border)}.rich .md-h3{font-size:17px}.rich>.md-h:first-child{margin-top:0}
+/* Lines of a note, as they were written. */
+.note-text{margin:0 0 14px}.note-line{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}.note-line+.note-line{margin-top:5px}
+.note-title{font-weight:700}.note-label{color:var(--muted)}.note-line.hang{padding-left:var(--hang);text-indent:calc(var(--hang)*-1)}
+.note-text+.note-text:has(>.note-title){margin-top:22px}.rich>:last-child{margin-bottom:0}
 .md-hr{border:0;border-top:1px solid var(--border);margin:14px 0}
 .md-pre{margin:10px 0;padding:10px 12px;background:#f7f9fa;border:1px solid var(--border);border-radius:8px;font-family:var(--mono);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .md-table-wrap{margin:12px 0;overflow-x:auto;border:1px solid var(--border);border-radius:10px}
@@ -188,14 +275,17 @@ h1,h2,p{margin:0}
 .md-table th{font-size:13px;font-weight:600;color:#4b5963;background:#f7f9fa}
 .md-table tbody tr:last-child td{border-bottom:0}
 @container (max-width:560px){
- .md-table-wrap{border:0;border-radius:0;overflow:visible}
- .md-table colgroup,.md-table thead{display:none}
- .md-table,.md-table tbody,.md-table tr,.md-table td{display:block;width:auto}
- .md-table tr{margin:0 0 10px;padding:12px 14px;border:1px solid var(--border);border-radius:12px}
- .md-table td{padding:3px 0;border:0}
- .md-table td:first-child{font-size:15px;font-weight:600}
- .md-table td:not(:first-child)::before{content:attr(data-label);display:block;font-size:12px;font-weight:400;color:var(--muted)}
- .md-table td:not(:first-child):empty{display:none}
+ .md-table colgroup{display:none}
+ .md-table:not(.wide){table-layout:auto}.md-table:not(.wide) :is(th,td){padding:8px 10px;overflow-wrap:break-word}.md-table:not(.wide) :is(th,td)+:is(th,td){border-left:1px solid #edf0f2}
+ .md-table:not(.wide) td:first-child{min-width:5em}.md-table:not(.wide) th{white-space:nowrap}.md-table:not(.wide) .md-code{overflow-wrap:break-word}
+ .md-table-wrap:has(.wide){border:0;border-radius:0;overflow:visible}
+ .md-table.wide thead{display:none}
+ .md-table.wide,.md-table.wide :is(tbody,tr){display:block;width:auto}
+ .md-table.wide tr{margin:0 0 10px;padding:11px 14px;border:1px solid var(--border);border-radius:12px;background:#fff}
+ .md-table.wide td{display:flow-root;width:auto;padding:3px 0 3px 6.4em;border:0}
+ .md-table.wide td:first-child{padding:0 0 5px;font-size:15px;font-weight:600}
+ .md-table.wide td:not(:first-child)::before{content:attr(data-label);float:left;width:5.8em;margin-left:-6.4em;font-weight:400;color:var(--muted)}
+ .md-table.wide td:not(:first-child):empty{display:none}
 }
 .web-link{color:var(--accent);text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
 .md-file{border-bottom:1px dotted #9aa6ad}
@@ -240,3 +330,36 @@ pre.code{margin:0;padding:10px 12px 12px 8px;font-family:var(--mono);font-size:1
 /* kte keeps each code line whole with its // comment, so code is not broken into lines here: it runs the full width of
    the card in a smaller font and scrolls sideways (a swipe that starts in it scrolls the code, not the page). */
 .g-body .md-pre{margin:10px -14px;padding:10px 14px;border-left:0;border-right:0;border-radius:0;font-size:12px;line-height:1.55;white-space:pre;overflow-wrap:normal;overflow-x:auto;overscroll-behavior-x:contain}
+
+/* 题库, in the colours of the other tabs. */
+.sub-chips{padding-top:0}.sub-chips .chip{height:32px;border-radius:16px;font-size:13px}
+.bank-filters{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 16px 12px 20px;border-bottom:1px solid var(--line)}
+.bank-segment{display:flex;padding:2px;border-radius:10px;background:var(--soft)}.bank-segment button{min-height:32px;padding:0 13px;border:0;border-radius:8px;background:transparent;font-size:13px;color:var(--muted)}.bank-segment button.active{background:#fff;color:var(--accent);font-weight:600;box-shadow:0 1px 2px #0000001f}
+#bank-level{min-height:36px;padding:0 6px;border:1px solid var(--border);border-radius:10px;background:#fff;font-size:13px;color:var(--muted)}#bank-level.chosen{color:var(--accent);border-color:var(--accent)}
+.row.question .row-main{padding:14px 20px}.row.question .row-title{font-weight:500}.row.question .row-title span{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.bank-mark{display:inline-flex;align-items:center;gap:4px}.bank-mark::before,.level-row button::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--mark)}
+.level-0{--mark:#c2453b}.level-1{--mark:#d19a2a}.level-2{--mark:#4f8a5b}
+/* The question and its answer in the sheet. */
+.read-bank{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:10px}.sheet-head:has(~.read-bank) .kind-chip{display:none}
+.bank-crumb{min-height:30px;padding:2px 13px;border:0;border-radius:15px;background:var(--tint);color:var(--accent);font-size:13px;text-align:left}
+.bank-pill{padding:0 12px;border-radius:15px;background:var(--soft);color:var(--muted);font-size:13px;line-height:30px}.read-bank .g-source{line-height:24px;border-radius:12px;padding:0 10px}
+.read-inbox{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:12px 14px;border:1px solid #c7d7fb;border-radius:14px;background:var(--tint);font-size:14px}.read-inbox>div{display:flex;flex-wrap:wrap;gap:8px}
+.read-inbox .plain{min-height:36px;padding:0 14px;border:1px solid var(--border);border-radius:10px;background:#fff;font-size:14px}.read-inbox .text{min-height:36px}
+.place-panel{margin-top:12px;padding:14px;border:1px solid var(--border);border-radius:14px;background:#fff}.place-buttons{display:flex;justify-content:flex-end;gap:8px}
+.bank-field{margin-bottom:14px}.bank-label{display:block;margin-bottom:7px;font-size:13px;color:var(--muted)}.bank-label small{margin-left:7px;opacity:.85}
+.bank-chips{display:flex;flex-wrap:wrap;gap:8px}.bank-chip{min-height:36px;padding:0 14px;border:1px solid var(--border);border-radius:18px;background:#fff;font-size:14px}
+.bank-chip.active{border-color:var(--accent);background:var(--tint);color:var(--accent);font-weight:600}.bank-chip.add{border-style:dashed;background:transparent;color:var(--muted)}
+.bank-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-6px 0 -10px;font-size:13px}.bank-tools .text{display:flex;align-items:center;gap:5px;flex:none}.bank-tools svg{width:17px;height:17px}
+.bank-answer{font-size:16px}
+.bank-answer .bank-p{margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}.rich .md-hr{margin:22px 0}
+.bank-list{margin:0 0 14px;padding-left:24px}.bank-list li{margin:6px 0;padding-left:2px}.bank-list li::marker{color:#7d8a93}.bank-list li>:is(.bank-p,.note-text){margin:0 0 6px}.bank-list li>:last-child{margin-bottom:0}.bank-list .bank-list{margin:4px 0 6px;padding-left:20px}
+.bank-list.long{padding-left:46px}
+/* A list written further in, below lines that are no list, stands further in. */
+.note-text+.bank-list{margin-left:calc(var(--indent,0)*.28em)}
+.bank-list li.task{list-style:none;margin-left:-22px;padding-left:22px}.bank-list li.task>:first-child{text-indent:-22px}.bank-list li.task.done>:first-child{color:var(--muted)}
+.bank-quote{margin:0 0 14px;padding:10px 14px;border-left:3px solid #a9c1f5;border-radius:0 10px 10px 0;background:#f5f8ff;color:#3a4750}.bank-quote>:last-child{margin-bottom:0}
+.bank-code{margin:4px 0 16px;border:1px solid var(--border);border-radius:8px;background:#f7f9fa;overflow:hidden}
+.bank-code-head{display:flex;align-items:center;justify-content:space-between;min-height:38px;padding:0 4px 0 14px;border-bottom:1px solid var(--border);font-size:13px;color:var(--muted)}.bank-code-copy{min-height:36px;padding:0 12px;border:0;background:transparent;color:var(--muted);font-size:13px}
+.bank-pre{margin:0;padding:10px 14px 12px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;white-space:pre;overflow-wrap:normal;font-family:var(--mono);font-size:12.5px;line-height:1.65;tab-size:4}
+.level-row{display:flex;gap:8px;margin-top:8px}.level-row button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:42px;border:1px solid var(--border);border-radius:12px;background:#fff;font-size:14px}
+.level-row button.active{border-color:var(--mark);box-shadow:0 0 0 1px var(--mark) inset;font-weight:600}

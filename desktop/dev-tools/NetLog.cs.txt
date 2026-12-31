@@ -60,9 +60,41 @@ namespace Codex.NetLog
         public string Source = "";
         private string searchText;
 
+        // A WebSocket message or connection event (SocketLogParser); None for an HTTP call. For a received message
+        // Response is the message and Request the app's answer; for a sent one the other way round.
+        public SocketWay Socket;
+        public string Action = "";
+        public string Note = "";
+        public bool Heartbeat;
+        // An answer whose question is not in the log.
+        public bool Answer;
+        public DateTime? Started;
+        // What differs from the push before it, and where that stands in the formatted text; null when there is none.
+        public List<SocketChange> Changes;
+        public List<JsonSpan> Marks;
+        private bool refusalRead;
+        private string refusal;
+
+        /// <summary>The error code of a response that says "result": false (HTTP itself was fine), or null.</summary>
+        public string Refusal
+        {
+            get
+            {
+                if (refusalRead) return refusal;
+                refusalRead = true;
+                refusal = null;
+                if (Socket != SocketWay.None || Response == null || Response.Body == null || Response.Body.IndexOf("\"result\"", StringComparison.Ordinal) < 0) return null;
+                JsonNode json = JsonText.Parse(Response.Body);
+                if (json == null || !json.Children.Any(item => item.Name == "result" && item.Type == JsonNode.Kind.Literal && item.Text == "false")) return null;
+                JsonNode code = json.Children.FirstOrDefault(item => item.Name == "code" && (item.Type == JsonNode.Kind.Number || item.Type == JsonNode.Kind.String));
+                refusal = code != null ? code.Text : "";
+                return refusal;
+            }
+        }
+
         public DateTime? Time
         {
-            get { return Request != null && Request.Time.HasValue ? Request.Time : Response != null ? Response.Time : ErrorTime; }
+            get { return Started.HasValue ? Started : Request != null && Request.Time.HasValue ? Request.Time : Response != null ? Response.Time : ErrorTime; }
         }
 
         public CallState State
@@ -70,6 +102,9 @@ namespace Codex.NetLog
             get
             {
                 if (Error != null) return CallState.Error;
+                if (Socket == SocketWay.Received) return CallState.Success;
+                if (Socket == SocketWay.Link) return Successful == true ? CallState.Success : CallState.Waiting;
+                if (Refusal != null) return CallState.HttpFailure;
                 if (Response == null) return NoResponse ? CallState.NoResponse : CallState.Waiting;
                 if (StatusCode.HasValue) return StatusCode.Value >= 200 && StatusCode.Value < 400 && Successful != false ? CallState.Success : CallState.HttpFailure;
                 return Successful == false ? CallState.HttpFailure : CallState.Success;
@@ -78,7 +113,7 @@ namespace Codex.NetLog
 
         public bool Failed
         {
-            get { var state = State; return state == CallState.HttpFailure || state == CallState.Error; }
+            get { var state = State; return state == CallState.HttpFailure || state == CallState.Error || (Socket == SocketWay.Sent && state == CallState.NoResponse); }
         }
 
         /// <summary>The path and query of the URL ("/app/v1/home/x/ems?a=1"), or the URL itself.</summary>
@@ -109,6 +144,7 @@ namespace Codex.NetLog
                 if (searchText != null) return searchText;
                 var text = new StringBuilder();
                 text.Append(Method).Append(' ').Append(Url).Append(' ').Append(StatusCode).Append(' ').Append(StatusMessage).Append(' ').Append(Error);
+                if (Socket != SocketWay.None) text.Append(" websocket ").Append(Action).Append(' ').Append(Note);
                 foreach (var part in new[] { Request, Response })
                 {
                     if (part == null) continue;
@@ -123,7 +159,7 @@ namespace Codex.NetLog
             }
         }
 
-        internal void Changed() { searchText = null; }
+        internal void Changed() { searchText = null; refusalRead = false; }
     }
 
     /// <summary>One logcat line taken apart.</summary>
@@ -150,34 +186,23 @@ namespace Codex.NetLog
         {
             if (String.IsNullOrEmpty(text)) return null;
             var line = new LogLine();
+            string result = RustLogs.Call(RustLogs.NetworkLine, text);
+            if (result != null)
+            {
+                string[] fields = result.Split(new[] { '\0' }, 6);
+                line.SetTime(fields[0], fields[1]);
+                line.Process = fields[2];
+                line.Thread = fields[3];
+                line.Tag = fields[4];
+                line.Message = fields[5];
+                return line;
+            }
             Match match = EpochTime.Match(text);
-            if (match.Success)
-            {
-                double epoch;
-                if (Double.TryParse(match.Groups["epoch"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out epoch))
-                {
-                    line.Epoch = epoch;
-                    line.Time = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks((long)(epoch * TimeSpan.TicksPerSecond)).ToLocalTime();
-                }
-            }
+            if (match.Success) line.SetTime("epoch", match.Groups["epoch"].Value);
             else if ((match = ThreadTime.Match(text)).Success)
-            {
-                DateTime time;
-                string stamp = DateTime.Now.Year + "-" + match.Groups["date"].Value + " " + match.Groups["time"].Value;
-                if (DateTime.TryParseExact(stamp, new[] { "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd HH:mm:ss.ffffff", "yyyy-MM-dd HH:mm:ss.ff", "yyyy-MM-dd HH:mm:ss.f" },
-                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
-                {
-                    // A December log read in January belongs to last year.
-                    if (time > DateTime.Now.AddDays(2)) time = time.AddYears(-1);
-                    line.Time = time;
-                }
-            }
+                line.SetTime("thread", match.Groups["date"].Value + " " + match.Groups["time"].Value);
             else if ((match = Studio.Match(text)).Success)
-            {
-                DateTime time;
-                if (DateTime.TryParse(match.Groups["date"].Value + " " + match.Groups["time"].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
-                    line.Time = time;
-            }
+                line.SetTime("studio", match.Groups["date"].Value + " " + match.Groups["time"].Value);
             else if (!(match = Brief.Match(text)).Success)
             {
                 // Some other layout: still usable when it names the HttpLog tag; the message is what follows it.
@@ -201,6 +226,28 @@ namespace Codex.NetLog
                 line.Message = line.Message.Substring(2).TrimStart(':', ' ');
             }
             return line;
+        }
+
+        // Keep local clock and December rollover rules identical in both parsers.
+        private void SetTime(string kind, string stamp)
+        {
+            double epoch;
+            DateTime time;
+            if (kind == "epoch" && Double.TryParse(stamp, NumberStyles.Float, CultureInfo.InvariantCulture, out epoch))
+            {
+                Epoch = epoch;
+                if (epoch < 253402300800d)
+                    Time = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks((long)(epoch * TimeSpan.TicksPerSecond)).ToLocalTime();
+            }
+            else if (kind == "thread" && DateTime.TryParseExact(DateTime.Now.Year + "-" + stamp,
+                new[] { "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd HH:mm:ss.ffffff", "yyyy-MM-dd HH:mm:ss.ff", "yyyy-MM-dd HH:mm:ss.f" },
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
+            {
+                // A December log read in January belongs to last year.
+                Time = time > DateTime.Now.AddDays(2) ? time.AddYears(-1) : time;
+            }
+            else if (kind == "studio" && DateTime.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out time))
+                Time = time;
         }
 
         /// <summary>Whether a raw line can be part of the network log at all (cheap test before parsing).</summary>
@@ -343,6 +390,19 @@ namespace Codex.NetLog
             waiting.Clear();
         }
 
+        private sealed class ParsedBox
+        {
+            public string Url { get; set; }
+            public string Method { get; set; }
+            public int? Code { get; set; }
+            public string StatusMessage { get; set; }
+            public bool? Ok { get; set; }
+            public long? Elapsed { get; set; }
+            public HttpHeader[] Headers { get; set; }
+            public string Body { get; set; }
+            public bool BodyOmitted { get; set; }
+        }
+
         private void Finish(string key, Block block, List<Exchange> changed)
         {
             open.Remove(key);
@@ -355,7 +415,20 @@ namespace Codex.NetLog
             long? elapsed = null;
             int index = 0;
             var lines = block.Lines;
-            while (index < lines.Count)
+            var parsed = RustLogs.Structured ? RustLogs.Read<ParsedBox>(RustLogs.NetworkBox, lines) : null;
+            if (parsed != null)
+            {
+                part.Url = parsed.Url;
+                part.Headers.AddRange(parsed.Headers);
+                part.Body = parsed.Body;
+                part.BodyOmitted = parsed.BodyOmitted;
+                method = parsed.Method;
+                code = parsed.Code;
+                statusMessage = parsed.StatusMessage;
+                ok = parsed.Ok;
+                elapsed = parsed.Elapsed;
+            }
+            else while (index < lines.Count)
             {
                 string text = lines[index];
                 Match match;

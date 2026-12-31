@@ -1,0 +1,327 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace Codex.FileSync
+{
+    /// <summary>A shared folder, as the notes backend describes it.</summary>
+    public sealed class SyncFolder
+    {
+        public string Id, Name;
+        public bool Auto;
+        public int Files, Fresh;
+
+        public string Hint { get { return Files + " 个 · " + (Auto ? "自动同步" : "需要时下载"); } }
+        public override string ToString() { return Name + "，" + Hint + (Fresh > 0 ? "，" + Fresh + " 个新文件" : ""); }
+    }
+
+    /// <summary>A line of the table: a file, or a folder within the shared folder with everything in it.</summary>
+    public sealed class SyncRow
+    {
+        public string Key, Name, Here, There, Text;
+        public int Files, Percent;
+        public long Size;
+        public DateTime Added;
+        public bool Locked;
+
+        public bool IsFolder { get { return Key.EndsWith("/", StringComparison.Ordinal); } }
+        public bool IsCopy { get { return Key.StartsWith("copy-", StringComparison.Ordinal); } }
+        /// <summary>There is something to download.</summary>
+        public bool Waits { get { return Here == "get" || Here == "newer"; } }
+        public bool Moves { get { return Percent >= 0 && Text.Length == 0 && (Here == "down" || Here == "up" || Here == "copy"); } }
+        /// <summary>It can be opened on this computer.</summary>
+        public bool IsHere { get { return Here == "have" || Here == "newer" || Here == "up" || Here == "check"; } }
+
+        public string HereText
+        {
+            get
+            {
+                switch (Here)
+                {
+                    case "have": return "已有";
+                    case "get": return "下载";
+                    case "newer": return "下载新版";
+                    case "check": return "正在检查…";
+                    case "down": return Text.Length > 0 ? Text : Percent < 0 ? "排队下载" : "正在下载 " + Percent + "%";
+                    case "up": return Text.Length > 0 ? Text : Percent < 0 ? "等待上传" : "正在上传 " + Percent + "%";
+                    case "copy": return Percent < 0 ? "等待放进来" : "正在放进来 " + Percent + "%";
+                    default: return Text.Length > 0 ? Text : "出错了，稍后重试";
+                }
+            }
+        }
+
+        public string ThereText
+        {
+            get
+            {
+                switch (There)
+                {
+                    case "have": return "已有";
+                    case "some": return "部分已有";
+                    case "none": return "还没下载";
+                    case "wait": return "等上传完";
+                    default: return "—";
+                }
+            }
+        }
+
+        public override string ToString() { return Name + "，" + SyncText.Size(Size) + "，这台电脑：" + HereText + "，另一台电脑：" + ThereText; }
+    }
+
+    /// <summary>What is on its way in one direction.</summary>
+    public sealed class SyncMoving
+    {
+        public int Files;
+        public long Left, Speed;
+    }
+
+    /// <summary>The folders, and the files of one of them.</summary>
+    public sealed class SyncView
+    {
+        public long Version, Notes;
+        public bool Opened;
+        public string Status, Text, Root, Folder, Place, Note;
+        public int More, Loose, Others;
+        public long Used, Limit;
+        public List<SyncFolder> Folders = new List<SyncFolder>();
+        public List<SyncRow> Rows = new List<SyncRow>();
+        public SyncMoving Up, Down;
+
+        public SyncFolder Open { get { return Folders.FirstOrDefault(item => item.Id == Folder); } }
+
+        public static SyncView Read(Dictionary<string, object> data)
+        {
+            var view = new SyncView
+            {
+                Version = Number(data, "version"), Opened = Flag(data, "opened"), Status = Word(data, "status"), Text = Word(data, "text"),
+                Root = Word(data, "root"), Folder = Word(data, "folder"), Place = Word(data, "place"), More = (int)Number(data, "more"),
+                Loose = (int)Number(data, "loose"), Used = Number(data, "used"), Limit = Number(data, "limit"), Note = Word(data, "note"),
+                Notes = Number(data, "notes"), Others = Items(data, "others").Count(), Up = Moving(data, "up"), Down = Moving(data, "down"),
+            };
+            foreach (var item in Items(data, "folders"))
+            {
+                view.Folders.Add(new SyncFolder
+                {
+                    Id = Word(item, "id"), Name = Word(item, "name"), Auto = Flag(item, "auto"),
+                    Files = (int)Number(item, "files"), Fresh = (int)Number(item, "fresh"),
+                });
+            }
+            foreach (var item in Items(data, "rows"))
+            {
+                object percent;
+                item.TryGetValue("percent", out percent);
+                view.Rows.Add(new SyncRow
+                {
+                    Key = Word(item, "key"), Name = Word(item, "name"), Files = (int)Number(item, "files"), Size = Number(item, "size"),
+                    Added = SyncText.Time(Number(item, "added")), Here = Word(item, "here"), There = Word(item, "there"), Text = Word(item, "text"),
+                    Percent = percent == null ? -1 : (int)Math.Max(0, Math.Min(100, Number(item, "percent"))), Locked = Flag(item, "locked"),
+                });
+            }
+            return view;
+        }
+
+        private static SyncMoving Moving(Dictionary<string, object> data, string name)
+        {
+            object found;
+            var item = data.TryGetValue(name, out found) ? found as Dictionary<string, object> : null;
+            return item == null ? new SyncMoving() : new SyncMoving { Files = (int)Number(item, "files"), Left = Number(item, "left"), Speed = Number(item, "speed") };
+        }
+
+        private static IEnumerable<Dictionary<string, object>> Items(Dictionary<string, object> data, string name)
+        {
+            object found;
+            var list = data.TryGetValue(name, out found) ? found as IEnumerable : null;
+            return list == null ? Enumerable.Empty<Dictionary<string, object>>() : list.OfType<Dictionary<string, object>>();
+        }
+
+        private static string Word(Dictionary<string, object> data, string name)
+        {
+            object found;
+            return data.TryGetValue(name, out found) && found != null ? Convert.ToString(found, CultureInfo.InvariantCulture) : "";
+        }
+
+        private static long Number(Dictionary<string, object> data, string name)
+        {
+            object found;
+            return data.TryGetValue(name, out found) && found != null ? Convert.ToInt64(found, CultureInfo.InvariantCulture) : 0;
+        }
+
+        private static bool Flag(Dictionary<string, object> data, string name)
+        {
+            object found;
+            return data.TryGetValue(name, out found) && found is bool && (bool)found;
+        }
+    }
+
+    /// <summary>Sizes, times and the line under the table, in words.</summary>
+    public static class SyncText
+    {
+        public static string Size(long bytes)
+        {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1000 * 1024) return Math.Round(bytes / 1024.0).ToString("0", CultureInfo.InvariantCulture) + " KB";
+            double mega = bytes / 1048576.0;
+            return mega < 1000 ? mega.ToString("0.0", CultureInfo.InvariantCulture) + " MB" : (mega / 1024).ToString("0.00", CultureInfo.InvariantCulture) + " GB";
+        }
+
+        public static DateTime Time(long milliseconds)
+        {
+            return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(milliseconds).ToLocalTime();
+        }
+
+        public static string When(DateTime time, DateTime now)
+        {
+            // The clocks of two computers differ a little.
+            double minutes = (now - time).TotalMinutes;
+            if (minutes < 1 && minutes > -10) return "刚刚";
+            if (minutes >= 1 && minutes < 60) return (int)minutes + " 分钟前";
+            string clock = time.ToString("HH:mm", CultureInfo.InvariantCulture);
+            if (time.Date == now.Date) return "今天 " + clock;
+            if (time.Date == now.Date.AddDays(-1)) return "昨天 " + clock;
+            return time.Year == now.Year ? time.ToString("MM-dd ", CultureInfo.InvariantCulture) + clock : time.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>How much is still on its way, or nothing.</summary>
+        public static string Moving(SyncMoving up, SyncMoving down)
+        {
+            return String.Join("；", new[] { Moving("上传", up), Moving("下载", down) }.Where(item => item.Length > 0));
+        }
+
+        private static string Moving(string what, SyncMoving moving)
+        {
+            if (moving.Files == 0) return "";
+            return "正在" + what + " " + moving.Files + " 个文件，还剩 " + Size(moving.Left) + (moving.Speed > 0 ? "，每秒 " + Size(moving.Speed) : "");
+        }
+
+        /// <summary>“a”, or “a”、“b”等 5 个文件.</summary>
+        public static string Names(IList<string> names, int count)
+        {
+            if (count <= 1 && names.Count > 0) return "“" + names[0] + "”";
+            return String.Join("、", names.Take(2).Select(item => "“" + item + "”")) + (count > 2 ? "等 " : "这 ") + count + " 个文件";
+        }
+    }
+
+    /// <summary>The backend does not do what was asked; the message is for the user to read.</summary>
+    public sealed class SyncRefusal : Exception
+    {
+        public SyncRefusal(string message) : base(message) { }
+    }
+
+    /// <summary>Talks to the notes backend on this computer, which carries the files.</summary>
+    public sealed class SyncClient
+    {
+        private readonly string origin;
+        private volatile string csrf;
+        private volatile HttpWebRequest waiting;
+
+        public SyncClient() : this(UsualPort()) { }
+
+        public SyncClient(int port) { origin = "http://127.0.0.1:" + port; }
+
+        private static int UsualPort()
+        {
+            int port;
+            return Int32.TryParse(Environment.GetEnvironmentVariable("TNOTES_PORT"), out port) && port > 0 ? port : 47321;
+        }
+
+        /// <summary>The folders, and the files of the given one. With wait: only once there is something newer than seen.</summary>
+        public SyncView View(string folder, long seen, int wait)
+        {
+            string path = "/api/files?folder=" + Uri.EscapeDataString(folder);
+            if (wait > 0) path += "&seen=" + seen + "&wait=" + wait;
+            return SyncView.Read(Send("GET", path, null, 20 + wait, wait > 0));
+        }
+
+        /// <summary>Does something with the files. Copying a big file somewhere can take minutes.</summary>
+        public Dictionary<string, object> Act(string what, Dictionary<string, object> values)
+        {
+            return Send("POST", "/api/files/" + what, new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.Serialize(values), 1800, false);
+        }
+
+        /// <summary>Breaks off the View that waits for news.</summary>
+        public void StopWaiting()
+        {
+            var request = waiting;
+            if (request != null) request.Abort();
+        }
+
+        /// <summary>What went wrong, in words.</summary>
+        public static string Words(Exception error)
+        {
+            return error is WebException ? "随手记的后台没有在运行，悬浮栏打开后会自动接上" : error.Message;
+        }
+
+        private Dictionary<string, object> Send(string method, string path, string body, int seconds, bool waits)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                if (csrf == null) csrf = Convert.ToString(Once("GET", "/api/bootstrap", null, 20, false)["csrf"]);
+                try { return Once(method, path, body, seconds, waits); }
+                catch (WebException error)
+                {
+                    var answer = error.Response as HttpWebResponse;
+                    if (answer == null) throw;
+                    int status = (int)answer.StatusCode;
+                    string text;
+                    using (answer) text = Text(answer);
+                    // The backend was started again and wants its new token.
+                    if (status == 403 && attempt == 0) { csrf = null; continue; }
+                    throw new SyncRefusal(Reason(text, status));
+                }
+            }
+        }
+
+        private Dictionary<string, object> Once(string method, string path, string body, int seconds, bool waits)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(origin + path);
+            request.Method = method;
+            request.Proxy = null;
+            request.KeepAlive = false;
+            request.Timeout = request.ReadWriteTimeout = seconds * 1000;
+            request.ServicePoint.ConnectionLimit = 8;
+            request.ServicePoint.Expect100Continue = false;
+            if (csrf != null) request.Headers["X-TNotes-CSRF"] = csrf;
+            if (waits) waiting = request;
+            try
+            {
+                if (body != null)
+                {
+                    byte[] data = Encoding.UTF8.GetBytes(body);
+                    request.ContentType = "application/json";
+                    request.ContentLength = data.Length;
+                    using (var stream = request.GetRequestStream()) stream.Write(data, 0, data.Length);
+                }
+                using (var answer = (HttpWebResponse)request.GetResponse()) return Parse(Text(answer)) ?? new Dictionary<string, object>();
+            }
+            finally { if (waits) waiting = null; }
+        }
+
+        private static string Text(HttpWebResponse answer)
+        {
+            using (var reader = new StreamReader(answer.GetResponseStream(), Encoding.UTF8)) return reader.ReadToEnd();
+        }
+
+        private static Dictionary<string, object> Parse(string text)
+        {
+            return new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.DeserializeObject(text) as Dictionary<string, object>;
+        }
+
+        private static string Reason(string text, int status)
+        {
+            object reason = null;
+            try
+            {
+                var data = Parse(text);
+                if (data != null) data.TryGetValue("error", out reason);
+            }
+            catch (ArgumentException) { }
+            return reason as string ?? "随手记的后台出错了（" + status + "）";
+        }
+    }
+}

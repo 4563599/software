@@ -1,11 +1,16 @@
-import {derive,restore,encrypt,decrypt,randomSalt} from './crypto.js';
-import {detectLang,firstLink,formatNames,formatOf,formats,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,setLinkOpener,shortTime,tabCells} from './rich.js';
+import {derive,restore,encrypt,decrypt,randomSalt,serverRecords} from './crypto.js';
+import {detectLang,firstLink,formatNames,formatOf,formats,longList,pasteRich,plainText,promptVariables,renderCode,renderLinked,renderRich,renderSite,richPaste,sameRuns,setLinkOpener,shortTime,tabCells} from './rich.js';
 import {entrySummary,groupEntries,renderEntryList,renderLessons,sourceBadge} from './grammar.js';
+import {findMemos,folderLines,folderTools,folderTree,inPlace,looksSecret,memoFolders,memoReply,minute,outside,placeOn,shelf,writtenMemo} from './folders.js';
+import {icon} from './noteicons.js';
+import {bankId,catalogKind,catalogOf,cleanName,codeHint,countOf,countPlaces,hiddenKinds,keepBoth,levels,listQuestions,markCode,none,pasteAnswer,placeName,placePicker,questionFromRound,renderAnswer,splitQuestion,subsOf,textOf,types,writtenQuestions} from './bank.js';
 const $=id=>document.getElementById(id);
 let csrf=document.querySelector('meta[name="tnotes-csrf"]').content;
-const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置'};
-const icons={note:'sticky-note',prompt:'sparkles',password:'key-round',todo:'list-checks',config:'file-code'};
-const refreshIcons=()=>globalThis.lucide?.createIcons();
+const names={note:'备忘录',prompt:'AI 提示词',password:'账号密码',todo:'待办',config:'配置',question:'题目',page:'笔记'};
+const icons={note:'sticky-note',prompt:'sparkles',password:'key-round',todo:'list-checks',config:'file-code',question:'library',page:'notebook-text'};
+// Draws the icons that are still place holders. Without the mark the finished ones carry, the next call would draw every
+// icon of the page again.
+function refreshIcons(root=document){globalThis.lucide?.createIcons({root});for(const icon of root.querySelectorAll('svg[data-lucide]'))icon.removeAttribute('data-lucide');}
 const fields=['title','body','tag','account','password','site','note','lang'];
 let config={},cache={version:0,data:null},keys=null,token=null,plain=new Map(),selected=null;
 let createMode=false,filter='all',quickFilter='all',dirty=false,pinned=false,library=false,editing=false,busy=true,remembered=false,clipboardTimer;
@@ -51,6 +56,8 @@ function drawErrors(){
  }
 }
 const channel=new BroadcastChannel('tnotes-cache');
+// Local changes, one after another: each reads the copy on this computer, changes it and writes it to disk. Nothing in this
+// queue waits for the sync server (see syncInner).
 function exclusive(task){const next=serial.then(task,task);serial=next.catch(()=>{});return next;}
 async function api(url,options={}) {
  const body=options.body?JSON.stringify(options.body):undefined;
@@ -61,15 +68,25 @@ async function api(url,options={}) {
   // "transient" marks failures worth retrying: the backend not answering yet, or failing for a moment.
   let res;try{res=await fetch(url,{...options,body,headers});}catch{throw Object.assign(Error('本机后台暂时无法连接，当前未保存的修改仍保留在窗口中。'),{transient:true});}
   let data;try{data=await res.json();}catch{throw Object.assign(Error('服务返回了无法识别的响应'),{transient:true});}
-  // Rejected before dispatch: refreshing this token cannot duplicate a write.
-  if(res.status===403&&data.code==='LOCAL_SESSION_STALE'&&attempt===0){
-   const bootstrap=await fetch('/api/bootstrap',{cache:'no-store'});
-   if(!bootstrap.ok)throw Error('本地连接无法恢复，请从 T 按钮重新打开');
-   const fresh=await bootstrap.json();
-   if(typeof fresh.csrf!=='string'||!/^[a-f0-9]{64}$/.test(fresh.csrf))throw Error('本地服务校验失败，请重新打开');
-   csrf=fresh.csrf;continue;
-  }
+  if(res.status===403&&data.code==='LOCAL_SESSION_STALE'&&attempt===0){await freshSession();continue;}
   if(!res.ok){const e=Error(data.error||'操作失败');e.status=res.status;e.transient=res.status>=500;throw e;}return data;
+ }
+}
+// Rejected before dispatch: refreshing this token cannot duplicate a write.
+async function freshSession(){
+ const bootstrap=await fetch('/api/bootstrap',{cache:'no-store'});
+ if(!bootstrap.ok)throw Error('本地连接无法恢复，请从 T 按钮重新打开');
+ const fresh=await bootstrap.json();
+ if(typeof fresh.csrf!=='string'||!/^[a-f0-9]{64}$/.test(fresh.csrf))throw Error('本地服务校验失败，请重新打开');
+ csrf=fresh.csrf;
+}
+// Sealed pictures go as they are, not as JSON.
+async function rawApi(url,{method='GET',body}={}){
+ for(let attempt=0;;attempt++){
+  const headers={'X-TNotes-CSRF':csrf};if(token)headers.Authorization='Bearer '+token;if(body)headers['Content-Type']='application/octet-stream';
+  const res=await fetch(url,{method,headers,body,cache:'no-store'});if(res.ok)return res;
+  const data=await res.json().catch(()=>({}));if(res.status===403&&data.code==='LOCAL_SESSION_STALE'&&!attempt){await freshSession();continue;}
+  throw Object.assign(Error(data.error||'操作失败'),{status:res.status});
  }
 }
 async function persist(){
@@ -80,67 +97,121 @@ function profile(){return cache.data.profile;}
 function status(text){$('sync-label').textContent=text;}
 function pending(){return cache.data?.items.filter(x=>x.pending).length||0;}
 async function decryptAll(items){const next=new Map();for(const item of items){const value=await decrypt(keys.key,profile().id,item.id,item.envelope);next.set(item.id,value);}return next;}
-async function loginRemote(){
+const sameEnvelope=(a,b)=>a?.iv===b.iv&&a.data===b.data;
+const loggedOut=Error('已退出登录');
+async function loginRemote(mine,check){
  if(!cache.data.enrolled){
   let remoteProfile;
   try{remoteProfile=await api('/v1/profile?name='+encodeURIComponent(profile().name));}
   catch(e){if(e.status!==404)throw e;}
+  check();
   if(remoteProfile&&remoteProfile.id!==profile().id)throw Error('服务器已有同名资料库，本机数据未上传。请保留本机备份后联系管理员。');
-  if(!remoteProfile){if(!config.enrollment)throw Error('需要这台电脑的首次初始化授权才能创建服务器资料库');await api('/v1/register',{method:'POST',body:{...profile(),auth:keys.auth}});config.enrollment=false;}
-  cache.data.enrolled=true;await persist();
+  if(!remoteProfile){if(!config.enrollment)throw Error('需要这台电脑的首次初始化授权才能创建服务器资料库');await api('/v1/register',{method:'POST',body:{...profile(),auth:mine.auth}});config.enrollment=false;}
+  await exclusive(async()=>{check();cache.data.enrolled=true;await persist();});
  }
- token=(await api('/v1/login',{method:'POST',body:{name:profile().name,auth:keys.auth}})).token;
+ const login=await api('/v1/login',{method:'POST',body:{name:profile().name,auth:mine.auth}});check();token=login.token;
 }
+// A sync runs beside the window, never in its way. Everything that waits for the server happens outside the queue of local
+// changes (`exclusive`); only the short steps that read or change the copy on this computer take their turn in it (`local`).
+// So saving never waits for the server, and a record changed during a sync keeps the change, which goes up with the next one.
 async function syncInner(manual=false,retried=false){
  if(!keys)return;
  // Without a server there is nothing to retry and nothing wrong: the encrypted local copy is the vault.
- if(!config.remote){status('已加密保存在本机 · 未配置同步服务器');return;}
+ if(!config.remote){status('已加密保存在本机 · 未配置同步服务器');void takeRounds();return;}
+ // Logging out does not wait for the server either: a sync still on its way then stops without touching anything.
+ const mine=keys,check=()=>{if(keys!==mine)throw loggedOut;},local=step=>exclusive(()=>{check();return step();});
  status('同步中…');
  try {
-  if(!token)await loginRemote();
-  const remote=(await api('/v1/records')).items;
-  const remoteMap=new Map(remote.map(r=>[r.id,r]));let conflicts=0;
-  for(const item of [...cache.data.items].filter(r=>r.pending)) {
-   const other=remoteMap.get(item.id);
-   if(other&&other.envelope.iv===item.envelope.iv&&other.envelope.data===item.envelope.data){item.rev=other.rev;item.pending=false;continue;}
-   let candidate=item;
-   if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
-    const value={...plain.get(item.id),title:plain.get(item.id).title+'（冲突副本）',deleted:false,updated:Date.now()};
-    const id=crypto.randomUUID();candidate={id,rev:0,pending:true,envelope:await encrypt(keys.key,profile().id,id,value)};
-    cache.data.items.push(candidate);plain.set(id,value);item.pending=false;conflicts++;
-    if(other){Object.assign(item,other);plain.set(item.id,await decrypt(keys.key,profile().id,item.id,other.envelope));}
-    await persist();
-   }
-   try {const result=await api('/v1/records',{method:'PUT',body:{id:candidate.id,base:candidate.rev,envelope:candidate.envelope}});candidate.rev=result.rev;candidate.pending=false;}
-   catch(e){if(e.status!==409)throw e;}
-   await persist();
+  if(!token)await loginRemote(mine,check);
+  const remote=await serverRecords(api,cache.data.items);check();
+  const remoteMap=new Map(remote.map(r=>[r.id,r])),sent=new Set(),arrived=new Set();let conflicts=0,settled=0,written=0;
+  const take=(id,value)=>{plain.set(id,value);arrived.add(id);if(editing&&id===selected)overtaken=true;};
+  // The server takes 180 requests a minute; after a large import the rest goes up with the next checks. A change still
+  // being saved in the background goes up with the sync that follows it.
+  for(const item of await local(()=>cache.data.items.filter(r=>r.pending&&!unsaved.has(r.id)).slice(0,60))) {
+   const next=await local(async()=>{
+    if(!item.pending||unsaved.has(item.id))return null;
+    const other=remoteMap.get(item.id);
+    if(other&&sameEnvelope(other.envelope,item.envelope)){item.rev=other.rev;item.pending=false;settled++;return null;}
+    // Two computers took the same round or written question over (takeRounds): the one already on the server stays.
+    if(other&&item.rev===0&&(plain.get(item.id).inbox||plain.get(item.id).wrote)){Object.assign(item,other,{pending:false});take(item.id,await decrypt(mine.key,profile().id,item.id,other.envelope));await persist();return null;}
+    let candidate=item;
+    if((other&&other.rev!==item.rev)||(!other&&item.rev!==0)){
+     const value={...plain.get(item.id),title:plain.get(item.id).title+'（冲突副本）',deleted:false,updated:Date.now()};
+     const id=crypto.randomUUID();candidate={id,rev:0,pending:true,envelope:await encrypt(mine.key,profile().id,id,value)};
+     // A second list of the bank's categories or the notebook's folders is folded into the first (catalogOf, shelf); there
+     // is nothing to compare.
+     cache.data.items.push(candidate);plain.set(id,value);item.pending=false;if(!hiddenKinds.has(value.kind))conflicts++;
+     arrived.add(id);if(other){Object.assign(item,other);take(item.id,await decrypt(mine.key,profile().id,item.id,other.envelope));}
+     await persist();
+    }
+    return {candidate,envelope:candidate.envelope,base:candidate.rev};
+   });
+   if(!next)continue;
+   const {candidate,envelope,base}=next;let result;
+   try{result=await api('/v1/records',{method:'PUT',body:{id:candidate.id,base,envelope}});}
+   catch(e){if(e.status!==409)throw e;continue;}
+   // Saved again on its way up: the newer text still waits, now based on the revision the server has. Of many going up in a
+   // row the copy is written once a second and at the end; one the server has already is recognised by its content.
+   await local(async()=>{
+    candidate.rev=result.rev;if(candidate.envelope===envelope)candidate.pending=false;sent.add(candidate.id);settled++;
+    if(Date.now()-written>1000){await persist();written=Date.now();settled=0;}
+   });
   }
-  const incoming=(await api('/v1/records')).items;
-  // Verify authentication tags before accepting remote records into the local cache.
-  const verified=await decryptAll(incoming);
-  // A change still being saved in the background is newer than anything the server has.
-  for(const item of incoming){const local=cache.data.items.find(x=>x.id===item.id);if(local?.pending||unsaved.has(item.id))continue;if(local)Object.assign(local,item,{pending:false});else cache.data.items.push({...item,pending:false});plain.set(item.id,verified.get(item.id));}
-  cache.data.lastSync=Date.now();await persist();
-  if(!editing){if(selected&&plain.has(selected))loadEditor(selected,false,!document.body.classList.contains('quick-list'));else openDefaultRecord();}
-  renderList();lastSyncError='';settleErrors('sync');
+  // What went up just now is newer than the list from above. Of the rest only records that differ from the copy here are
+  // decrypted, which verifies their authentication tags before they are accepted.
+  const here=new Map(cache.data.items.map(x=>[x.id,x])),news=[];
+  for(const item of remote){
+   const known=here.get(item.id);
+   if(item.envelope&&!sent.has(item.id)&&!(known&&known.rev===item.rev&&sameEnvelope(known.envelope,item.envelope)))news.push([item,await decrypt(mine.key,profile().id,item.id,item.envelope)]);
+  }
+  await local(async()=>{
+   const now=new Map(cache.data.items.map(x=>[x.id,x])),first=!cache.data.lastSync;
+   // A change made here in the meantime is newer than anything the server has.
+   for(const [item,value] of news){const known=now.get(item.id);if(known?.pending||unsaved.has(item.id))continue;if(known)Object.assign(known,item,{pending:false});else cache.data.items.push({...item,pending:false});take(item.id,value);}
+   cache.data.lastSync=Date.now();if(first||settled||arrived.size)await persist();
+  });
+  // The page is drawn again only when something changed (or a new day did: 今天 is 昨天 then), so reading, selecting and
+  // typing are left alone by the checks every 30 seconds.
+  const today=new Date().toDateString(),day=today!==drawnOn;drawnOn=today;
+  if(!editing&&(day||arrived.size&&(!selected||arrived.has(selected)))){if(selected&&plain.has(selected))loadEditor(selected,false,!document.body.classList.contains('quick-list'));else openDefaultRecord();}
+  else if(day||arrived.size||settled||sent.size)renderList();
+  lastSyncError='';settleErrors('sync');
   status(pending()?String(pending())+' 条等待同步':'已同步 · '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
   if(conflicts)notice('已保留 '+conflicts+' 个冲突副本，请在资料库中核对。','keep');
+  // Do not hold up note edits while a market feed is slow.
+  stockView?.sync(manual);
+  void syncPictures();
+  void takeRounds();
  } catch(e){
+  if(keys!==mine)return;
   if(e.status===401){token=null;if(!retried)return syncInner(manual,true);}
+  stockView?.offline();
   status(pending()?'离线 · '+pending()+' 条待同步':'同步未完成');
   // The background check repeats every 30 seconds; show an unchanged failure again only when the user asked for a sync.
   if(manual||e.message!==lastSyncError)notice(e.message,'error','sync');
   lastSyncError=e.message;
  }
 }
-const sync=(manual=false)=>exclusive(()=>syncInner(manual));
+// One sync at a time. Asked for while one is running, one more follows it, however often it is asked for.
+let syncing=null,nextSync=null,nextManual=false,drawnOn='';
+function sync(manual=false){
+ if(!syncing)return syncing=syncInner(manual).finally(()=>{syncing=null;});
+ nextManual||=manual;
+ const go=()=>{const asked=nextManual;nextSync=null;nextManual=false;return sync(asked);};
+ return nextSync||=syncing.then(go,go);
+}
 function setIcon(button,name,label){
  if(button.dataset.icon===name)return;
  const symbol=document.createElement('i');symbol.dataset.lucide=name;button.dataset.icon=name;
  const parts=[symbol];if(label){const text=document.createElement('span');text.textContent=label;parts.push(text);}
  button.replaceChildren(...parts);
 }
-function markDirty(){dirty=true;$('edited').textContent='未保存的修改';}
+// How often the form was typed in, and how often it was filled anew: what changed while a save was being written.
+let typed=0,forms=0;
+// What the form was filled with, and whether a sync has brought another version of that record since.
+let filledWith=null,overtaken=false;
+function markDirty(){dirty=true;typed++;$('edited').textContent='未保存的修改';}
 // 内容 / 备注 / 说明 grow with their text, so all of it shows and only the panel scrolls, never a box inside it. The
 // CSS min-height keeps a short text's box at its usual size. Hidden boxes are left alone (they are fitted when shown).
 function fitText(box){
@@ -151,12 +222,14 @@ function fitText(box){
 }
 const fitEditor=()=>{for(const id of ['body','note'])fitText($(id));};
 function updateKind(){
- const kind=$('kind').value,secret=kind==='password',config=kind==='config';
+ const kind=$('kind').value,secret=kind==='password',config=kind==='config',question=kind==='question';
  $('secret-fields').hidden=!secret;$('prompt-tools').hidden=kind!=='prompt';
- $('body-label').textContent=config?'配置内容':secret||kind==='todo'?'备注':'内容';$('password').type='password';
+ $('body-label').textContent=config?'配置内容':question?'答案':secret||kind==='todo'?'备注':'内容';$('password').type='password';
+ $('title-label').textContent=question?'题目':'标题';$('title').placeholder=question?'例如：抽象类与接口的区别？':'给这条记录起个名字';
+ for(const id of ['bank-fields','bank-tools'])$(id).hidden=!question;$('tag-label').hidden=question;$('folder-row').hidden=kind!=='note';
  // A config is typed as code: a fixed-width font, no wrapping and no spell check, with its format and 说明 around it.
  $('format-row').hidden=!config;$('note-row').hidden=!config;$('body').classList.toggle('code',config);$('body').spellcheck=!config;
- $('body').placeholder=config?'粘贴配置或代码，注释照常写在里面':'记录你的想法…';formatHint();
+ $('body').placeholder=config?'粘贴配置或代码，注释照常写在里面':question?'把 Claude 或 Codex 的回答粘贴到这里，表格、标题和代码都会保留':'记录你的想法…';formatHint();
  // Editing a to-do, the tag box suggests the tags to-dos have used.
  if(kind==='todo')$('tag').setAttribute('list','todo-tag-list');else $('tag').removeAttribute('list');
  fitEditor();
@@ -165,33 +238,49 @@ function updateKind(){
 function formatHint(){
  const code=$('kind').value==='config'?$('body').value:'';
  $('lang').options[0].textContent='自动识别'+(code.trim()?' · '+formatNames[detectLang(code)]:'');
+ if($('kind').value==='question')bankHint();
 }
 // Editing keeps when a record was added and whether (and when) a to-do was done; the form has no fields for them.
 function recordFromForm(){
  const kind=$('kind').value,previous=selected?plain.get(selected)||{}:{},done=kind==='todo'&&!!previous.done;
- return {kind,title:$('title').value.trim()||'未命名记录',body:$('body').value,tag:$('tag').value.trim(),pinned,account:$('account').value,password:$('password').value,site:$('site').value,note:$('note').value,lang:$('lang').value,created:selected?previous.created:Date.now(),done,doneAt:done?previous.doneAt:undefined,deleted:false,updated:Date.now()};
+ const asked=kind==='question'?questionForm(previous):kind==='note'?{folder:memoMoved?memoFolder:previous.folder||''}:{};
+ return {kind,title:$('title').value.trim()||'未命名记录',body:$('body').value,tag:$('tag').value.trim(),pinned,account:$('account').value,password:$('password').value,site:$('site').value,note:$('note').value,lang:$('lang').value,created:selected?previous.created:Date.now(),done,doneAt:done?previous.doneAt:undefined,deleted:false,updated:Date.now(),...asked};
 }
 function todoTime(r){return r.done?'完成于 '+shortTime(r.doneAt||r.updated):shortTime(r.created||r.updated);}
-function orderedRecords(){return [...plain].sort((a,b)=>Number(b[1].pinned)-Number(a[1].pinned)||b[1].updated-a[1].updated);}
+// The bank's list of categories and the notebook's of folders are records too, but never ones to show.
+function orderedRecords(){return [...plain].filter(([,r])=>!hiddenKinds.has(r.kind)).sort((a,b)=>Number(b[1].pinned)-Number(a[1].pinned)||b[1].updated-a[1].updated);}
 function isRecordKind(value){return Object.prototype.hasOwnProperty.call(names,value);}
 function finished(r){return r.kind==='todo'&&!!r.done;}
-// To-dos and configs are features of their own: each shows only under its own category (and in the trash), never in
+// To-dos, configs, questions and the notebook's notes are features of their own: each shows only under its own category (and in the trash), never in
 // 全部, 已置顶 or their search.
-const separateKinds=new Set(['todo','config']);
+const separateKinds=new Set(['todo','config','question','page']);
 function inCategory(r,category){return category==='trash'||(separateKinds.has(category)?r.kind===category:!separateKinds.has(r.kind));}
 // Passwords are deliberately not searchable; everything else a record shows is.
-function matches(r,query){return !query||[r.title,r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
-function categorySelection(value){filter=value;quickFilter=value==='trash'?'all':value;}
+function matches(r,query){return !query||[r.title,r.kind==='page'?r.body.replace(/<[^>]+>/g,' '):r.body,r.note,r.account,r.tag,r.site].join(' ').toLowerCase().includes(query);}
+// 笔记本 holds three parts: its notes, 题库 and 语法学习. The categories have one button for them, which opens the part
+// used last; the parts have their own buttons inside.
+const parts=['page','question','grammar'];let part='page';
+function categorySelection(value){filter=value;quickFilter=['trash','stocks'].includes(value)?'all':value;if(parts.includes(value))part=value;}
 function syncCategoryButtons(){
  for(const [selector,current,field] of [['[data-filter]',filter,'filter'],['[data-quick-filter]',quickFilter,'quickFilter']]){
-  document.querySelectorAll(selector).forEach(button=>{const active=button.dataset[field]===current;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
+  document.querySelectorAll(selector).forEach(button=>{const value=button.dataset[field],active=value===current||value==='notebook'&&parts.includes(current);button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
  }
 }
 function libraryRecords(){
- const query=$('search').value.trim().toLowerCase(),tag=$('tag-filter').value.trim().toLowerCase();
- return orderedRecords().filter(([,r])=>(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
+ if(filter==='page')return [];
+ if(filter==='question')return listQuestions(plain,bankPlace,{...bankShow,query:$('search').value});
+ const query=$('search').value.trim().toLowerCase(),tag=$('tag-filter').value.trim().toLowerCase(),here=memoFilter(filter);
+ return orderedRecords().filter(([id,r])=>here(id)&&(filter==='trash'?r.deleted:!r.deleted)&&(filter==='all'||filter==='trash'||r.kind===filter||(filter==='pinned'&&r.pinned))&&inCategory(r,filter)&&(filter!=='todo'||!todoTag||r.tag===todoTag)&&(!tag||(r.tag||'').toLowerCase().includes(tag))&&matches(r,query));
 }
 function chooseCategory(value){
+ if(value==='notebook'){if(parts.includes(library?filter:quickFilter))return;value=part;}
+ if(value==='page'&&inNotebook()||inNotebook()&&!mayLeave())return;
+ if(value==='stocks'||value==='page'&&library){
+  if(value==='stocks'&&!config.stocks||!mayLeave())return;
+  categorySelection(value);
+  openLibraryPage();
+  return;
+ }
  const draft=editing&&selected===null;
  if(library&&editing&&!draft&&!mayLeave())return;
  categorySelection(value);
@@ -201,6 +290,7 @@ function chooseCategory(value){
  }else if(library&&!draft){openDefaultRecord();}
  renderList();rememberPlace();
  if(value==='grammar')void loadGrammar();
+ if(value==='question')void takeRounds(true);
  // Opening 待办 is usually to jot one down.
  if(value==='todo'&&!draft)$(library?'todo-title-library':'todo-title-quick').focus({preventScroll:true});
 }
@@ -216,18 +306,24 @@ function setEditing(value){
  // A to-do gets a done button in place of copy.
  const todo=plain.get(selected)?.kind==='todo';
  $('done').hidden=value||!todo;$('done').disabled=!todo||gone;$('copy').hidden=todo&&!value;
+ showLevel();
  if(value)fitEditor();
 }
 function showViewer(){
  const r=plain.get(selected);
  $('empty-record').hidden=!!r;$('read-content').hidden=!r;
+ showQuestion(r);
  if(!r){$('kind-label').textContent='备忘录';$('edited').textContent='';$('prompt-tools').hidden=true;return;}
  $('kind-label').textContent=names[r.kind]||'记录';
  // A config shows its code coloured, with line numbers, and its 说明 under it in place of the body.
  const config=r.kind==='config';$('read-config').hidden=!config||!r.body;
  if(config&&r.body){const format=formatOf(r);$('read-format').textContent=formatNames[format];$('read-format').title=r.lang?'格式':'自动识别的格式，编辑时可以改';$('read-lines').textContent=renderCode($('read-code'),r.body,format)+' 行';}
  else $('read-code').replaceChildren();
- renderLinked($('read-title'),r.title);renderRich($('read-body'),config?r.note||'':r.body||'');$('read-body').classList.toggle('config-note',config);
+ renderLinked($('read-title'),r.title);
+ $('read-body').oncopy=$('read-body').onclick=null;$('read-body').classList.toggle('nb-body',r.kind==='page');
+ if(r.kind==='page'){$('read-body').replaceChildren();void showPage(selected,r).catch(e=>{if(e!==loggedOut)notice(e.message,'error');});}
+ else if(r.kind==='question')renderAnswer($('read-body'),r.body,copyBlock);else renderRich($('read-body'),config?r.note||'':r.body||'');
+ $('read-body').classList.toggle('config-note',config);$('read-body').classList.toggle('bank-answer',r.kind==='question');
  $('read-tag').textContent=r.tag||'';$('read-secret').hidden=r.kind!=='password';
  $('read-account').textContent=r.account||'';$('view-password').value=r.password||'';
  $('view-password').type='password';renderSite($('read-site'),r.site||'');
@@ -241,18 +337,23 @@ function showViewer(){
  }
 }
 function resetEditor(){
- document.body.classList.remove('quick-list');
  const category=library?filter:quickFilter;
- if(category==='trash'||category==='grammar')categorySelection('all');
+ if(category==='page'){openNote();return;}
+ forms++;filledWith=null;overtaken=false;
+ document.body.classList.remove('quick-list');
+ if(['trash','grammar','stocks'].includes(category))categorySelection('all');
  selected=null;$('kind').value=isRecordKind(category)?category:'note';for(const id of fields)$(id).value='';
  if($('kind').value==='todo')$('tag').value=todoTag;
+ placeForm.set({category:bankPlace.category===none?'':bankPlace.category,subs:bankPlace.sub?[bankPlace.sub]:[],qtype:bankShow.type});placeChosen=!!bankPlace.sub;
+ setMemoFolder(category==='note'&&memoAt!==none?memoAt:'',true);
  pinned=false;$('pin').setAttribute('aria-pressed','false');$('edited').textContent='新建记录';
  dirty=false;updateKind();setEditing(true);renderList();fitReadingWindow();$('title').focus();
 }
 function loadEditor(id,edit=false,open=true){
- const r=plain.get(id);if(!r)return;selected=id;
+ const r=plain.get(id);if(!r)return;selected=id;forms++;filledWith=r;overtaken=false;
  document.body.classList.toggle('quick-list',!open);
  for(const field of fields)$(field).value=r[field]||'';
+ placeForm.set(r);placeChosen=!!r.category;setMemoFolder(memos.refresh().note(id)?.folder||'');
  $('kind').value=r.kind;pinned=!!r.pinned;$('pin').setAttribute('aria-pressed',String(pinned));
  dirty=false;updateKind();setEditing(edit&&!r.deleted);showViewer();renderList();
  try{localStorage.setItem('tnotes-last-viewed',id);}catch{}
@@ -262,49 +363,61 @@ function loadEditor(id,edit=false,open=true){
 // how far each list was scrolled. Only record ids and category names are kept, in this window's own browser
 // storage; never any record content. It is put back after every login, including the automatic one.
 const placeKey='tnotes-place',listScroll={quick:0,library:0};let placeTimer;
+const lists=Object.fromEntries([['quick','recent-list'],['library','record-list']].map(([view,id])=>[view,{box:$(id),rows:longList($(id),{ready:refreshIcons})}]));
 function rememberPlace(){
  if(!keys)return;
- const place={library,filter,quickFilter,todoTag,selected,grammarEntry,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
+ const place={library,filter,quickFilter,part,todoTag,selected,grammarEntry,bankPlace,bankShow,bankOpen:[...bankOpen],memoAt,memoOpen:[...memoOpen],notebook:notebookPlace,open:!document.body.classList.contains('quick-list'),scroll:listScroll};
  try{localStorage.setItem(placeKey,JSON.stringify(place));}catch{}
 }
 function rememberPlaceSoon(){clearTimeout(placeTimer);placeTimer=setTimeout(rememberPlace,300);}
 function restoreScroll(){
- const list=library?$('record-list'):$('recent-list'),top=library?listScroll.library:listScroll.quick;
- if(top)requestAnimationFrame(()=>{list.scrollTop=top;});
+ const view=library?'library':'quick',{box,rows}=lists[view],top=listScroll[view];
+ if(top)requestAnimationFrame(()=>{rows.reach(top);box.scrollTop=top;});
 }
 function restorePlace(){
  let place=null;try{place=JSON.parse(localStorage.getItem(placeKey)||'null');}catch{}
  if(!place||typeof place!=='object'){openDefaultRecord();return;}
  const known=value=>typeof value==='string'&&(isRecordKind(value)||['all','pinned','trash','grammar'].includes(value));
- if(known(place.filter))filter=place.filter;
+ if(known(place.filter)||(config.stocks&&place.filter==='stocks'))filter=place.filter;
  if(known(place.quickFilter)&&place.quickFilter!=='trash')quickFilter=place.quickFilter;
+ part=[filter,quickFilter,place.part].find(value=>parts.includes(value))||'page';
+ if(place.notebook&&typeof place.notebook==='object')notebookPlace=place.notebook;
  if(typeof place.todoTag==='string')setTodoTag(place.todoTag);
+ const text=value=>typeof value==='string'?value:'';
+ bankPlace={inbox:place.bankPlace?.inbox===true,category:text(place.bankPlace?.category),sub:text(place.bankPlace?.sub)};
+ bankShow={type:types[place.bankShow?.type]?place.bankShow.type:'',level:text(place.bankShow?.level)};
+ bankOpen=new Set((Array.isArray(place.bankOpen)?place.bankOpen:[]).filter(name=>typeof name==='string'));
+ memoAt=text(place.memoAt);for(const id of Array.isArray(place.memoOpen)?place.memoOpen:[])if(typeof id==='string')memoOpen.add(id);
  for(const view of ['quick','library'])if(Number.isFinite(place.scroll?.[view]))listScroll[view]=place.scroll[view];
  if(typeof place.selected==='string'&&plain.has(place.selected))selected=place.selected;
  if(place.library===true&&!library)setView(true);
  if(typeof place.grammarEntry==='string')grammarEntry=place.grammarEntry;
+ if(inBank())checkPlace();
  openDefaultRecord();
  if(inGrammar())void loadGrammar();
+ if(inBank())void takeRounds(true);
  // In the quick view a record that was open is opened again; otherwise the list shows with it selected.
  if(!library&&place.open&&selected&&plain.has(selected)&&!plain.get(selected).deleted)loadEditor(selected,false,true);
  else restoreScroll();
 }
 function openDefaultRecord(){
  let previous;try{previous=localStorage.getItem('tnotes-last-viewed');}catch{}
- const candidates=library?libraryRecords():orderedRecords().filter(([,r])=>!r.deleted&&inCategory(r,quickFilter));
+ const here=memoFilter(quickFilter),candidates=library?libraryRecords():quickFilter==='page'?[]:quickFilter==='question'?listQuestions(plain,bankPlace):orderedRecords().filter(([id,r])=>!r.deleted&&inCategory(r,quickFilter)&&here(id));
  const available=new Set(candidates.map(([id])=>id));
  const wanted=available.has(selected)?selected:available.has(previous)?previous:candidates[0]?.[0];
  if(wanted){loadEditor(wanted,false,false);return;}
  selected=null;for(const id of fields)$(id).value='';pinned=false;dirty=false;
  $('pin').setAttribute('aria-pressed','false');setEditing(false);showViewer();if(library&&isRecordKind(filter))$('kind-label').textContent=names[filter];document.body.classList.add('quick-list');renderList();fitReadingWindow();
 }
-function mayLeave(){return !dirty||confirm('当前修改尚未保存。确定放弃这次修改吗？');}
+function mayLeave(){return (!dirty||confirm('当前修改尚未保存。确定放弃这次修改吗？'))&&(!notebook||notebook.leave());}
 function showQuickList(){
  if(!mayLeave())return;
  if(selected)loadEditor(selected,false,false);else openDefaultRecord();
  $('quick-search').focus({preventScroll:true});restoreScroll();
 }
 function focusSearch(){
+ if(library&&filter==='stocks'){stockView?.focus();return;}
+ if(inNotebook()){notebook?.find();return;}
  if(!library&&!document.body.classList.contains('quick-list')){showQuickList();return;}
  const box=library?$('search'):$('quick-search');box.focus();box.select();
 }
@@ -368,6 +481,11 @@ function growForEditing(){
 // How wide a record wants to be with no line wrapped: its longest line of title, text, heading, code or account
 // details, or its widest table.
 function naturalWidth(content){
+ // An answer is read like a page: a comfortable column, wider only for a table or for its code.
+ if($('read-body').classList.contains('bank-answer')){
+  const code=Math.max(0,...[...content.querySelectorAll('.bank-pre')].map(pre=>pre.scrollWidth+2));
+  return Math.max(680,tableWidth(content),Math.min(980,code));
+ }
  content.classList.add('measuring');let widest=0;
  for(const element of content.querySelectorAll('#read-title,#read-body>.md-text,#read-body>.md-h,#read-body>.md-pre,#read-code,.read-field p'))
   if(element.getClientRects().length)widest=Math.max(widest,element.getBoundingClientRect().width+(element.id==='read-code'?2:0));
@@ -462,7 +580,7 @@ function renderGrammar(){
  $('quick-count').textContent=new Set(entries.map(entry=>entry.day)).size+' 天 · '+total+' 篇';
  if(!library)return;
  // Drawn again only when something shown changed, so a sync does not lose the reader's place or folded lessons.
- const entry=entries.find(e=>e.key===grammarEntry),drawn=entry?entry.key+'|'+query+'|'+entry.lessons.map(l=>l.id+':'+l.v).join(','):'none|'+query;
+ const entry=entries.find(e=>e.key===grammarEntry),drawn=entry?entry.key+'|'+query+'|'+entry.lessons.map(l=>l.id+':'+l.v).join(','):'none|'+grammarLoaded+'|'+query;
  if(drawn===grammarDrawn)return;
  grammarDrawn=drawn;
  $('grammar-title').textContent=entry?entry.name:'语法学习';
@@ -470,32 +588,106 @@ function renderGrammar(){
  if(entry){renderLessons($('grammar-day'),entry,renderRich);$('grammar-page').scrollTop=0;}
  else $('grammar-day').replaceChildren(Object.assign(document.createElement('p'),{className:'empty',textContent:list.textContent}));
 }
+// 笔记本 (notebook.js) is a page of the library like stocker. It is loaded when it is first opened, or when a picture
+// still has to go to the server.
+let notebook=null,notebookPlace,notebookLoading=null,pictures=null,waitingNow=new Set();
+const inNotebook=()=>!!keys&&library&&filter==='page';
+// The quick window lists the notes too, with what the notebook knows of them; `wanted` is the one to open there (or
+// 'new'), once the notebook is ready.
+let noteTools=null,wanted=null;
+async function loadNoteTools(){
+ try{const {about,noteText}=await import('./notedoc.js');noteTools={about,noteText};if(keys&&!library&&quickFilter==='page')renderList();}
+ catch(e){notice(e.message,'error');}
+}
+function openNote(id='new'){wanted=id;categorySelection('page');openLibraryPage();}
+function showNotebook(){const id=wanted;wanted=null;if(id==='new')notebook.create();else if(id)notebook.show(id);else notebook.draw();}
+const pictureDisk={
+ async get(id){try{return new Uint8Array(await (await rawApi('/api/pictures/'+id)).arrayBuffer());}catch(e){if(e.status===404)return null;throw e;}},
+ put:(id,data,sent)=>rawApi('/api/pictures/'+id+(sent?'?sent=1':''),{method:'PUT',body:data}),
+ waiting:async()=>(await (await rawApi('/api/pictures')).json()).waiting,
+ sent:id=>rawApi('/api/pictures/'+id,{method:'POST'})
+};
+const pictureServer={
+ async get(id){if(!config.remote||!token)return null;try{return new Uint8Array(await (await rawApi('/v1/files/part?object='+id+'&n=0')).arrayBuffer());}catch{return null;}},
+ enter:item=>rawApi('/v1/files',{method:'PUT',body:JSON.stringify({items:[item]})}).then(res=>res.json()),
+ put:(id,data)=>rawApi('/v1/files/part?object='+id+'&n=0',{method:'PUT',body:data})
+};
+async function openPictures(){
+ const mine=keys,{createPictures}=await import('./pictures.js');if(keys!==mine)throw loggedOut;
+ return pictures||=createPictures({key:mine.key,vault:profile().id,disk:pictureDisk,server:pictureServer});
+}
+async function syncPictures(){
+ try{
+  if(!pictures&&!(await pictureDisk.waiting()).length)return;
+  const ready=await openPictures();for(const id of ['notebook-page','read-body'])ready.retry($(id));await ready.send();
+ }catch(e){if(e!==loggedOut&&keys)notice(e.message,'error','sync');}
+}
+function drawNotebook(){
+ if(notebook){showNotebook();return;}
+ notebookLoading||=(async()=>{
+  const mine=keys,[{createNotebook},ready]=await Promise.all([import('./notebook.js'),openPictures()]);if(keys!==mine)return;
+  notebook=createNotebook($('notebook-page'),{
+   records:()=>{waitingNow=new Set((cache.data?.items||[]).filter(x=>x.pending).map(x=>x.id));return plain;},record:id=>plain.get(id),waiting:id=>waitingNow.has(id)||unsaved.has(id),
+   apply:applyLocal,pictures:ready,copy:text=>navigator.clipboard.writeText(text),openLink:href=>guarded(()=>openLink(href))(),error:text=>notice(text,'error'),menu:openRowMenu,place:value=>{notebookPlace=value;rememberPlaceSoon();}
+  },notebookPlace);
+  if(inNotebook()){notebook.draw();if(wanted)showNotebook();}
+ })().catch(e=>{if(e!==loggedOut)notice(e.message,'error');}).finally(()=>{notebookLoading=null;});
+}
+// A note of the notebook in the trash, read only.
+async function showPage(id,r){
+ const [{drawBody},ready]=await Promise.all([import('./notedoc.js'),openPictures()]);if(selected!==id||plain.get(id)!==r)return;
+ drawBody($('read-body'),r.body,{pictures:ready,copy:text=>navigator.clipboard.writeText(text),openLink:href=>guarded(()=>openLink(href))()});
+}
+// What is being written in the notebook is saved before the vault is closed or backed up.
+const saveNotebook=async()=>{if(notebook?.touched())await notebook.save();};
+function setRail(wide){
+ document.body.classList.toggle('rail-wide',wide);const label=wide?'只显示图标':'显示名称',button=$('rail-toggle');setIcon(button,wide?'panel-left-close':'panel-left-open',label);button.title=label;refreshIcons(button);
+}
+for(const button of document.querySelectorAll('.sidebar>[data-filter]'))button.title=button.textContent.trim();
+$('rail-toggle').addEventListener('click',()=>{const wide=!document.body.classList.contains('rail-wide');setRail(wide);try{localStorage.setItem('tnotes-rail',wide?'1':'0');}catch{}});
+{let wide=false;try{wide=localStorage.getItem('tnotes-rail')==='1';}catch{}setRail(wide);}
+let stockView;
+function openLibraryPage(){
+ if(!library)setView(true);
+ openDefaultRecord();
+ rememberPlace();
+}
 function renderList(){
- syncCategoryButtons();
+ // A row being dragged stays until it is dropped.
+ if(memoTree.dragging())return;
+ syncCategoryButtons();if(inBank())checkPlace();drawMemoFolders();
+ const stockOpen=!!(keys&&library&&filter==='stocks'&&stockView);
+ document.body.classList.toggle('stock-library',stockOpen);
+ $('stock-page').hidden=!stockOpen;
+ stockView?.setActive(stockOpen);
+ const partsOpen=!!keys&&library&&parts.includes(filter);document.body.classList.toggle('notebook-open',partsOpen);
+ $('notebook-parts').hidden=!partsOpen;$('quick-parts').hidden=library||!parts.includes(quickFilter);
+ document.body.classList.toggle('notebook-library',inNotebook());$('notebook-page').hidden=!inNotebook();if(inNotebook())drawNotebook();
+ const notesQuick=!library&&quickFilter==='page';if(notesQuick&&!noteTools)void loadNoteTools();
+ const noteShelf=notesQuick&&shelf(plain);
  const grammarLibrary=library&&filter==='grammar',grammarQuick=!library&&quickFilter==='grammar';
+ document.body.classList.toggle('bank-open',inBank());
  document.body.classList.toggle('grammar-library',grammarLibrary);
  for(const [id,shown] of [['record-list',!grammarLibrary],['grammar-days',grammarLibrary],['grammar-page',grammarLibrary],['new-record',!grammarLibrary],['recent-list',!grammarQuick],['grammar-quick',grammarQuick],['quick-new',!grammarQuick]])$(id).hidden=!shown;
  // A tag filter whose to-dos are all gone shows everything again.
  const tags=todoTags();if(todoTag&&!tags.some(([tag])=>tag===todoTag))setTodoTag('',false);
  const quickQuery=$('quick-search').value.trim().toLowerCase();
- const ordered=orderedRecords(),waiting=new Set((cache.data?.items||[]).filter(x=>x.pending).map(x=>x.id));
- const visible=libraryRecords();
+ const waiting=new Set((cache.data?.items||[]).filter(x=>x.pending).map(x=>x.id));
  // In the 待办 category open to-dos come first, newest added on top, then the finished ones folded under 已完成,
  // most recently finished on top. Editing one does not move it.
- function draw(container,rows,previews=false,todos=false){
-  container.replaceChildren();
+ function draw(view,shows,rows,previews=false,todos=false,questions=false){
   const added=r=>r.created||r.updated,finishedAt=r=>r.doneAt||r.updated;
   const open=todos?rows.filter(([,r])=>!r.done).sort(([,a],[,b])=>Number(!!b.pinned)-Number(!!a.pinned)||added(b)-added(a)):rows;
   const done=todos?rows.filter(([,r])=>r.done).sort(([,a],[,b])=>finishedAt(b)-finishedAt(a)):[];
-  if(!open.length){const p=document.createElement('p');p.className='empty';p.textContent=todos?(done.length?'待办都完成了':'暂无待办'):'暂无记录';container.append(p);}
-  for(const row of open)container.append(recordRow(row,previews));
-  if(!done.length)return;
-  container.append(doneHeading(done.map(([id])=>id)));
-  if(showDone)for(const row of done)container.append(recordRow(row,previews));
+  const row=entry=>()=>recordRow(entry,previews);
+  lists[view].rows.fill(JSON.stringify(shows),[
+   ...(open.length?open.map(row):[()=>element('p','empty',todos?(done.length?'待办都完成了':'暂无待办'):questions?bankEmpty():memoAt&&inMemos()&&!(library?$('search'):$('quick-search')).value.trim()?'这里还没有备忘录。点“＋”写第一条。':notesQuick?(quickQuery?'没有找到匹配的笔记':'还没有笔记。点“＋”写第一篇。'):'暂无记录')]),
+   ...(done.length?[()=>doneHeading(done.map(([id])=>id)),...(showDone?done.map(row):[])]:[])]);
  }
  function recordRow([id,r],previews){
-   const todo=r.kind==='todo',config=r.kind==='config';
-   const b=document.createElement('div');b.className='record'+(todo?' todo':'')+(finished(r)?' done':'')+(id===selected?' active':'');b.dataset.id=id;
+   const todo=r.kind==='todo',config=r.kind==='config',question=r.kind==='question',note=r.kind==='page'&&!r.deleted;
+   const memo=r.kind==='note'&&!r.deleted,folder=memo&&memos.shelf.note(id)?.folder;
+   const b=document.createElement('div');b.className='record'+(todo?' todo':'')+(question?' question':'')+(finished(r)?' done':'')+(id===selected?' active':'');b.dataset.id=id;
    if(todo){
     const check=document.createElement('button'),mark=document.createElement('i'),label=r.done?'标为未完成':'标记完成';
     check.className='todo-check';check.title=label;check.setAttribute('aria-label',label+'：'+r.title);check.setAttribute('aria-pressed',String(!!r.done));check.disabled=!!r.deleted;
@@ -509,16 +701,27 @@ function renderList(){
    if(todo){
     if(r.tag){const pill=document.createElement('span');pill.className='todo-tag';pill.textContent=r.tag;meta.append(pill);}
     meta.append(todoTime(r)+(waiting.has(id)?' · 待同步':''));
+   // A question says where it belongs and how well it is known.
+   }else if(question){
+    if(levels[r.level])meta.append(element('span','bank-mark level-'+r.level,levels[r.level]));
+    meta.append([placeName(r),r.qtype==='point'?types.point:'',r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':''));
+   // A note of the notebook says which folder it is in.
+   }else if(note){meta.textContent=[noteShelf?noteShelf.pathText(noteShelf.note(id).folder):names.page,r.tag,r.pinned?'置顶':''].filter(Boolean).join(' · ')+(waiting.has(id)?' · 待同步':'');
+   // So does a memo, and a click there puts it into another one.
+   }else if(memo){
+    const place=element('span','record-place');place.title='点一下，换一个文件夹';place.append(icon('folder'),folder?memos.shelf.pathText(folder):outside);
+    place.addEventListener('click',event=>{event.stopPropagation();guarded(()=>changeFolder(id))();});
+    meta.append(...(folder?[]:['备忘录 · ']),place,(r.tag?' · '+r.tag:'')+(waiting.has(id)?' · 待同步':''));
    // A config says which format it is in, and previews its 说明, or its code when it has none.
    }else meta.textContent=(config?formatNames[formatOf(r)]:names[r.kind])+' · '+(r.tag||'未分类')+(waiting.has(id)?' · 待同步':'');
    wrap.append(title,meta);
    if(previews&&(!todo||r.body)){
-    const preview=document.createElement('p'),code=config&&!r.note;preview.className='record-preview'+(code?' code-preview':'');
+    const known=note&&noteTools?.about(r),preview=document.createElement('p'),code=note?!!known&&!known.plain:config&&!r.note;preview.className='record-preview'+(code?' code-preview':'');
     // Each line of the preview stays one line (the first two show, cut short with … when too long).
-    const lines=(r.kind==='password'?(r.account||'未填写账户'):code?r.body:plainText(config?r.note:r.body||'')).split('\n');
+    const lines=(note?known?known.plain||known.firstCode:'':r.kind==='password'?(r.account||'未填写账户'):code?r.body:plainText(config?r.note:r.body||'')).split('\n');
     lines.forEach((line,index)=>{if(index)preview.append('\n');const span=document.createElement('span');span.textContent=line;preview.append(span);});wrap.append(preview);
    }
-   if(!todo)open.append(i);open.append(wrap);open.addEventListener('click',()=>{if(mayLeave())loadEditor(id);});b.append(open);
+   if(!todo&&!question)open.append(i);open.append(wrap);open.addEventListener('click',()=>{if(!mayLeave())return;if(note)openNote(id);else loadEditor(id);});b.append(open);
    const actions=document.createElement('div');actions.className='record-actions';
    // run() returns false when nothing reached the clipboard yet, e.g. a dialog took over.
    const action=(icon,label,enabled,run)=>{
@@ -532,18 +735,21 @@ function renderList(){
     }));actions.append(button);
    };
    const copyAction=(icon,label,text,secret=false)=>action(icon,label,!!text,()=>copy(text,secret));
-   const link=r.deleted?null:firstLink(r);
-   if(link)action('external-link','用默认浏览器打开链接',true,()=>openLink(link));
+   const link=r.deleted||note?null:firstLink(r);
+   if(link&&!question)action('external-link','用默认浏览器打开链接',true,()=>openLink(link));
    if(!r.deleted){
-    if(r.kind==='password'){copyAction('user-round','复制账号',r.account);copyAction('key-round','复制密码',r.password,true);}
+    if(note)action('copy','复制全文',!!noteTools,()=>copy(noteTools.noteText(r)));
+    else if(r.kind==='password'){copyAction('user-round','复制账号',r.account);copyAction('key-round','复制密码',r.password,true);}
     // Copying a template with unfilled {{variables}} is never what is wanted; ask for the values first.
     else if(r.kind==='prompt'&&promptVariables(r.body).length)action('braces','填充变量后复制',true,()=>{openPromptDialog(r.body);return false;});
     else if(config)copyAction('copy','复制配置',r.body);
+    else if(question){if(previews)copyAction('copy','复制答案',r.body||r.title);}
     else if(!todo)copyAction('copy',r.body?'复制内容':'复制标题',r.body||r.title);
    }
-   b.append(actions);return b;
+   b.append(actions);if(library&&filter==='note')memoTree.drag(b,{item:id},r.title);return b;
  }
- const quickRows=ordered.filter(([,r])=>!r.deleted&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
+ // Only the list on the screen has rows; the other one is drawn when it is opened.
+ const here=memoFilter(quickFilter),visible=library?libraryRecords():[],quickRows=library?[]:quickFilter==='question'?listQuestions(plain,bankPlace,{query:quickQuery}):orderedRecords().filter(([id,r])=>!r.deleted&&here(id)&&matches(r,quickQuery)&&(quickFilter==='all'||r.kind===quickFilter||(quickFilter==='pinned'&&r.pinned))&&inCategory(r,quickFilter)&&(quickFilter!=='todo'||!todoTag||r.tag===todoTag));
  for(const [id,category] of [['todo-add-quick',quickFilter],['todo-add-library',filter]])$(id).parentElement.hidden=category!=='todo';
  // Tag filters for to-dos: 全部 and each tag with its open count. A tag with nothing left to do is left out, unless it
  // is the one being filtered by. Choosing the chosen tag again shows all.
@@ -567,11 +773,410 @@ function renderList(){
   }
  }
  $('todo-tag-list').replaceChildren(...todoTagHistory().map(tag=>Object.assign(document.createElement('option'),{value:tag})));
- draw($('record-list'),visible,false,filter==='todo');draw($('recent-list'),quickRows,true,quickFilter==='todo');
- $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习'}[quickFilter]||names[quickFilter];
- $('quick-count').textContent=quickFilter==='todo'?quickRows.filter(([,r])=>!r.done).length+' 条未完成':quickRows.length+' 条';
+ lists[library?'quick':'library'].box.replaceChildren();
+ if(library)draw('library',[filter,todoTag,bankPlace,bankShow,memoAt,$('search').value,$('tag-filter').value],visible,false,filter==='todo',filter==='question');
+ else draw('quick',[quickFilter,todoTag,bankPlace,memoAt,quickQuery],quickRows,true,quickFilter==='todo',quickFilter==='question');
+ renderBank(visible.length);
+ $('quick-title').textContent={all:'全部记录',pinned:'已置顶',grammar:'语法学习',question:'题库',page:'笔记本'}[quickFilter]||names[quickFilter];
+ $('quick-count').textContent=quickFilter==='todo'?quickRows.filter(([,r])=>!r.done).length+' 条未完成':quickRows.length+(notesQuick?' 篇':' 条');
  if(grammarLibrary||grammarQuick)renderGrammar();
  refreshIcons();
+}
+// ---- 备忘录 in folders with sub-folders (folders.js holds what the notebook and the phone share). In the library the folders
+// are a column of their own beside the list, the quick window has them as chips. `memoAt` is the place shown (placeOn);
+// `memoFolder` is what the form says, which counts once it was chosen there.
+let memoAt='',memoFolder='',memoMoved=false;const memoOpen=new Set();
+const inMemos=()=>library?filter==='note':quickFilter==='note';
+const memos=folderTools({records:()=>plain,apply:applyLocal},drawMemos,memoFolders);
+const memoTree=folderTree(memos,$('memo-tree'),{open:memoOpen,add:'新建备忘录',create:newMemo,select:chooseMemos,added:chooseMemos,active:id=>memoAt===id,
+ rows:()=>{
+  const all=memos.shelf.notes,out=all.filter(n=>!n.folder).length,row=(at,icon,label,count,takes)=>({icon,label,count,active:memoAt===at,takes,run:()=>chooseMemos(at)});
+  return [row('','files','全部备忘录',all.length),...(memos.shelf.folders.size?[row(none,'sticky-note',outside,out,true)]:[])];
+ },
+ // A memo being written in a folder that goes: the form closes first.
+ may:f=>{if(!editing||!memos.shelf.below(f.id).includes(memoFolder))return true;if(!mayLeave())return false;editing=false;dirty=false;return true;},
+ menu:openRowMenu,kept:rememberPlaceSoon,draw:renderList,empty:'还没有文件夹。在这里点右键，或者点右上角的按钮新建一个，再把备忘录拖进去。'});
+const memoPlaceName=()=>memoAt===none?outside:memos.shelf.folder(memoAt)?.name||'';
+function memoFilter(category){
+ if(category!=='note')return ()=>true;
+ memoAt=placeOn(memos.refresh(),memoAt);return inPlace(memos.shelf,memoAt);
+}
+function drawMemos(){
+ if(!editing&&(!selected||plain.get(selected)?.deleted&&filter!=='trash')){selected=null;openDefaultRecord();return;}
+ if(!editing)showViewer();renderList();
+}
+function chooseMemos(at){
+ if(editing&&!mayLeave())return;
+ if(editing){editing=false;dirty=false;}
+ memoAt=at;memoTree.reveal(at);listScroll[library?'library':'quick']=0;
+ if(library)openDefaultRecord();else renderList();
+ rememberPlace();
+}
+// While the memo is being edited, its folder belongs to the form, as pinning does.
+function changeFolder(id){const n=memos.refresh().note(id);if(editing&&id===selected)$('folder').click();else if(n)return memos.moveTo(n);}
+function newMemo(folder=memoAt){if(!mayLeave())return;editing=false;dirty=false;memoAt=folder;memoTree.reveal(folder);resetEditor();}
+function drawMemoFolders(){
+ const open=library&&filter==='note';memoAt=placeOn(memos.refresh(),memoAt);const s=memos.shelf,quick=!library&&quickFilter==='note'&&s.folders.size>0;
+ document.body.classList.toggle('memos-open',open);$('memo-tree').hidden=!open;$('memo-quick').hidden=!quick;
+ if(open)memoTree.draw();
+ if(!quick)return;
+ const chip=(label,count,active,at,f)=>{
+  const button=element('button',active?'active':'',label);button.type='button';button.setAttribute('aria-pressed',String(active));if(count)button.append(element('small','',String(count)));
+  button.addEventListener('click',()=>chooseMemos(at));if(f)button.addEventListener('contextmenu',event=>openRowMenu(event,button,memoTree.items(f)));return button;
+ };
+ // The chosen folder once more goes back to the one around it.
+ const lines=folderLines(s,memoAt).map(line=>line.map(({f,count,active})=>chip(f.name,count,active,f.id===memoAt?f.parent:f.id,f)));
+ lines[0].unshift(chip('全部',0,!memoAt,''),chip(outside,s.notes.filter(n=>!n.folder).length,memoAt===none,none));
+ $('memo-quick').replaceChildren(...lines.map(line=>{const box=element('div','todo-tags');box.append(...line);return box;}));
+}
+// Which folder it is in, over a memo; a click moves it.
+function showMemoFolder(r){
+ const n=r?.kind==='note'&&!r.deleted&&memos.refresh().note(selected);if(!n||!memos.shelf.folders.size)return;
+ const place=element('button','bank-crumb');place.type='button';place.title='移动到别的文件夹';place.append(icon('folder'),n.folder?memos.shelf.pathText(n.folder):outside);
+ place.addEventListener('click',()=>memos.moveTo(n));$('read-bank').replaceChildren(place);$('read-bank').hidden=false;
+}
+function setMemoFolder(id,moved=false){
+ memoFolder=id;memoMoved=moved;$('folder').replaceChildren(icon('folder'),element('span','',id?memos.shelf.pathText(id):outside),icon('chevron-down'));
+}
+$('folder').addEventListener('click',guarded(async()=>{const form=forms,to=await memos.pick('放进哪个文件夹',memoFolder,[],outside);if(to!==undefined&&to!==memoFolder&&form===forms){setMemoFolder(to,true);markDirty();}}));
+// A memo saved into another folder than the one shown takes the list along.
+function followMemo(id){const n=memos.refresh().note(id);if(n&&memoAt&&inMemos()&&!inPlace(memos.shelf,memoAt)(id)){memoAt=n.folder||none;memoTree.reveal(memoAt);}}
+// ---- 题库: questions and answers under categories with sub-categories of their own (bank.js holds what the phone shares).
+// In the library the categories are the left column, the middle lists the questions and the right shows the answer; the
+// quick window has the categories as chips.
+let bankPlace={inbox:false,category:'',sub:''},bankShow={type:'',level:''},bankOpen=new Set(),placeChosen=false;
+const inBank=()=>library?filter==='question':quickFilter==='question';
+const bankCatalog=()=>catalogOf(plain.values());
+const equal=(a,b)=>a.toLowerCase()===b.toLowerCase();
+const copyBlock=async text=>{try{await copy(text);}catch(e){notice(e.message,'error');}};
+const placeForm=placePicker($('bank-fields'),{catalog:bankCatalog,ask:askName,changed:()=>{placeChosen=true;markDirty();}});
+function element(tag,className,text){const e=document.createElement(tag);if(className)e.className=className;if(text!==undefined)e.textContent=text;return e;}
+function iconButton(className,name,label,run){
+ const button=element('button',className),symbol=document.createElement('i');button.type='button';button.title=label;button.setAttribute('aria-label',label);
+ symbol.dataset.lucide=name;button.append(symbol);button.addEventListener('click',guarded(run));return button;
+}
+// A name for a category: resolves to what was typed, or null when the dialog was closed.
+function askName(title,initial=''){
+ return new Promise(resolve=>{
+  const dialog=$('name-dialog');$('name-label').textContent=title;$('name-input').value=initial;dialog.returnValue='';
+  dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ok'?$('name-input').value:null),{once:true});
+  dialog.showModal();$('name-input').select();
+ });
+}
+$('name-form').addEventListener('submit',event=>{event.preventDefault();$('name-dialog').close('ok');});
+function choosePlace(place){
+ if(editing&&!mayLeave())return;
+ if(editing){editing=false;dirty=false;}
+ bankPlace={inbox:false,category:'',sub:'',...place};
+ if(bankPlace.category)bankOpen.add(bankPlace.category);
+ listScroll[library?'library':'quick']=0;
+ if(library)openDefaultRecord();else renderList();
+ rememberPlace();
+}
+const placeTitle=()=>bankPlace.inbox?'待整理':!bankPlace.category?'全部题目':(bankPlace.category===none?'未分类':bankPlace.category)+(bankPlace.sub?' › '+bankPlace.sub:'');
+function bankEmpty(){
+ if((library?$('search'):$('quick-search')).value.trim()||library&&(bankShow.type||bankShow.level))return '没有找到匹配的题目';
+ if(bankPlace.inbox)return '没有等着整理的内容。在 Claude 或 Codex 里对一个回答说“加入题库”，它就会出现在这里。';
+ return '这里还没有题目。点“＋”新建，把 Claude 或 Codex 的回答粘贴进来就行。';
+}
+function renderBank(shown){
+ const bank=library&&filter==='question',quick=!library&&quickFilter==='question';
+ for(const [id,visible] of [['bank-tree',bank],['bank-head',bank],['bank-quick',quick]])$(id).hidden=!visible;
+ const hint=value=>value==='note'&&memoAt?'在「'+memoPlaceName()+'」里搜索':({question:'搜索题目和答案',grammar:'搜索语法课',page:'搜索笔记'})[value]||'搜索记录';$('search').placeholder=hint(filter);$('quick-search').placeholder=hint(quickFilter);
+ if(!bank&&!quick)return;
+ const catalog=bankCatalog(),counts=countPlaces(plain.values());
+ if(quick){drawQuickPlaces(catalog,counts);return;}
+ drawTree(catalog,counts);
+ $('bank-place').textContent=placeTitle();$('bank-count').textContent=shown+' 题';
+ $('bank-type').replaceChildren(...[['','全部'],...Object.entries(types)].map(([value,label])=>{
+  const active=bankShow.type===value,button=element('button',active?'active':'',label);button.type='button';button.setAttribute('aria-pressed',String(active));
+  button.addEventListener('click',()=>showOnly({type:value}));return button;
+ }));
+ $('bank-level').value=bankShow.level;$('bank-level').classList.toggle('chosen',!!bankShow.level);
+}
+function showOnly(change){Object.assign(bankShow,change);if(editing)renderList();else openDefaultRecord();rememberPlace();}
+$('bank-level').replaceChildren(...[['','掌握程度'],...levels.map((label,index)=>[String(index),label]),[none,'没标过']].map(([value,label])=>Object.assign(document.createElement('option'),{value,textContent:label})));
+$('bank-level').addEventListener('change',()=>showOnly({level:$('bank-level').value}));
+// A place that is gone (renamed or deleted, here or on another computer) shows everything again.
+function checkPlace(){
+ const at=bankCatalog().find(item=>equal(item.name,bankPlace.category));
+ if(bankPlace.category&&bankPlace.category!==none&&!at)bankPlace={inbox:false,category:'',sub:''};
+ else if(bankPlace.sub&&!at?.subs.some(sub=>equal(sub,bankPlace.sub)))bankPlace.sub='';
+}
+function drawTree(catalog,counts){
+ const rows=[],row=(place,label,count,{level=0,icon,open,menu}={})=>{
+  const active=!!place.inbox===bankPlace.inbox&&equal(place.category||'',bankPlace.category)&&equal(place.sub||'',bankPlace.sub),box=element('div','bank-node depth-'+level+(active?' active':''));
+  if(open!==undefined){
+   const fold=iconButton('bank-fold',open?'chevron-down':'chevron-right',(open?'收起':'展开')+label,()=>{if(open)bankOpen=new Set([...bankOpen].filter(item=>!equal(item,label)));else bankOpen.add(label);renderList();rememberPlace();});
+   fold.setAttribute('aria-expanded',String(open));box.append(fold);
+  }
+  const name=element('button','bank-name');name.type='button';name.title=label;name.setAttribute('aria-pressed',String(active));
+  if(icon){const symbol=document.createElement('i');symbol.dataset.lucide=icon;name.append(symbol);}
+  name.append(element('span','',label),element('small',count?'':'zero',String(count)));name.addEventListener('click',()=>choosePlace(place));box.append(name);
+  if(menu){
+   if(level===0)box.append(iconButton('bank-more','plus','在“'+label+'”下面新建子分类',()=>addSub(label)));
+   box.addEventListener('contextmenu',event=>openRowMenu(event,box,menu));
+  }
+  rows.push(box);
+ };
+ row({inbox:true},'待整理',counts.get('inbox')||0,{icon:'inbox'});
+ row({},'全部题目',counts.get('all')||0,{icon:'layers'});
+ for(const {name,subs} of catalog){
+  const open=[...bankOpen].some(item=>equal(item,name));
+  row({category:name},name,countOf(counts,name),{open,menu:[{icon:'plus',label:'新建子分类',run:()=>addSub(name)},{icon:'pencil',label:'重命名',run:()=>renamePlace(name)},null,{icon:'trash-2',label:'删除分类',danger:true,run:()=>removePlace(name)}]});
+  if(open)for(const sub of subs)row({category:name,sub},sub,countOf(counts,name,sub),{level:1,menu:[{icon:'pencil',label:'重命名',run:()=>renamePlace(name,sub)},null,{icon:'trash-2',label:'删除子分类',danger:true,run:()=>removePlace(name,sub)}]});
+ }
+ if(countOf(counts,none))row({category:none},'未分类',countOf(counts,none),{icon:'circle-help'});
+ const add=element('button','bank-add','＋ 新分类');add.type='button';add.addEventListener('click',guarded(addCategory));
+ $('bank-tree').replaceChildren(...rows,add);
+}
+function drawQuickPlaces(catalog,counts){
+ const line=items=>{
+  const box=element('div','todo-tags');
+  for(const [label,count,active,place] of items){
+   const chip=element('button',active?'active':'',label);chip.type='button';chip.setAttribute('aria-pressed',String(active));
+   if(count)chip.append(element('small','',String(count)));chip.addEventListener('click',()=>choosePlace(place));box.append(chip);
+  }
+  return box;
+ };
+ const {category:here,sub:under,inbox}=bankPlace,at=here&&catalog.find(item=>equal(item.name,here)),waiting=counts.get('inbox')||0,loose=countOf(counts,none);
+ const parts=[line([['全部',0,!inbox&&!here,{}],...(waiting||inbox?[['待整理',waiting,inbox,{inbox:true}]]:[]),
+  ...catalog.map(({name})=>[name,countOf(counts,name),!inbox&&equal(name,here),{category:name}]),...(loose?[['未分类',loose,here===none,{category:none}]]:[])])];
+ if(at&&at.subs.length)parts.push(line(at.subs.map(sub=>[sub,countOf(counts,at.name,sub),equal(sub,under),{category:at.name,sub:equal(sub,under)?'':sub}])));
+ $('bank-quick').replaceChildren(...parts);
+}
+// The categories are saved as one record; lists other computers saved while offline are folded into it. `change` gives what
+// a question becomes when its category is renamed or deleted; questions in the trash follow too.
+async function saveCatalog(categories,change=()=>null){
+ const id=await bankId(profile().id,'catalog'),now=Date.now(),previous=plain.get(id);
+ const entries=[{id,previous,value:{kind:catalogKind,title:'题库分类',body:'',tag:'',categories,pinned:false,deleted:false,created:previous?.created||now,updated:now}}];
+ for(const [other,r] of plain){
+  if(r.kind===catalogKind&&!r.deleted&&other!==id)entries.push({id:other,previous:r,value:{...r,deleted:true,updated:now}});
+  const changed=r.kind==='question'?change(r):null;if(changed)entries.push({id:other,previous:r,value:{...r,...changed}});
+ }
+ applyLocal(entries);
+}
+async function addCategory(){
+ const name=cleanName(await askName('新分类的名字'));if(!name)return;
+ const catalog=bankCatalog(),known=catalog.find(item=>equal(item.name,name));
+ if(!known)await saveCatalog([...catalog,{name,subs:[]}]);
+ choosePlace({category:known?.name||name});
+}
+async function addSub(category){
+ const name=cleanName(await askName('“'+category+'”下面新子分类的名字'));if(!name)return;
+ const catalog=bankCatalog(),known=catalog.find(item=>equal(item.name,category))?.subs.find(sub=>equal(sub,name));
+ if(!known)await saveCatalog(catalog.map(item=>equal(item.name,category)?{...item,subs:[...item.subs,name]}:item));
+ choosePlace({category,sub:known||name});
+}
+const unique=list=>list.filter((item,index)=>list.findIndex(other=>equal(other,item))===index);
+const within=(r,category,sub)=>equal(r.category||'',category)&&(!sub||subsOf(r).some(item=>equal(item,sub)));
+// Renaming to a name that is already there puts the two together.
+async function renamePlace(category,sub=''){
+ const old=sub||category,name=cleanName(await askName((sub?'子分类':'分类')+'“'+old+'”改名为',old));if(!name||name===old)return;
+ if(sub){
+  const swap=list=>unique(list.map(item=>equal(item,sub)?name:item));
+  await saveCatalog(bankCatalog().map(item=>equal(item.name,category)?{...item,subs:swap(item.subs)}:item),r=>within(r,category,sub)?{subs:swap(subsOf(r))}:null);
+  if(equal(bankPlace.sub,sub))bankPlace.sub=name;
+ }else{
+  const list=[];
+  for(const item of bankCatalog()){
+   const to=equal(item.name,category)?name:item.name,known=list.find(other=>equal(other.name,to));
+   if(known)known.subs=unique([...known.subs,...item.subs]);else list.push({name:to,subs:item.subs});
+  }
+  await saveCatalog(list,r=>within(r,category)?{category:name}:null);
+  bankOpen=new Set([...bankOpen].map(item=>equal(item,category)?name:item));
+  if(equal(bankPlace.category,category))bankPlace.category=name;
+ }
+ afterPlaces('已改名为“'+name+'”');
+}
+// Deleting a category keeps its questions: they move to 未分类, or stay in the category when a sub-category goes.
+async function removePlace(category,sub=''){
+ const count=countOf(countPlaces(plain.values()),category,sub);
+ if(!confirm(sub?'删除子分类“'+sub+'”？'+(count?'里面的 '+count+' 道题留在“'+category+'”里。':''):'删除分类“'+category+'”和它的子分类？'+(count?'里面的 '+count+' 道题会移到“未分类”，不会删除。':'')))return;
+ if(sub)await saveCatalog(bankCatalog().map(item=>equal(item.name,category)?{...item,subs:item.subs.filter(other=>!equal(other,sub))}:item),r=>within(r,category,sub)?{subs:subsOf(r).filter(item=>!equal(item,sub))}:null);
+ else await saveCatalog(bankCatalog().filter(item=>!equal(item.name,category)),r=>within(r,category)?{category:'',subs:[]}:null);
+ checkPlace();afterPlaces('已删除');
+}
+function afterPlaces(text){
+ if(editing)renderList();else if(library)openDefaultRecord();else renderList();
+ rememberPlace();notice(text);
+}
+// Above the question: where it belongs (a click changes it), its type and which tool answered; for one still to be
+// sorted, what the content was taken for.
+function showQuestion(r){
+ const question=r?.kind==='question',waiting=question&&!!r.inbox&&!r.deleted;
+ $('read-bank').hidden=!question;$('read-inbox').hidden=!waiting;
+ if(!question){showMemoFolder(r);return;}
+ const place=element('button','bank-crumb',placeName(r));place.type='button';place.title='改分类';place.disabled=!!r.deleted;place.addEventListener('click',()=>openPlace(selected));
+ $('read-bank').replaceChildren(place,element('span','bank-pill',types[r.qtype]||types.interview),...(r.from?[sourceBadge(r.from)]:[]));
+ if(!waiting)return;
+ const from='来自 '+(r.from||'对话')+' 的对话，';
+ $('read-inbox-text').textContent=from+(r.category?'看内容像是“'+placeName(r)+'”。':'还不知道放哪里。');
+ $('inbox-keep').textContent=r.category?'就放这里':'选分类';$('inbox-place').hidden=!r.category;
+}
+$('inbox-keep').addEventListener('click',()=>{const id=selected,r=plain.get(id);if(!r)return;if(r.category)settle(id,{});else openPlace(id);});
+$('inbox-place').addEventListener('click',()=>openPlace(selected));
+$('inbox-drop').addEventListener('click',()=>trashRecord(selected));
+// Sorted: the question leaves 待整理 and the next one waiting comes up.
+function settle(id,change){
+ const waiting=!!plain.get(id)?.inbox;updateRecords([id],()=>({...change,inbox:false}));
+ notice('已放到“'+placeName(plain.get(id))+'”');
+ if(waiting&&bankPlace.inbox&&inBank()&&library){selected=null;openDefaultRecord();return;}
+ if(id===selected&&!editing)showViewer();renderList();
+}
+let placing=null;
+const placeDialog=placePicker($('place-fields'),{catalog:bankCatalog,ask:askName});
+function openPlace(id){
+ const r=plain.get(id);if(!r||editing&&id===selected&&!mayLeave())return;
+ if(editing&&id===selected)loadEditor(id);
+ placing=id;placeDialog.set(r);$('place-dialog').showModal();
+}
+$('place-save').addEventListener('click',()=>{
+ const value=placeDialog.value();if(!value.category){notice('先选一个分类','keep');return;}
+ $('place-dialog').close();if(plain.has(placing))settle(placing,value);
+});
+// 不会 / 模糊 / 会了 under the answer; choosing the chosen one again takes it back.
+function showLevel(){
+ const r=plain.get(selected),row=$('level-row');row.hidden=editing||r?.kind!=='question'||!!r.deleted;if(row.hidden)return;
+ row.replaceChildren(element('span','muted','掌握程度'),...levels.map((label,index)=>{
+  const active=r.level===index,button=element('button','level-'+index+(active?' active':''),label);button.type='button';button.setAttribute('aria-pressed',String(active));
+  button.addEventListener('click',()=>{updateRecords([selected],x=>({level:x.level===index?undefined:index}));showLevel();renderList();});return button;
+ }));
+}
+function questionForm(previous){
+ const old=previous.kind==='question'?previous:{},typed=$('title').value.trim();
+ return {...placeForm.value(),title:typed||splitQuestion($('body').value).title||'未命名题目',level:old.level,from:old.from||'',inbox:false};
+}
+// Which code the answer holds, as it is typed or pasted.
+let hintTimer;
+function bankHint(){clearTimeout(hintTimer);hintTimer=setTimeout(()=>{$('bank-hint').textContent=codeHint($('body').value);},120);}
+$('bank-code').addEventListener('mousedown',event=>event.preventDefault());
+$('bank-code').addEventListener('click',()=>{if(!markCode($('body')))notice('没有找到还没标出来的代码。可以先选中那几行，再点一次。');});
+// Questions written into the bank's folder go straight to their categories. One that is there already gets the new answer
+// when its file has another, unless it was edited here (a saved form has no `wrote`) or thrown away. What each file said
+// last is kept on this computer: one that still says the same must not bring its old answer back over what another
+// computer wrote since. Without that memory yet, the newer of the two counts.
+let writtenSeen='';
+async function takeWritten(files,catalog){
+ const seen=JSON.stringify(files.map(file=>[file.name,file.at])),entries=[],now=Date.now(),key='tnotes-bank-files:'+profile().id;
+ if(seen===writtenSeen)return {entries,keep(){}};
+ let said;try{said=JSON.parse(localStorage.getItem(key));}catch{}
+ const known=!!said,done=new Set();said??={};
+ for(const file of files)for(const [index,item] of writtenQuestions(file.text||'',catalog).entries()){
+  const id=await bankId(profile().id,'written|'+item.title.toLowerCase()),wrote=await bankId(profile().id,item.body);if(!keys)return {entries:[],keep(){}};
+  if(done.has(file.name+'|'+id))continue;
+  done.add(file.name+'|'+id);
+  const old=plain.get(id),here=said[id]??={},last=here[file.name];
+  const changed=last?last!==wrote:!Object.values(here).includes(wrote)&&(known||file.at>old?.updated);
+  here[file.name]=wrote;
+  if(entries.some(entry=>entry.id===id)||old&&(old.deleted||!old.wrote||old.wrote===wrote||!changed))continue;
+  entries.push({id,previous:old,value:old?{...old,body:item.body,wrote,updated:now}:{kind:'question',tag:'',inbox:false,pinned:false,account:'',password:'',site:'',note:'',lang:'',done:false,deleted:false,created:file.at-index,updated:now,...item,wrote}});
+ }
+ writtenSeen=seen;
+ const lost=files.filter(file=>file.text===null).map(file=>file.name);
+ if(lost.length)notice('题目文件读不出来，可能被加密了：'+lost.join('、'),'keep');
+ return {entries,keep(){try{localStorage.setItem(key,JSON.stringify(said));}catch{}}};
+}
+// Rounds of Claude and Codex conversations marked for the bank (see bank.js): new ones go to 待整理. Asked for after a sync,
+// so what another computer already took over is known; `fresh` (the bank is open) has new conversations read first.
+let roundsAt=0,roundsTimer;
+async function takeRounds(fresh=false){
+ if(!keys||config.remote&&!cache.data.lastSync||Date.now()-roundsAt<(fresh?5000:120000))return;
+ roundsAt=Date.now();clearTimeout(roundsTimer);
+ try{
+  const {rounds,written=[],updating}=await api('/api/bank'+(fresh?'?fresh=1':''));if(!keys)return;
+  if(updating)roundsTimer=setTimeout(()=>{if(keys)void takeRounds(true);},20000);
+  const catalog=bankCatalog(),entries=[];
+  for(const round of rounds){const id=await bankId(profile().id,'round|'+round.id);if(!keys)return;if(!plain.has(id))entries.push({id,value:questionFromRound(round,catalog)});}
+  const {entries:direct,keep}=await takeWritten(written,catalog);if(!keys)return;
+  if(!entries.length&&!direct.length)return keep();
+  applyLocal([...entries,...direct]).then(keep,()=>{writtenSeen='';});
+  if(!editing&&direct.some(({id})=>id===selected))showViewer();
+  if(inBank()&&!editing&&!selected)openDefaultRecord();else renderList();
+  const added=direct.filter(entry=>!entry.previous).length,changed=direct.length-added;
+  notice([entries.length&&'收到 '+entries.length+' 道从对话加入的题目，在“笔记本 › 题库 › 待整理”里',added&&'题库新增 '+added+' 道题，已放进各自的分类',changed&&'更新了 '+changed+' 道题的答案'].filter(Boolean).join('；'));
+ }catch(e){if(fresh&&e.status!==404)notice(e.message,'error');}
+}
+// Memos that Claude or Codex wrote for a folder (skills/mem) come over into the vault, with the folders they name. The file
+// goes only once the memo is saved here, and then no plain copy is left. The id comes from the file, so one that could not
+// be deleted yet is not taken twice. A file can also ask for a memo, and bring the new text for it.
+let takingMemos=false;const memosTold=new Set();
+const memoVersion=r=>bankId(profile().id,'version|'+r.title+'|'+r.body);
+// What was asked for goes to Claude or Codex in the clear. What they wrote is given at once; a memo written or changed by
+// hand, or one that seems to hold a password, only once the user allows it here. Undefined while that is open; null when
+// nobody waits for the answer any more.
+let memoAsk=null;const memoAnswers=new Map();
+function closeMemoAsk(){memoAsk?.box.remove();memoAsk=null;}
+async function memoFor(wanted,request,at){
+ if(Date.now()-at>6e5)return null;
+ const s=memos.refresh(),found=findMemos(s,wanted),[n]=found;if(found.length!==1)return memoReply(s,found);
+ const secret=looksSecret(n.r.title+'\n'+n.r.body),answer=memoAnswers.get(request);
+ if(answer==='no')return '状态：不允许读取\n';
+ if(answer!==n.id&&(secret||!n.r.ai)){
+  if(!memoAsk){
+   const box=element('div','memo-ask'),say=value=>{memoAnswers.set(request,value);closeMemoAsk();void takeMemos();},button=(label,value)=>{const b=element('button','',label);b.type='button';b.addEventListener('click',()=>say(value));return b;};
+   box.setAttribute('role','alert');box.append(element('p','','Claude 或 Codex 要读取备忘录「'+n.r.title+'」来更新它，内容会发给 AI。'+(secret?'里面好像有密码。':'')),button('不允许','no'),button('允许',n.id));
+   document.body.append(box);memoAsk={request,box};
+  }
+  return undefined;
+ }
+ return memoReply(s,found,await memoVersion(n.r));
+}
+// The new text for a memo. What was there goes to the trash as a memo of its own. Changed here since it was read, or gone,
+// the new text becomes a memo beside it. Undefined while the memo is being edited.
+async function updateMemo(id,{id:number,version,folder,title,body}){
+ const n=memos.refresh().note(number),same=n&&await memoVersion(n.r)===version;
+ if(!keys||n&&plain.get(number)!==n.r||same&&editing&&selected===number)return undefined;
+ const now=Date.now(),place=folder&&folder!==outside?memos.folderFor(folder):{id:folder?'':n?.folder||'',entries:[]},name=title||n?.r.title||'未命名记录';
+ if(!same){
+  const beside=name.slice(0,190)+'（更新稿）';
+  await applyLocal([...place.entries,{id,value:{...newMemoFrom(beside,body,place.id),created:now}}]);
+  return {keep:true,text:n?'「'+n.r.title+'」在更新期间改过，没有覆盖。更新稿另存为「'+beside+'」。':'要更新的备忘录已经不在了，内容另存为「'+beside+'」。'};
+ }
+ if(name===n.r.title&&body===n.r.body&&place.id===n.folder)return {text:'「'+name+'」的内容没有变化'};
+ await applyLocal([...place.entries,{id,value:{...n.r,title:n.r.title.slice(0,170)+'（'+minute(now)+' 更新前）',pinned:false,deleted:true,updated:now}},{id:number,previous:n.r,value:{...n.r,title:name,body,folder:place.id,ai:true,updated:now}}]);
+ if(selected===number&&!editing)showViewer();
+ return {text:'已更新备忘录「'+name+'」，更新前的内容在回收站'};
+}
+const newMemoFrom=(title,body,folder)=>({kind:'note',title,body,folder,tag:'',pinned:false,account:'',password:'',site:'',note:'',lang:'',ai:true,deleted:false,updated:Date.now()});
+async function takeMemos(){
+ // On a new computer the folders come with the first sync; before that they would be made again.
+ if(!keys||takingMemos||config.remote&&!cache.data.lastSync)return;
+ takingMemos=true;const mine=keys,taken=[];
+ try{
+  const files=(await api('/api/memos')).memos,requests=new Set();
+  for(const {name,at,text} of files){
+   const done=more=>api('/api/memos',{method:'POST',body:{name,at,...more}});
+   const id=await bankId(profile().id,'memo|'+name+'|'+at);if(keys!==mine)return;
+   if(!plain.has(id)){
+    const memo=writtenMemo(name,text||''),{folder,title,body}=memo;
+    if(memo.wanted){
+     requests.add(id);const reply=await memoFor(memo.wanted,id,at);if(keys!==mine)return;
+     if(reply!==undefined)await done(reply===null?{}:{reply});
+     continue;
+    }
+    const trouble=text===null?'读不出来，可能被加密了':body.length>50000?'超过 5 万字，请分成几条':memo.id&&!body.trim()?'没有正文':'';
+    if(trouble&&!memosTold.has(id)){memosTold.add(id);notice('备忘录文件“'+name+'”没有收进来：'+trouble,'keep');}
+    if(trouble||!text.trim())continue;
+    if(memo.id){const told=await updateMemo(id,memo);if(!told)continue;taken.push(told);}
+    else{
+     const place=memos.folderFor(folder);await applyLocal([...place.entries,{id,value:{...newMemoFrom(title,body,place.id),created:at}}]);
+     taken.push({text:'已收进备忘录：「'+title+'」→ '+(place.id?memos.refresh().pathText(place.id):outside)});
+    }
+   }
+   if(keys!==mine)return;
+   await done();
+  }
+  if(memoAsk&&!requests.has(memoAsk.request))closeMemoAsk();
+ }catch{/* The files are still there and come over the next time. */}
+ finally{
+  takingMemos=false;
+  if(taken.length&&keys===mine){
+   if(inMemos()&&!editing&&!selected)openDefaultRecord();else renderList();
+   const kept=taken.filter(told=>told.keep);
+   if(kept.length)notice(kept.map(told=>told.text).join('\n'),'keep');else notice(taken.length>1?'已收进备忘录：'+taken.length+' 条':taken[0].text);
+  }
+ }
 }
 function doneHeading(ids){
  const head=document.createElement('div'),toggle=document.createElement('button'),chevron=document.createElement('i'),text=document.createElement('span'),clear=document.createElement('button');
@@ -582,19 +1187,30 @@ function doneHeading(ids){
  head.append(toggle,clear);return head;
 }
 async function saveInner(){
- if(!keys)return;
- const id=selected||crypto.randomUUID(),value=recordFromForm();
- const encoded=await encrypt(keys.key,profile().id,id,value);
+ // Pressed twice, the second finds the form already closed.
+ if(!keys||!editing)return;
+ const form=forms,before=typed,id=selected||crypto.randomUUID(),mine=recordFromForm();
+ const {value,copy}=overtaken?keepBoth(filledWith,plain.get(id),mine):{value:mine};
+ const encoded=await encrypt(keys.key,profile().id,id,value),beside=copy&&{id:crypto.randomUUID(),rev:0,envelope:null,pending:true};
+ if(beside)beside.envelope=await encrypt(keys.key,profile().id,beside.id,copy);
  const existing=cache.data.items.find(r=>r.id===id),previous=existing?{...existing}:null;
  if(existing){existing.envelope=encoded;existing.pending=true;}else cache.data.items.push({id,rev:0,envelope:encoded,pending:true});
- try{await persist();}catch(e){if(previous)Object.assign(existing,previous);else cache.data.items=cache.data.items.filter(x=>x.id!==id);throw e;}
- plain.set(id,value);selected=id;dirty=false;loadEditor(id,false,library);
- status('本机已加密保存 · '+pending()+' 条待同步');notice('已保存');settleErrors('save');
+ if(beside)cache.data.items.push(beside);
+ try{await persist();}catch(e){if(previous)Object.assign(existing,previous);cache.data.items=cache.data.items.filter(x=>x!==beside&&(previous||x.id!==id));throw e;}
+ plain.set(id,value);if(beside)plain.set(beside.id,copy);
+ followMemo(id);
+ // The form closes on what was saved. Typed on while it was being written, it stays open with the new text still to save;
+ // left for something else in the meantime, that stays open.
+ if(!editing||form!==forms){if(!editing&&selected===id)showViewer();renderList();}
+ else if(typed!==before){selected=id;filledWith=value;overtaken=false;setEditing(true);renderList();}
+ else{selected=id;dirty=false;loadEditor(id,false,library);}
+ status('本机已加密保存 · '+pending()+' 条待同步');settleErrors('save');
+ if(copy)notice('已保存。这条记录在别处也改过，那边的内容另存为“'+copy.title+'”，两份都在。','keep');else notice('已保存');
 }
 async function save(){await exclusive(saveInner);void sync();}
 // Quick changes (adding or checking off a to-do, pinning, deleting) show at once. They are encrypted and saved in the
-// background, one after another, behind any sync that is running, and synced together a moment after the last one,
-// so neither the server nor a running sync holds the window up. Until a change is saved, a sync does not overwrite it.
+// background, one after another, and synced together a moment after the last one, so nothing holds the window up. Until a
+// change is saved, a sync neither sends nor overwrites it.
 // If saving fails, records still showing the change go back to how they were and the error is shown.
 const unsaved=new Map();let syncTimer;
 function syncSoon(){clearTimeout(syncTimer);syncTimer=setTimeout(()=>{if(keys)void sync();},1500);}
@@ -673,8 +1289,11 @@ function recordMenu(id){
  const r=plain.get(id);if(!r)return [];
  const view={icon:'eye',label:'查看',run:()=>{if(mayLeave())loadEditor(id);}};
  if(r.deleted)return [view,null,{icon:'undo-2',label:'恢复',run:()=>trashRecord(id,true)}];
+ if(r.kind==='page')return [{icon:'eye',label:'打开',run:()=>openNote(id)},{icon:r.pinned?'pin-off':'pin',label:r.pinned?'取消置顶':'置顶',run:()=>togglePin(id)},{icon:'copy',label:'复制全文',run:()=>copy(noteTools.noteText(r))},null,{icon:'trash-2',label:'删除',danger:true,run:()=>trashRecord(id)}];
  const items=[view,{icon:'pencil',label:'编辑',run:()=>{if(mayLeave())loadEditor(id,true);}}];
  if(r.kind==='todo')items.push({icon:r.done?'circle':'circle-check',label:r.done?'标为未完成':'标记完成',run:()=>toggleDone(id)});
+ if(r.kind==='question')items.push({icon:'folder-input',label:r.inbox?'放到分类里':'改分类',run:()=>openPlace(id)});
+ if(r.kind==='note')items.push({icon:'folder-input',label:'移动到文件夹…',run:()=>changeFolder(id)});
  items.push({icon:r.pinned?'pin-off':'pin',label:r.pinned?'取消置顶':'置顶',run:()=>togglePin(id)});
  if(r.kind==='password'){
   if(r.account)items.push({icon:'user-round',label:'复制账号',run:()=>copy(r.account)});
@@ -723,6 +1342,24 @@ document.addEventListener('keydown',event=>{
  buttons[next]?.focus();
 },true);
 document.addEventListener('scroll',closeRowMenu,true);window.addEventListener('blur',closeRowMenu);window.addEventListener('resize',closeRowMenu);
+// Selecting a run of one character says how long it is, in a bubble at the upper right of the selection (of the box while
+// writing: the place of the text inside it is not known). A hidden password is not counted.
+// The bubble is kept here: it goes into an open dialog, and is not in the page any more once that one is taken away.
+const runBox=$('run-count');
+function showRuns(){
+ const box=runBox,field=document.activeElement,typing=!!field?.matches('textarea,input')&&field.selectionStart<field.selectionEnd,selection=getSelection();
+ const runs=field?.type==='password'?[]:sameRuns(typing?field.value.slice(field.selectionStart,field.selectionEnd):selection.toString());
+ const area=!runs.length?null:typing?field.getBoundingClientRect():[...selection.getRangeAt(0).getClientRects()].find(rect=>rect.width);
+ box.hidden=!area;if(!area)return;
+ const host=document.querySelector('dialog[open]')||document.body;if(box.parentElement!==host)host.append(box);
+ box.textContent='连续 '+runs.map(({char,count})=>count+' 个'+(char.trim()?' '+char:'空格')).join('、');
+ const {width,height}=box.getBoundingClientRect(),above=area.top-height-4;
+ box.style.left=Math.max(4,Math.min(typing?area.right-width:area.right-6,innerWidth-width-4))+'px';
+ box.style.top=(above<4?area.bottom+4:above)+'px';
+}
+let runsFrame=0;
+document.addEventListener('selectionchange',()=>{cancelAnimationFrame(runsFrame);runsFrame=requestAnimationFrame(showRuns);});
+for(const [target,type] of [[document,'scroll'],[document,'focusout'],[window,'resize']])target.addEventListener(type,()=>{runBox.hidden=true;},true);
 // The add box grows with its text up to about seven lines, then scrolls.
 function fitTodoBox(box){box.style.height='';if(box.value&&box.scrollHeight>box.clientHeight)box.style.height=Math.min(box.scrollHeight,180)+'px';}
 // A typed title is the to-do's title and the text box, all of it, its note. Without one, pasted text keeps its line
@@ -771,22 +1408,21 @@ async function importBackup(file){
  const incoming=[];
  try{for(const item of data.items)incoming.push([item,await decrypt(keys.key,profile().id,item.id,item.envelope)]);}
  catch{throw Error('备份内容校验失败，文件可能已损坏，未导入任何记录');}
- const signature=r=>JSON.stringify([r.kind,r.title,r.body,r.tag,r.account,r.password,r.site,r.note||'',r.lang||'']);
  let restored=0,copies=0;
  await exclusive(async()=>{
-  const before=cache.data.items.length,added=[],known=new Set([...plain.values()].map(signature));
+  const before=cache.data.items.length,added=[],known=new Set([...plain.values()].map(textOf));
   for(const [item,value] of incoming){
    const local=plain.get(item.id);
    if(!local){
     // Revision 0 marks it as a new write: a server that lost the record accepts it, one that still has it matches the ciphertext.
-    cache.data.items.push({id:item.id,rev:0,envelope:item.envelope,pending:true});added.push([item.id,value]);known.add(signature(value));restored++;continue;
+    cache.data.items.push({id:item.id,rev:0,envelope:item.envelope,pending:true});added.push([item.id,value]);known.add(textOf(value));restored++;continue;
    }
-   if(value.deleted||signature(local)===signature(value))continue;
+   if(value.deleted||textOf(local)===textOf(value))continue;
    const duplicate={...value,title:value.title+'（备份副本）',pinned:false,deleted:false,updated:Date.now()};
    // Importing the same file twice must not pile up copies.
-   if(known.has(signature(duplicate)))continue;
+   if(known.has(textOf(duplicate)))continue;
    const id=crypto.randomUUID();
-   cache.data.items.push({id,rev:0,envelope:await encrypt(keys.key,profile().id,id,duplicate),pending:true});added.push([id,duplicate]);known.add(signature(duplicate));copies++;
+   cache.data.items.push({id,rev:0,envelope:await encrypt(keys.key,profile().id,id,duplicate),pending:true});added.push([id,duplicate]);known.add(textOf(duplicate));copies++;
   }
   if(!added.length)return;
   try{await persist();}catch(e){cache.data.items.length=before;throw e;}
@@ -812,14 +1448,20 @@ function showBackup(info){
 }
 async function loadBackup(){try{showBackup(await api('/api/backup'));}catch(e){$('backup-state').textContent=e.message;}}
 function clearUnlocked(){
+ stockView?.reset();
+ notebook?.close();pictures?.close();notebook=pictures=null;notebookPlace=undefined;
  if(!library)closeBig();keys=null;token=null;plain.clear();selected=null;dirty=false;editing=false;remembered=false;lastSyncError='';
  $('master').value='';$('master-confirm').value='';$('workspace').hidden=true;$('auth-screen').hidden=false;$('lock-state').textContent='未登录';
  for(const id of [...fields,'prompt-output','view-password','search','quick-search','tag-filter','todo-add-quick','todo-add-library','todo-title-quick','todo-title-library','todo-tag-quick','todo-tag-library'])$(id).value='';
  todoTag='';for(const id of ['todo-add-quick','todo-add-library'])fitTodoBox($(id));
+ memoAt='';closeMemoAsk();memoAnswers.clear();memos.close();memoTree.clear();$('memo-quick').replaceChildren();$('folder').replaceChildren();
+ bankPlace={inbox:false,category:'',sub:''};placeForm.set({});roundsAt=0;writtenSeen='';clearTimeout(roundsTimer);
+ for(const id of ['bank-tree','bank-quick','bank-place','bank-count','read-bank','read-inbox-text','place-fields','bank-hint'])$(id).replaceChildren();
  for(const id of ['todo-tags-quick','todo-tags-library','todo-tag-list'])$(id).replaceChildren();
  for(const menu of document.querySelectorAll('.todo-tag-menu')){menu.hidden=true;menu.replaceChildren();}
  for(const id of ['read-title','read-body','read-tag','read-when','read-account','read-site','read-format','read-lines'])$(id).textContent='';
- $('record-list').replaceChildren();$('recent-list').replaceChildren();$('variables').replaceChildren();$('read-code').replaceChildren();
+ for(const {rows} of Object.values(lists))rows.clear();
+ $('variables').replaceChildren();$('read-code').replaceChildren();
  for(const d of document.querySelectorAll('dialog[open]'))d.close();closeRowMenu();
  for(const id of ['view','lock','sync-now','export','import','backup-now'])$(id).disabled=true;
  status('已退出登录');notice('');
@@ -842,6 +1484,7 @@ async function finishLogin(){
  for(const id of ['view','lock','sync-now','export','import','backup-now'])$(id).disabled=false;
  restorePlace();status('本机已登录');
  if(!library)$('quick-search').focus({preventScroll:true});
+ void takeMemos();
 }
 $('auth-form').addEventListener('submit',async event=>{
  event.preventDefault();if(busy)return;busy=true;$('auth-submit').disabled=true;$('auth-error').textContent='';
@@ -895,7 +1538,7 @@ $('restore-file').addEventListener('change',async event=>{
  catch(e){$('auth-error').textContent=e.message;}
 });
 $('view').addEventListener('click',()=>setView(!library));$('open-library').addEventListener('click',()=>setView(true));
-$('lock').addEventListener('click',guarded(()=>exclusive(lockInner)));
+$('lock').addEventListener('click',guarded(async()=>{await saveNotebook();if(!notebook?.touched())await exclusive(lockInner);}));
 $('save').addEventListener('click',guarded(save));$('sync-now').addEventListener('click',guarded(()=>sync(true)));
 for(const id of ['new-record','quick-new','new-from-empty'])$(id).addEventListener('click',()=>{if(mayLeave())resetEditor();});
 $('edit').addEventListener('click',()=>{if(selected)loadEditor(selected,true);});
@@ -909,7 +1552,11 @@ const fittedWidth=new WeakMap(),widthWatch=new ResizeObserver(entries=>{
  for(const {target,contentRect} of entries){const width=Math.round(contentRect.width);if(fittedWidth.get(target)!==width){fittedWidth.set(target,width);fitText(target);}}
 });
 for(const id of ['body','note']){$(id).addEventListener('input',()=>fitText($(id)));widthWatch.observe($(id));}
-for(const id of ['body','note','todo-add-quick','todo-add-library'])$(id).addEventListener('paste',event=>{if(id==='body'&&$('kind').value==='config')return;pasteRich(event);});
+for(const id of ['body','note','todo-add-quick','todo-add-library'])$(id).addEventListener('paste',event=>{
+ if(id==='body'&&$('kind').value==='config')return;
+ if(id==='body'&&$('kind').value==='question')pasteAnswer(event,{title:$('title'),body:$('body'),catalog:bankCatalog(),suggest:place=>{if(!placeChosen)placeForm.set(place);}});
+ else pasteRich(event);
+});
 $('kind').addEventListener('change',()=>{markDirty();categorySelection($('kind').value);updateKind();renderList();});
 $('pin').addEventListener('click',guarded(async()=>{
  if(editing){pinned=!pinned;markDirty();$('pin').setAttribute('aria-pressed',String(pinned));return;}
@@ -995,11 +1642,13 @@ $('backup-dir-save').addEventListener('click',guarded(async()=>{
  showBackup(await api('/api/backup',{method:'PUT',body:{dir:$('backup-dir').value.trim()}}));notice('备份文件夹已更新');
 }));
 $('backup-now').addEventListener('click',guarded(async()=>{
+ await saveNotebook();
  // Waiting in the queue also lets changes still being saved in the background land first.
  await exclusive(async()=>{if(dirty)await saveInner();});
  const info=await api('/api/backup',{method:'POST'});showBackup(info);notice('已备份到 '+info.dir);
 }));
 $('export').addEventListener('click',guarded(async()=>{
+ await saveNotebook();
  await exclusive(async()=>{if(dirty)await saveInner();});
  const raw=JSON.stringify({format:'tnotes-encrypted-backup-v1',data:cache.data});
  const url=URL.createObjectURL(new Blob([raw],{type:'application/json'}));const a=document.createElement('a');
@@ -1021,28 +1670,40 @@ document.addEventListener('keydown',event=>{
   // its find bar, or a second browser window, which this tool must never have.
   event.preventDefault();
   if(event.shiftKey||!keys||open)return;
+  if(inNotebook()){if(key==='s')void notebook?.save();else if(key==='n')notebook?.create();else if(key==='f')notebook?.find();return;}
   if(key==='s'){if(editing&&!$('save').disabled)$('save').click();}
   else if(key==='n'){if(mayLeave())resetEditor();}
   else if(key==='f')focusSearch();
   return;
  }
  if(event.key==='Escape'&&!event.isComposing&&keys&&!open){
-  if(editing)$('cancel-edit').click();
+  if(inNotebook()){if(notebook?.editing())notebook.cancel();else notebook?.clearSearch();}
+  else if(editing)$('cancel-edit').click();
   else if(!library&&!document.body.classList.contains('quick-list'))showQuickList();
   else{const box=library?$('search'):$('quick-search');if(box.value){box.value='';renderList();}}
  }
 });
-setInterval(()=>{if(keys&&config.remote)void sync();},30000);
+setInterval(()=>{if(keys&&config.remote&&!syncing)void sync();},30000);
+setInterval(()=>void takeMemos(),15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void takeMemos();});
+// Rounds marked for the bank since the page opened show up while it is open.
+setInterval(()=>{if(keys&&inBank()&&!document.hidden)void takeRounds(true);},120000);
 // Lessons from conversations held since the page opened show up while 语法学习 is open.
 setInterval(()=>{if(keys&&inGrammar()&&!document.hidden)void loadGrammar(true);},120000);
 window.addEventListener('online',()=>{if(keys)void sync();});
-window.addEventListener('beforeunload',event=>{if(dirty||unsaved.size){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(dirty||notebook?.touched()||unsaved.size){event.preventDefault();event.returnValue='';}});
+// The toolbar changes to a new version by itself and closes this window for it. The title tells it what is not saved.
+function showUnsaved(){
+ const open=dirty||notebook?.touched()||unsaved.size||['todo-add-quick','todo-add-library'].some(id=>$(id).value.trim());
+ const title='T Notes v4'+(open?' · 未保存':'');if(document.title!==title)document.title=title;
+}
+setInterval(showUnsaved,2000);
+document.addEventListener('visibilitychange',showUnsaved);
 window.addEventListener('pagehide',rememberPlace);
-$('recent-list').addEventListener('scroll',()=>{listScroll.quick=$('recent-list').scrollTop;rememberPlaceSoon();});
-$('record-list').addEventListener('scroll',()=>{listScroll.library=$('record-list').scrollTop;rememberPlaceSoon();});
+for(const [view,{box}] of Object.entries(lists))box.addEventListener('scroll',()=>{listScroll[view]=box.scrollTop;rememberPlaceSoon();});
 channel.onmessage=event=>{
  if(event.data.type==='logout'){
-  void exclusive(async()=>{remembered=false;if(dirty)notice('另一窗口已退出登录。请先保存当前修改，再退出此窗口，避免丢失内容。','error');else clearUnlocked();});return;
+  void exclusive(async()=>{remembered=false;if(dirty||notebook?.touched())notice('另一窗口已退出登录。请先保存当前修改，再退出此窗口，避免丢失内容。','error');else clearUnlocked();});return;
  }
  if(event.data.version>cache.version&&keys)notice('另一窗口更新了记录。为避免覆盖，请退出后重新登录，再继续编辑。','error');
 };
@@ -1053,6 +1714,25 @@ channel.onmessage=event=>{
 for(let attempt=1;;attempt++){
  try{
   config=await api('/api/config');cache=await api('/api/cache');
+  if(config.stocks){
+   const {createStockView}=await import('./stocks.js');
+   stockView=createStockView($('stock-page'),api,()=>{
+    if(!config.remote||!keys)return null;
+    const mine=keys;
+    return {vault:profile().id,key:mine.key,remembered,read:async()=>{
+     if(!token)await (syncing||sync());
+     if(keys!==mine||!token)throw loggedOut;
+     return api('/api/stocks/cloud');
+    },write:body=>{
+     if(keys!==mine||!token)throw loggedOut;
+     return api('/api/stocks/cloud',{method:'PUT',body});
+    }};
+   });
+   document.querySelector('[data-filter="stocks"]').hidden=false;
+   const quick=document.createElement('button');quick.textContent='stocker';
+   quick.onclick=()=>chooseCategory('stocks');
+   document.querySelector('.quick-filters').append(quick);
+  }
   if(cache.data)$('username').value=cache.data.profile.name;
   // Restoring is only offered where it cannot overwrite anything: a computer without a vault.
   $('restore-backup').hidden=!!cache.data;

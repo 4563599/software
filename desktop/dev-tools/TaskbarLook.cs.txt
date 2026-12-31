@@ -11,6 +11,135 @@ using System.Windows.Forms;
 namespace Codex.DevTools
 {
     /// <summary>
+    /// What the tool window and the floating bar say to each other for the small round button of the bar: which tool was
+    /// used last, and which one is to open.
+    /// </summary>
+    public static class ToolbarLink
+    {
+        private const int WM_COPYDATA = 0x4A;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CopyData
+        {
+            public IntPtr Number;
+            public int Length;
+            public IntPtr Text;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string name, IntPtr title);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessageTimeout(IntPtr window, int message, IntPtr w, ref CopyData data, int flags, int wait, out IntPtr answer);
+
+        /// <summary>
+        /// Tells the bar, a window of the class named here, that a tool was used. window: the one it has here, or null.
+        /// An empty name says that a tool the bar asked for did not open. False when no bar listens.
+        /// </summary>
+        public static bool Tell(string bar, string tool, Form window)
+        {
+            IntPtr target = FindWindow(bar, IntPtr.Zero), answer;
+            if (target == IntPtr.Zero) return false;
+            string text = "used:" + tool;
+            var data = new CopyData { Number = window == null ? IntPtr.Zero : window.Handle, Length = 2 * text.Length };
+            data.Text = Marshal.StringToHGlobalUni(text);
+            try
+            {
+                const int AbortIfHung = 2;
+                return SendMessageTimeout(target, WM_COPYDATA, IntPtr.Zero, ref data, AbortIfHung, 1000, out answer) != IntPtr.Zero && answer != IntPtr.Zero;
+            }
+            finally { Marshal.FreeHGlobal(data.Text); }
+        }
+
+        /// <summary>
+        /// Calls open with the name of a tool the bar asks for, after the bar has its answer. busy: asked first; with true
+        /// the bar is told to come back later.
+        /// </summary>
+        public static void Listen(Form form, Func<bool> busy, Action<string> open)
+        {
+            form.HandleCreated += delegate { new Ear(form, busy, open); };
+            if (form.IsHandleCreated) new Ear(form, busy, open);
+        }
+
+        private sealed class Ear : NativeWindow
+        {
+            private readonly Form form;
+            private readonly Func<bool> busy;
+            private readonly Action<string> open;
+            // Keeps itself alive while it is the window's subclass (NativeWindow lets go on WM_NCDESTROY).
+            private GCHandle self;
+
+            public Ear(Form form, Func<bool> busy, Action<string> open)
+            {
+                this.form = form;
+                this.busy = busy;
+                this.open = open;
+                AssignHandle(form.Handle);
+                self = GCHandle.Alloc(this);
+            }
+
+            protected override void OnHandleChange()
+            {
+                if (Handle == IntPtr.Zero && self.IsAllocated) self.Free();
+                base.OnHandleChange();
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_COPYDATA && m.LParam != IntPtr.Zero)
+                {
+                    var data = (CopyData)Marshal.PtrToStructure(m.LParam, typeof(CopyData));
+                    string text = data.Text == IntPtr.Zero || data.Length < 0 || data.Length > 200 ? "" : Marshal.PtrToStringUni(data.Text, data.Length / 2);
+                    if (text.StartsWith("open:", StringComparison.Ordinal))
+                    {
+                        bool later = busy();
+                        if (!later) form.BeginInvoke(open, text.Substring(5));
+                        m.Result = (IntPtr)(later ? 2 : 1);
+                        return;
+                    }
+                }
+                base.WndProc(ref m);
+            }
+        }
+    }
+
+    /// <summary>
+    /// WinForms lets a dialog block every window of its thread. The log tools stand on their own, so here a dialog only
+    /// blocks what it belongs to: one log tool, or the tool window with its small windows.
+    /// </summary>
+    public static class OwnWindows
+    {
+        [DllImport("user32.dll")]
+        private static extern bool EnableWindow(IntPtr window, bool enable);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetActiveWindow();
+
+        /// <summary>From now on for all dialogs of this thread. Call once.</summary>
+        public static void Watch()
+        {
+            // Raised when the first dialog opens, just after all windows were blocked; all are free again when it closes.
+            Application.EnterThreadModal += delegate
+            {
+                var asking = Control.FromHandle(GetActiveWindow()) as Form;
+                if (asking == null) return;
+                var forms = new List<Form>();
+                foreach (Form form in Application.OpenForms) forms.Add(form);
+                foreach (Form form in forms)
+                {
+                    if (form != asking && !form.Modal && form.IsHandleCreated && (StandsAlone(form) || StandsAlone(asking))) EnableWindow(form.Handle, true);
+                }
+            };
+        }
+
+        // Each log tool is a class of its own; the tool window and its small windows are plain forms made by the script.
+        private static bool StandsAlone(Form form)
+        {
+            return form.GetType() != typeof(Form);
+        }
+    }
+
+    /// <summary>
     /// Windows groups taskbar buttons by program, so every tool window showed the powershell.exe icon.
     /// An app ID of its own gives a window its own taskbar button, which then shows the window's icon.
     /// </summary>
@@ -240,6 +369,10 @@ namespace Codex.DevTools
             using (var font = new Font("Segoe MDL2 Assets", glyphSize, GraphicsUnit.Pixel))
             using (var format = (StringFormat)StringFormat.GenericTypographic.Clone())
             {
+                // GDI+ reads the Windows font smoothing with the first text of the process, and only if that text leaves
+                // the hint alone. The icons are that first text: without this, every label and button after them
+                // is drawn in bare black and white pixels.
+                graphics.MeasureString(glyph, font);
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 format.FormatFlags |= StringFormatFlags.NoClip | StringFormatFlags.NoWrap;
                 for (int dx = 0; dx <= extra; dx++)

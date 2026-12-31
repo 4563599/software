@@ -9,7 +9,10 @@
     "test:windows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/desktop.tests.ps1",
     "test:server": "python -m unittest discover -s t-notes/tests -p test_store.py -v",
     "test:ui": "node t-notes/tests/ui_features_test.cjs",
+    "test:bank": "node t-notes/tests/bank_test.cjs",
+    "test:save": "node t-notes/tests/save_during_sync_test.cjs",
     "test:mobile": "node t-notes/tests/mobile_test.cjs",
+    "test:notebook": "node t-notes/tests/notebook_test.cjs && node t-notes/tests/notebook_mobile_test.cjs && node t-notes/tests/memo_mobile_test.cjs && node t-notes/tests/export_mobile_test.cjs",
     "test:integration": "python t-notes/tests/system_test.py"
   },
   "devDependencies": { "playwright": "1.62.1" }

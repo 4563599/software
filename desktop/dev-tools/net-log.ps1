@@ -21,5 +21,6 @@ function Show-NetLog {
 
     Initialize-NetLog
     $window = [Codex.NetLog.NetLogWindow]::Open($Owner, $AdbPath, $Serial, $DeviceName, $Project)
-    if ($Lines.Count -gt 0) { $window.ImportLog($Lines, $Source) }
+    if ($Lines.Count -gt 0) { [void]$window.ImportLog($Lines, $Source) }
+    return $window
 }

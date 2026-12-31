@@ -10,7 +10,6 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    cell::Cell,
     mem::{offset_of, size_of},
     ptr::{null, null_mut},
     slice,
@@ -243,24 +242,21 @@ fn process(window: HWND) -> u32 {
 }
 
 /// Where the button goes for a bar at `pos`, and whether that is under the bar: at the top of the screen it has to be.
-fn place(pos: POINT, area: RECT) -> (POINT, bool) {
+fn place(pos: POINT, area: RECT, column: i32) -> (POINT, bool) {
     let below = pos.y - 38 < area.top;
     let y = if below { pos.y + 62 } else { pos.y - 38 };
-    let x = pos.x + 192;
+    let x = pos.x + 12 + column * 60;
     (POINT { x, y }, below)
 }
 
 const HOVER: usize = 1;
 const PRESSED: usize = 2;
-thread_local! {
-    static SHOWN: Cell<usize> = const { Cell::new(0) };
-}
 
 unsafe extern "system" fn procedure(win: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let bar = GetWindow(win, GW_OWNER);
     let look = |look: usize| {
-        if SHOWN.replace(look) != look {
-            PostMessageW(bar, LOOK, look, 0);
+        if SetWindowLongPtrW(win, GWLP_USERDATA, look as isize) != look as isize {
+            PostMessageW(bar, LOOK, look, win as LPARAM);
         }
     };
     let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
@@ -287,7 +283,7 @@ unsafe extern "system" fn procedure(win: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             ReleaseCapture();
             look(if inside { HOVER } else { 0 });
             if inside {
-                PostMessageW(bar, AGAIN, 0, 0);
+                PostMessageW(bar, AGAIN, 0, win as LPARAM);
             }
         }
         WM_MOUSELEAVE | WM_CAPTURECHANGED => look(0),
@@ -300,25 +296,18 @@ unsafe extern "system" fn procedure(win: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     0
 }
 
-pub struct Recent {
-    win: HWND,
+pub struct Round {
+    pub win: HWND,
     tips: HWND,
     label: Vec<u16>,
-    tool: Option<usize>,
-    /// The window the dev tools named last, and the process it belongs to.
-    named: (HWND, u32),
-    /// Chosen in the menu of the bar.
-    pub on: bool,
-    /// Whether the window of the tool is open.
-    open: bool,
-    /// Under the mouse or pressed.
     pub look: usize,
+    open: bool,
     below: bool,
 }
 
-impl Recent {
-    pub unsafe fn new(bar: HWND, style: u32, settings: &Value) -> Result<Self, String> {
-        let name = wide(&own_name("DesktopToolsRust.Recent"));
+impl Round {
+    pub unsafe fn new(bar: HWND, style: u32, class: &str, title: &str) -> Result<Self, String> {
+        let name = wide(&own_name(class));
         let module = GetModuleHandleW(null());
         let class = WNDCLASSW {
             lpfnWndProc: Some(procedure),
@@ -350,27 +339,16 @@ impl Recent {
         if win.is_null() || tips.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let saved = &settings["Recent"];
-        let mut recent = Self {
+        let mut button = Self {
             win,
             tips,
-            label: wide(""),
-            tool: None,
-            named: (null_mut(), 0),
-            on: settings["ShowRecent"] != false,
-            open: false,
+            label: wide(title),
             look: 0,
+            open: false,
             below: false,
         };
-        recent.tip(TTM_ADDTOOLW);
-        if let Some(tool) = saved["Tool"].as_str().and_then(index) {
-            // The window may have been closed since, and its number given to another one.
-            let window = saved["Window"].as_u64().unwrap_or_default() as usize as HWND;
-            let same =
-                IsWindow(window) != 0 && Some(process(window).into()) == saved["Process"].as_u64();
-            recent.used(tool, if same { window } else { null_mut() });
-        }
-        Ok(recent)
+        button.tip(TTM_ADDTOOLW);
+        Ok(button)
     }
 
     fn tip(&mut self, message: u32) {
@@ -398,6 +376,81 @@ impl Recent {
         };
     }
 
+    pub fn watch(&mut self, open: bool) -> bool {
+        std::mem::replace(&mut self.open, open) != open
+    }
+
+    pub fn beside(&self, mut button: RECT) -> RECT {
+        if self.below {
+            button.bottom += ROOM;
+        } else {
+            button.top -= ROOM;
+        }
+        button
+    }
+
+    pub fn paint(
+        &mut self,
+        images: &[Sprite],
+        pos: POINT,
+        area: RECT,
+        column: i32,
+        sprite: usize,
+    ) -> bool {
+        let (point, below) = place(pos, area, column);
+        self.below = below;
+        let mut picture = images[sprite].picture();
+        match self.look {
+            HOVER => picture.veil(255, 38),
+            PRESSED => picture.veil(0, 46),
+            _ => {}
+        }
+        if self.open {
+            picture.add(images[art::OPEN], 29, 0);
+        }
+        let drawn = picture.show(self.win, point);
+        unsafe {
+            let bar = GetWindow(self.win, GW_OWNER);
+            if IsWindowVisible(self.win) == 0 && IsWindowVisible(bar) != 0 {
+                ShowWindow(self.win, SW_SHOWNOACTIVATE);
+            }
+        }
+        drawn
+    }
+
+    pub fn raise(&self) {
+        let same = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE;
+        unsafe { SetWindowPos(self.win, HWND_TOPMOST, 0, 0, 0, 0, same) };
+    }
+}
+
+pub struct Recent {
+    pub button: Round,
+    tool: Option<usize>,
+    /// The window the dev tools named last, and the process it belongs to.
+    named: (HWND, u32),
+    pub on: bool,
+}
+
+impl Recent {
+    pub unsafe fn new(bar: HWND, style: u32, settings: &Value) -> Result<Self, String> {
+        let saved = &settings["Recent"];
+        let mut recent = Self {
+            button: Round::new(bar, style, "DesktopToolsRust.Recent", "")?,
+            tool: None,
+            named: (null_mut(), 0),
+            on: settings["ShowRecent"] != false,
+        };
+        if let Some(tool) = saved["Tool"].as_str().and_then(index) {
+            // The window may have been closed since, and its number given to another one.
+            let window = saved["Window"].as_u64().unwrap_or_default() as usize as HWND;
+            let same =
+                IsWindow(window) != 0 && Some(process(window).into()) == saved["Process"].as_u64();
+            recent.used(tool, if same { window } else { null_mut() });
+        }
+        Ok(recent)
+    }
+
     /// For the settings of the bar.
     pub fn saved(&self) -> Value {
         match self.tool {
@@ -414,8 +467,8 @@ impl Recent {
         };
         self.tool = Some(tool);
         self.named = (window, process(window));
-        self.label = wide(&entry.title);
-        self.tip(TTM_UPDATETIPTEXTW);
+        self.button.label = wide(&entry.title);
+        self.button.tip(TTM_UPDATETIPTEXTW);
         self.watch();
     }
 
@@ -437,8 +490,7 @@ impl Recent {
 
     /// Looks whether the window is still open; true when that has changed.
     pub fn watch(&mut self) -> bool {
-        let open = !self.window().is_null();
-        std::mem::replace(&mut self.open, open) != open
+        self.button.watch(!self.window().is_null())
     }
 
     /// Whether there is a window to watch.
@@ -454,49 +506,12 @@ impl Recent {
         self.on && self.tool.is_some()
     }
 
-    /// What the button leaves to windows and cards beside a button of the bar.
-    pub fn beside(&self, mut button: RECT) -> RECT {
-        if self.shown() {
-            if self.below {
-                button.bottom += ROOM;
-            } else {
-                button.top -= ROOM;
-            }
-        }
-        button
-    }
-
-    /// Puts the button beside a bar at `pos` and draws it.
     pub fn paint(&mut self, images: &[Sprite], pos: POINT, area: RECT) -> bool {
         let Some(tool) = self.tool.filter(|_| self.on) else {
-            unsafe { ShowWindow(self.win, SW_HIDE) };
+            unsafe { ShowWindow(self.button.win, SW_HIDE) };
             return true;
         };
-        let (point, below) = place(pos, area);
-        self.below = below;
-        let mut picture = images[art::TOOLS + tool].picture();
-        match self.look {
-            HOVER => picture.veil(255, 38),
-            PRESSED => picture.veil(0, 46),
-            _ => {}
-        }
-        if self.open {
-            picture.add(images[art::OPEN], 29, 0);
-        }
-        let drawn = picture.show(self.win, point);
-        unsafe {
-            let bar = GetWindow(self.win, GW_OWNER);
-            if IsWindowVisible(self.win) == 0 && IsWindowVisible(bar) != 0 {
-                ShowWindow(self.win, SW_SHOWNOACTIVATE);
-            }
-        }
-        drawn
-    }
-
-    /// In front of all windows again, like the bar.
-    pub fn raise(&self) {
-        let same = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE;
-        unsafe { SetWindowPos(self.win, HWND_TOPMOST, 0, 0, 0, 0, same) };
+        self.button.paint(images, pos, area, 3, art::TOOLS + tool)
     }
 
     /// Uses the tool once more. The answer is the tool whose window still has to be opened.
@@ -557,7 +572,9 @@ mod tests {
             bottom: 880,
         };
         let at = |y| {
-            let (point, below) = place(POINT { x: -248, y }, area);
+            let (point, below) = place(POINT { x: -248, y }, area, 3);
+            let (first, flipped) = place(POINT { x: -248, y }, area, 0);
+            assert_eq!((first.x, first.y, flipped), (-236, point.y, below));
             assert_eq!(point.x, -56);
             (point.y, below)
         };

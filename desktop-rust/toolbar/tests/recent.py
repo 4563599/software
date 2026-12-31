@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "screen/tests"))
 from tools import CLOSE, KEY, OVERLAY, Picture, SHOW, Stage, click, gdi, gone, kernel, post, rect, until, user, window
 
 BAR, BUTTON, CONVERTER, TOOLS = "DesktopToolsRust.Bar.Test", "DesktopToolsRust.Recent.Test", "进制转换", "开发工具"
+ASSISTANT, PROFILE = "DesktopToolsRust.Assistant.Test", "ClaudeHelp.ProfileWindow.Test"
 COPY_DATA, RIGHT_UP, MENU = 0x4A, 0x205, "#32768"
 ESC, ENTER, UP = 0x1B, 0x0D, 0x26
 # The middle of the green point, as red, green and blue, and where it is on the button.
@@ -103,13 +104,13 @@ class Bar:
     def card(self):
         return any(user.GetWindow(one, 4) == self.window for one in visible("Static"))
 
-    def point(self):
+    def point(self, target=None):
         """The colour at the place of the green point."""
         dc = gdi.CreateCompatibleDC(None)
         head = struct.pack("<IiiHHIIiiII", 40, 44, -44, 1, 32, 0, 0, 0, 0, 0, 0)
         bits = c.c_void_p()
         gdi.SelectObject(dc, gdi.CreateDIBSection(dc, head, 0, c.byref(bits), None, 0))
-        user.PrintWindow(self.button, dc, 2)
+        user.PrintWindow(target or self.button, dc, 2)
         color = gdi.GetPixel(dc, *POINT)
         gdi.DeleteDC(w.HANDLE(dc))
         return color & 255, color >> 8 & 255, color >> 16 & 255
@@ -128,6 +129,26 @@ def visible(name):
         return True
     user.EnumWindows(FOUND(each), 0)
     return found
+
+
+def assistant(bar):
+    """The fixed button starts only the fixture, then brings the same window back."""
+    button = window(ASSISTANT)
+    left, top, *_ = rect(bar.window)
+    assert rect(button) == (left + 12, top - 38, 44, 44)
+    assert not bar.shown() and not visible(PROFILE) and bar.point(button) != OPEN
+    click(button, 22, 22)
+    click(button, 22, 22)
+    one = window(PROFILE)
+    until(lambda: not bar.card() and bar.point(button) == OPEN, "assistant open")
+    user.ShowWindow(one, 6)
+    until(lambda: user.IsIconic(one), "assistant minimized")
+    click(button, 22, 22)
+    until(lambda: not user.IsIconic(one) and not bar.card(), "assistant restored")
+    assert visible(PROFILE) == [one] and not bar.shown()
+    post(one, CLOSE)
+    gone(PROFILE)
+    until(lambda: bar.point(button) != OPEN, "assistant closed")
 
 
 def again(bar):
@@ -153,6 +174,8 @@ def again(bar):
             post(bar.window, KEY, key)
         until(lambda: bar.shown() == wanted, f"the button is shown: {wanted}")
         assert bar.saved()["ShowRecent"] == wanted
+        if (bar.stage.folder / "home/claude-help.exe").exists():
+            assert user.IsWindowVisible(window(ASSISTANT))
 
 
 def windows(bar):
@@ -224,6 +247,8 @@ def kept(bar):
     bar.open()
     (left, top, *_), (x, y, *_) = rect(bar.window), rect(bar.button)
     assert (top, x, y) == (0, left + 192, 62), (top, x, y)
+    if (bar.stage.folder / "home/claude-help.exe").exists():
+        assert rect(window(ASSISTANT)) == (left + 12, 62, 44, 44)
     [log] = [one for one in titled("网络日志") if not user.IsIconic(one)]
     user.SetWindowPos(log, 0, 0, 0, 0, 0, 0x13)
     bar.press()
@@ -272,6 +297,7 @@ def copy_tools(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("program", type=Path)
+    parser.add_argument("--assistant", action="store_true", help="also test the assistant_stub example")
     parser.add_argument("--without-phone", action="store_true", help="leave out the phone window, which starts Edge")
     options = parser.parse_args()
     program = options.program.resolve(strict=True)
@@ -280,6 +306,9 @@ def main():
         folder = Path(temp)
         data = folder / "data"
         data.mkdir()
+        if options.assistant:
+            (folder / "home").mkdir()
+            shutil.copyfile(program.parent / "examples/assistant_stub.exe", folder / "home/claude-help.exe")
         Picture().save(folder / "screen.bmp")
         path = [part for part in os.environ["PATH"].split(os.pathsep) if part and not (Path(part) / "adb.exe").exists()]
         for name in "ANDROID_HOME", "ANDROID_SDK_ROOT":
@@ -295,6 +324,8 @@ def main():
         try:
             bar = Bar(stage, data)
             tests = [again, windows, logs, kept, programs]
+            if options.assistant:
+                tests.insert(0, assistant)
             if options.without_phone:
                 tests.pop()
             for test in tests:

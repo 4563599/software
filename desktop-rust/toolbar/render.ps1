@@ -59,6 +59,14 @@ function Write-RecentPicture {
     $graphics.Dispose()
     [void](Set-ToolbarLayeredBitmap -Bitmap $bitmap)
 }
+function Draw-RoundFrame {
+    foreach ($layer in @(@(3, 9), @(2, 16), @(1, 26))) {
+        $brush = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb($layer[1], 0, 0, 0))
+        $graphics.FillEllipse($brush, 4 - $layer[0], 5 - $layer[0], 36 + 2 * $layer[0], 36 + 2 * $layer[0])
+        $brush.Dispose()
+    }
+    $graphics.FillEllipse([Drawing.Brushes]::White, 4, 4, 36, 36)
+}
 try {
     Update-ToolbarSurface
     foreach ($state in @('Hover','Pressed')) {
@@ -94,6 +102,18 @@ try {
         $graphics.FillEllipse($brush, 2, 2, 10, 10)
         $brush.Dispose()
     }
+    Write-RecentPicture -Size 44 -Draw {
+        Draw-RoundFrame
+        $icon = [Drawing.Image]::FromFile((Join-Path $PSScriptRoot '..\..\help\claude\assets\claude-assistant.png'))
+        try {
+            $graphics.InterpolationMode = 'HighQualityBicubic'
+            $brush = [Drawing.TextureBrush]::new($icon)
+            $brush.TranslateTransform(5, 5)
+            $brush.ScaleTransform((34.0 / $icon.Width), (34.0 / $icon.Height))
+            $graphics.FillEllipse($brush, 6, 6, 32, 32)
+            $brush.Dispose()
+        } finally { $icon.Dispose() }
+    }
     $glyphFont = [Drawing.Font]::new('Segoe MDL2 Assets', 17, [Drawing.GraphicsUnit]::Pixel)
     $glyphFormat = [Drawing.StringFormat]::new()
     $glyphFormat.Alignment = 'Center'
@@ -103,12 +123,7 @@ try {
         foreach ($entry in $(if ($tool.Key -eq 'Phone') { $devToolsText.PhoneTools } else { $tool })) {
             $glyph = [string][char][Convert]::ToInt32($entry.Glyph, 16)
             Write-RecentPicture -Size 44 -Draw {
-                foreach ($layer in @(@(3, 9), @(2, 16), @(1, 26))) {
-                    $brush = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb($layer[1], 0, 0, 0))
-                    $graphics.FillEllipse($brush, 4 - $layer[0], 5 - $layer[0], 36 + 2 * $layer[0], 36 + 2 * $layer[0])
-                    $brush.Dispose()
-                }
-                $graphics.FillEllipse([Drawing.Brushes]::White, 4, 4, 36, 36)
+                Draw-RoundFrame
                 $brush = [Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.Rectangle]::new(5, 5, 34, 34), $light, $dark, 45)
                 $graphics.FillEllipse($brush, 6, 6, 32, 32)
                 $brush.Dispose()

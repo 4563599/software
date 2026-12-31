@@ -2,8 +2,8 @@ use crate::{
     actions::{self, work_area},
     app::{own_name, wide, App},
     art::{self, Sprite},
-    guard, hotkeys,
-    recent::{self, Recent},
+    guard, hotkeys, programs,
+    recent::{self, Recent, Round},
     studio,
     update::{self, Home, Step},
     upgrade,
@@ -412,6 +412,7 @@ struct Bar {
     auto_update: bool,
     updates: Option<Updates>,
     recent: Recent,
+    assistant: Option<Round>,
 }
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -538,17 +539,29 @@ impl Bar {
         self.images[i].paint(self.win, self.pos, None)
     }
 
-    fn paint_recent(&mut self) -> bool {
+    fn paint_rounds(&mut self) -> bool {
         let area = work_area(anchor(self.pos, 3));
-        self.recent.paint(&self.images, self.pos, area)
+        let ok = self.recent.paint(&self.images, self.pos, area);
+        self.assistant
+            .as_mut()
+            .is_none_or(|button| button.paint(&self.images, self.pos, area, 0, art::ASSISTANT))
+            && ok
     }
 
-    /// Shows the tool used last, and watches its window if it has one.
+    fn watch_rounds(&mut self) -> bool {
+        let assistant = self
+            .assistant
+            .as_mut()
+            .is_some_and(|button| button.watch(!programs::assistant_window().is_null()));
+        self.recent.watch() || assistant
+    }
+
+    /// The assistant stays available even when the most recent tool is hidden.
     fn show_recent(&mut self) {
-        self.recent.watch();
-        self.paint_recent();
+        self.watch_rounds();
+        self.paint_rounds();
         unsafe {
-            if self.recent.has_window() {
+            if self.recent.has_window() || self.assistant.is_some() {
                 SetTimer(self.win, WATCH, 1000, None);
             } else {
                 KillTimer(self.win, WATCH);
@@ -559,12 +572,19 @@ impl Bar {
     /// Where a button of the bar is, with the small round one beside it.
     fn place(&self, index: usize) -> RECT {
         let button = anchor(self.pos, index);
-        self.recent.beside(RECT {
+        let rect = RECT {
             left: button.x,
             top: button.y,
             right: button.x + 52,
             bottom: button.y + 52,
-        })
+        };
+        if self.recent.shown() {
+            self.recent.button.beside(rect)
+        } else if let Some(button) = &self.assistant {
+            button.beside(rect)
+        } else {
+            rect
+        }
     }
 
     fn restore(&mut self) {
@@ -582,7 +602,10 @@ impl Bar {
             );
         }
         self.show_recent();
-        self.recent.raise();
+        self.recent.button.raise();
+        if let Some(button) = &self.assistant {
+            button.raise();
+        }
     }
 
     /// The card beside a button, or the red one when there is no frame.
@@ -697,7 +720,12 @@ impl Bar {
                     MessageBoxW(
                         self.win,
                         wide(&text).as_ptr(),
-                        wide(actions::TITLES[index]).as_ptr(),
+                        wide(if job.card == art::OPENING && index == 0 {
+                            "Claude 助手"
+                        } else {
+                            actions::TITLES[index]
+                        })
+                        .as_ptr(),
                         style,
                     );
                 }
@@ -734,8 +762,8 @@ impl Bar {
                 }
                 WM_TIMER if w == PROGRESS => self.tick(),
                 WM_TIMER if w == WATCH => {
-                    if self.recent.watch() {
-                        self.paint_recent();
+                    if self.watch_rounds() {
+                        self.paint_rounds();
                     }
                 }
                 USED => {
@@ -746,10 +774,20 @@ impl Bar {
                         self.save();
                     }
                 }
-                AGAIN if accept_press(busy, self.ended, time) => self.again(),
+                AGAIN if accept_press(busy, self.ended, time) => {
+                    if self.assistant.as_ref().is_some_and(|b| b.win == l as HWND) {
+                        self.start(0, art::OPENING, programs::open_assistant);
+                    } else if self.recent.button.win == l as HWND {
+                        self.again();
+                    }
+                }
                 LOOK => {
-                    self.recent.look = w;
-                    self.paint_recent();
+                    if let Some(button) = self.assistant.as_mut().filter(|b| b.win == l as HWND) {
+                        button.look = w;
+                    } else if self.recent.button.win == l as HWND {
+                        self.recent.button.look = w;
+                    }
+                    self.paint_rounds();
                 }
                 WM_DISPLAYCHANGE | REVEAL => self.restore(),
                 TRAY if l as u32 == WM_LBUTTONUP => self.restore(),
@@ -810,7 +848,7 @@ impl Bar {
                                 work_area(c),
                             );
                             self.paint();
-                            self.paint_recent();
+                            self.paint_rounds();
                         }
                     } else if self.hover != hit(p) {
                         self.hover = hit(p);
@@ -913,6 +951,9 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
         };
         let home = if test { None } else { Home::of(&app) };
         let recent = Recent::new(win, STYLE, &settings)?;
+        let assistant = (test || programs::assistant_exe().is_file())
+            .then(|| Round::new(win, STYLE, "DesktopToolsRust.Assistant", "打开 Claude 助手"))
+            .transpose()?;
         let mut bar = Bar {
             app,
             win,
@@ -936,6 +977,7 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
                 tidy: Instant::now() + 10 * pause(),
             }),
             recent,
+            assistant,
         };
         if !bar.paint() {
             return Err(std::io::Error::last_os_error().to_string());
@@ -970,8 +1012,8 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
             }
             for tool in 0..recent::TOOLS.len() {
                 bar.recent.used(tool, null_mut());
-                bar.recent.look = tool % 3;
-                if !bar.paint_recent() || !bar.card_frame(3, art::OPENING, Some(17)) {
+                bar.recent.button.look = tool % 3;
+                if !bar.paint_rounds() || !bar.card_frame(3, art::OPENING, Some(17)) {
                     return Err("小图标绘制失败".into());
                 }
             }

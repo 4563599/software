@@ -47,6 +47,7 @@
 ## 数据和界面
 
 - 悬浮栏沿用 248 × 68 的原尺寸，按钮位置、文字、图标、悬停、按下和进度动画在构建时使用原 GDI+ 绘图逻辑生成。拖动后继续保存到 `%LOCALAPPDATA%\TNotes\toolbar.json`。
+- 启动悬浮栏时，如果本机已安装 Claude 助手，蓝色 C 上方会出现橙色小圆按钮。点击可启动助手或将已有窗口恢复到前台，不会直接启动 Claude 客户端。绿点表示助手窗口已打开，不代表网络检测通过。关闭“显示最近使用的小工具”不会隐藏这个按钮。
 - T 按钮打开、收起或恢复专用浏览器窗口。点关闭按钮收起窗口，按住 Shift 再点关闭或从右键菜单退出可真正关闭窗口。右键菜单也能退出开发工具或悬浮栏。通过启动项运行时，退出悬浮栏会保留后台笔记服务。
 - 笔记沿用 `%LOCALAPPDATA%\TNotes`、本地端口 47321、原有加密格式和 Windows 当前用户的 DPAPI 登录会话。服务配置和 CA 分别从数据目录中的 `server.json` 和 `server-ca.pem` 读取。安装包不包含这些文件，也不包含本机的笔记、AI 记录或浏览器配置。
 - 随手记窗口打开时关掉 Edge 里用不到的部分：自带的后台扩展、备用页面、组件更新和后台联网，网络功能也不再单独占一个进程。300 条记录时内存从约 395 MB 降到约 295 MB，也不会再往 `browser-v3` 里下载几百 MB 的组件；以前下载的 `component_crx_cache` 和 `ProvenanceData` 在下次打开窗口前删掉。
@@ -84,9 +85,13 @@
 python.exe .\notes\tests\compatibility.py .\target\release\tnotes-backend.exe
 python.exe .\screen\tests\tools.py .\target\release\desktop-screen.exe
 python.exe .\toolbar\tests\recent.py .\target\release\desktop-tools.exe
+cargo build --release --locked -p desktop-tools --example assistant_stub
+python.exe .\toolbar\tests\recent.py .\target\release\desktop-tools.exe --assistant --without-phone
 python.exe .\tests\release.py
 ```
 
 `Build.ps1` 执行格式检查、Clippy、Rust 测试、发布构建、隐藏窗口自检、模拟 Android 及日志双路径对照，并生成 `dist\DesktopTools-Rust.zip` 和校验文件。依赖已缓存时可加 `-Offline`。DPAPI 测试需要正常登录的 Windows 用户。兼容测试另需 Python、Node.js、Playwright、Chrome 和 OpenSSL，可使用 Git for Windows 附带的 OpenSSL。测试使用临时资料库、本地随机端口和测试证书。`screen\tests\tools.py` 只需要 Python，在一个看不见的桌面上把截屏、屏幕取色、量尺寸、提取文字、改 hosts 各操作一遍，不碰屏幕、剪贴板和真正的 hosts 文件；其中提取文字要 Windows 装有中文的“光学字符识别”。`toolbar\tests\recent.py` 用同样的办法操作悬浮栏上最近使用的小图标，用的是改了名字的开发工具副本和临时设置，不影响正在用的悬浮栏和开发工具；`desktop-screen.exe` 和 `desktop-phone.exe` 要放在 `desktop-tools.exe` 旁边，手机助手那一步会启动 Edge，可加 `--without-phone` 跳过。
+
+`--assistant` 使用 `assistant_stub` 模拟助手窗口，检查启动、重复点击、最小化恢复和状态点，不打开真实的 Claude 助手或 Claude 客户端。
 
 可使用 `bin\desktop-tools.exe --self-test` 仅测试隐藏窗口和渲染，无需退出旧版。集成测试不执行真实进程清理，不修改实际设备。正式切换前，建议在目标机器上核对显示缩放、托盘、设备操作和开机启动。

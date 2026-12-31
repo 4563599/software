@@ -8,7 +8,8 @@ const DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/toolbar.bgra"));
 /// The card for a window of the small button, the green point on that button, and where the pictures of its tools begin.
 pub const OPENING: usize = 59;
 pub const OPEN: usize = 60;
-pub const TOOLS: usize = 61;
+pub const ASSISTANT: usize = 61;
+pub const TOOLS: usize = 62;
 
 #[derive(Clone, Copy)]
 pub struct Sprite {

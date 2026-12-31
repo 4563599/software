@@ -1,7 +1,19 @@
 //! Claude and Codex: finds their windows, puts them away or opens them.
 
-use crate::{actions, app::wide, studio, toolbar, update};
-use std::{mem::size_of, os::windows::io::AsRawHandle, ptr::null, thread};
+use crate::{
+    actions,
+    app::{own_name, wide},
+    recent, studio, toolbar, update,
+};
+use std::{
+    mem::size_of,
+    os::windows::io::AsRawHandle,
+    path::PathBuf,
+    process::Command,
+    ptr::null,
+    thread,
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::{
     Foundation::*,
     System::Com::*,
@@ -9,6 +21,51 @@ use windows_sys::Win32::{
 };
 
 pub const NAMES: [&str; 2] = ["Claude", "Codex"];
+
+pub fn assistant_exe() -> PathBuf {
+    match update::test_root() {
+        Some(root) => root.join("claude-help.exe"),
+        None => PathBuf::from(
+            r"D:\claudehelp\claude-switcher-rust\target\guard-build\release\claude-help.exe",
+        ),
+    }
+}
+
+/// The guard uses the same executable but never creates this window.
+pub fn assistant_window() -> HWND {
+    let class = wide(&own_name("ClaudeHelp.ProfileWindow"));
+    unsafe { FindWindowW(class.as_ptr(), null()) }
+}
+
+pub fn open_assistant() -> Result<String, String> {
+    let mut window = assistant_window();
+    if window.is_null() {
+        let exe = assistant_exe();
+        let mut child = Command::new(&exe)
+            .current_dir(exe.parent().unwrap())
+            .spawn()
+            .map_err(|error| format!("Claude 助手未能启动：{error}\n{}", exe.display()))?;
+        let started = Instant::now();
+        loop {
+            window = assistant_window();
+            if !window.is_null() && unsafe { IsWindowVisible(window) } != 0 {
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(15) || !matches!(child.try_wait(), Ok(None))
+            {
+                return Err(recent::NO_WINDOW.into());
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+    }
+    unsafe {
+        if IsIconic(window) != 0 || IsWindowVisible(window) == 0 {
+            ShowWindowAsync(window, SW_RESTORE);
+        }
+        actions::front(GetLastActivePopup(window));
+    }
+    Ok(String::new())
+}
 
 /// What starts them: the entry in the Start menu, or the file of the installer Claude had before that.
 const ENTRIES: [&[&str]; 2] = [

@@ -25,7 +25,7 @@ $assets = @(
     'dev-tools\BleProtocolDoc.cs.txt', 'dev-tools\BleSources.cs.txt', 'dev-tools\combined-log.ps1',
     'dev-tools\CombinedLog.cs.txt', 'dev-tools\CombinedLogWindow.cs.txt', 'dev-tools\dev-tools-core.ps1',
     'dev-tools\DevTools.ps1', 'dev-tools\file-sync.ps1', 'dev-tools\FileSync.cs.txt', 'dev-tools\FileSyncWindow.cs.txt', 'dev-tools\InstallerEcc.cs.txt', 'dev-tools\log-tools.ps1',
-    'dev-tools\net-log.ps1', 'dev-tools\NetLog.cs.txt', 'dev-tools\NetLogWindow.cs.txt',
+    'dev-tools\net-log.ps1', 'dev-tools\NetLog.cs.txt', 'dev-tools\SocketLog.cs.txt', 'dev-tools\NetLogWindow.cs.txt',
     'dev-tools\RustLogs.cs.txt', 'dev-tools\TaskbarLook.cs.txt', 'dev-tools\text.json',
     't-notes\window.ps1', 't-notes\client\web\app.js', 't-notes\client\web\bank.js', 't-notes\client\web\crypto.js', 't-notes\client\web\grammar.js', 't-notes\client\web\stocks.js',
     't-notes\client\web\folders.js', 't-notes\client\web\notebook.js', 't-notes\client\web\notedoc.js', 't-notes\client\web\noteedit.js', 't-notes\client\web\noteicons.js', 't-notes\client\web\pictures.js', 't-notes\client\web\notebook.css',

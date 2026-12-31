@@ -1020,6 +1020,67 @@ $epochParser=New-Object Codex.NetLog.NetLogParser('epoch')
 $epochCalls=New-Object System.Collections.Generic.List[object]
 foreach($line in $epochLines){foreach($call in $epochParser.Feed($line)){if(-not $epochCalls.Contains($call)){$epochCalls.Add($call)}}}
 if($epochCalls.Count -ne 5 -or -not ($epochCalls|Where-Object{$_.State -eq 'Success' -and $_.Response.Url -eq $longUrl})){throw 'Network log: the epoch format was not read the same way.'}
+# HTTP 200 with "result": false is a failure, with the interface's own code; "result": true is not.
+$refused=New-Object Codex.NetLog.Exchange
+$refused.StatusCode=200;$refused.Response=New-Object Codex.NetLog.HttpPart
+$refused.Response.Body='{"result":false,"code":7039,"message":"no"}'
+if($refused.State -ne 'HttpFailure' -or $refused.Refusal -ne '7039' -or -not $refused.Failed){throw 'Network log: "result": false must count as a failure.'}
+$accepted=New-Object Codex.NetLog.Exchange
+$accepted.StatusCode=200;$accepted.Response=New-Object Codex.NetLog.HttpPart
+$accepted.Response.Body='{"result":true,"code":2000,"data":{"result":false}}'
+if($accepted.State -ne 'Success' -or $null -ne $accepted.Refusal){throw 'Network log: "result": true was taken for a failure.'}
+
+# WebSocket log (WSManager through LogUtils): messages paired by msgId, a push cut into two boxes joined, what changed
+# since the push before, connection events, and one time line with the HTTP calls.
+$wsLines=New-Object System.Collections.Generic.List[string]
+function Add-WsBox([string]$Time,[string]$Thread,[string[]]$Text,[switch]$Rest){
+ $head="12-04 $Time  8154  $Thread E WSManager: "
+ $wsLines.Add($head+' ')
+ $wsLines.Add($head+[char]0x250C+($dash*20))
+ if(-not $Rest){$wsLines.Add($head+"$bar main, com.pway.baselibrary.network.webSocket.WSManager.send(WSManager.kt:189)");$wsLines.Add($head+[char]0x251C+([string][char]0x2504*20))}
+ foreach($line in $Text){$wsLines.Add($head+"$bar $line")}
+ $wsLines.Add($head+[char]0x2514+($dash*20))
+}
+function Add-WsReceived([string]$Time,[string]$Json,[int]$Cut=0){
+ $first=if($Cut){$Json.Substring(0,$Cut)}else{$Json}
+ Add-WsBox $Time '400' @('args[0] = WSManager',"args[1] = 客户端收到消息:$first")
+ if($Cut){Add-WsBox $Time '400' @($Json.Substring($Cut)) -Rest}
+}
+Add-WsBox '10:00:00.100' '8154' @('args[0] = WSManager','args[1] = mWbSocketUrl=ws://example.com:54408/')
+Add-WsBox '10:00:00.100' '8154' @('retry connect --> 5')
+Add-WsBox '10:00:00.160' '400' @('args[0] = WSManager','args[1] = 连接成功！')
+Add-WsBox '10:00:01.100' '8154' @('send --> {"actionId":"syncCurrentCp","msgType":"req","msgId":"q1","data":{"cpId":"SN1","connectorNum":1}}')
+Add-WsReceived '10:00:01.150' '{"actionId":"syncCurrentCp","msgType":"resp","msgId":"q1","data":{"cpId":"SN1","status":"Accepted"}}'
+Add-WsReceived '10:00:03.200' '{"actionId":"syncCpInfo","msgType":"req","msgId":"p1","data":{"cpId":"SN1","connectorNum":1,"runStatus":"Charging","chargingData":{"energy":0.10,"soc":0}}}' -Cut 90
+Add-WsBox '10:00:03.205' '8154' @('send --> {"actionId":"syncCpInfo","msgType":"resp","msgId":"p1","data":null}')
+Add-WsReceived '10:00:07.000' '{"actionId":"syncCpInfo","msgType":"req","msgId":"p2","data":{"cpId":"SN1","connectorNum":1,"runStatus":"Preparing","chargingData":{"energy":0.100,"soc":5}}}'
+Add-WsBox '10:00:08.000' '8154' @('isReceivePong : true')
+Add-WsBox '10:00:08.001' '8154' @('send --> {"actionId":"heartBeat","msgType":"req","msgId":"h1","data":null}')
+Add-WsReceived '10:00:08.020' '{"actionId":"heartBeat","msgType":"resp","msgId":"h1","data":null}'
+Add-WsBox '10:00:09.000' '8154' @('send --> {"actionId":"syncCurrentCp","msgType":"req","msgId":"q2","data":{"cpId":"SN1","connectorNum":1}}')
+Add-WsBox '10:00:09.500' '400' @('args[0] = WSManager','args[1] = onFailure！Connection reset')
+Add-WsBox '10:00:20.000' '8154' @('retry connect --> 4')
+Add-WsBox '10:00:20.100' '401' @('args[0] = WSManager','args[1] = 连接成功！')
+Add-WsBox '10:00:30.000' '401' @('args[0] = WSManager','args[1] = onFailure！Socket closed')
+$wsParser=New-Object Codex.NetLog.SocketLogParser('test')
+$wsItems=New-Object System.Collections.Generic.List[object]
+foreach($line in $wsLines){foreach($call in $wsParser.Feed($line)){if(-not $wsItems.Contains($call)){$wsItems.Add($call)}}}
+foreach($call in $wsParser.EndOfLog()){if(-not $wsItems.Contains($call)){$wsItems.Add($call)}}
+$wsNames=($wsItems|ForEach-Object{"$($_.Socket):$($_.Action)"}) -join ','
+if($wsNames -ne 'Link:已连接,Sent:syncCurrentCp,Received:syncCpInfo,Received:syncCpInfo,Sent:heartBeat,Sent:syncCurrentCp,Link:连接断开,Link:已连接,Link:App 断开连接'){throw "WebSocket log: wrong messages: $wsNames"}
+if($wsItems[0].ElapsedMs -ne 60 -or $wsItems[0].Url -ne 'ws://example.com:54408/'){throw 'WebSocket log: the connection lost its time or address.'}
+if($wsItems[1].ElapsedMs -ne 50 -or $wsItems[1].Note -ne 'Accepted' -or $wsItems[1].State -ne 'Success'){throw 'WebSocket log: the answer was not paired by msgId.'}
+if($wsItems[2].Response.Partial -or $null -eq [Codex.NetLog.JsonText]::Parse($wsItems[2].Response.Body) -or $wsItems[2].ElapsedMs -ne 5 -or $null -eq $wsItems[2].Request -or $null -ne $wsItems[2].Changes){throw 'WebSocket log: the push cut into two boxes was not joined and answered.'}
+$wsChanges=($wsItems[3].Changes|ForEach-Object{"$($_.Path) $($_.Old)>$($_.New)"}) -join ','
+if($wsChanges -ne 'runStatus Charging>Preparing,chargingData.soc 0>5'){throw "WebSocket log: wrong changes: $wsChanges"}
+$wsPretty=[Codex.NetLog.JsonText]::Pretty($wsItems[3].Response.Body)
+$wsMarked=($wsItems[3].Marks|ForEach-Object{$wsPretty.Substring($_.Start,$_.Length)}) -join '|'
+if($wsMarked -ne '"runStatus": "Preparing",|"soc": 5'){throw "WebSocket log: the wrong text is marked as changed: $wsMarked"}
+if(-not $wsItems[4].Heartbeat -or $null -eq $wsParser.LastHeartbeat){throw 'WebSocket log: the heartbeat was not recognised.'}
+if($wsItems[5].State -ne 'NoResponse' -or -not $wsItems[5].Failed){throw 'WebSocket log: a message without an answer must count as failed when the connection breaks.'}
+if($wsItems[6].Error -ne 'Connection reset' -or $wsItems[7].Note -ne '第 1 次重试' -or $wsItems[8].Failed -or $wsParser.Connected -ne $false){throw 'WebSocket log: connection events are wrong.'}
+if([Codex.Combined.FlowParser] -as [type] -and [Codex.Combined.FlowParser]::Relevant($wsLines[1])){throw 'WebSocket lines must not reach the combined log.'}
+
 # Search history: newest first, no case-only duplicates, at most 20, kept on disk.
 $netHistory=Join-Path ([IO.Path]::GetTempPath()) ('net-history-'+[guid]::NewGuid().ToString('N')+'.txt')
 [Codex.NetLog.NetLogWindow]::HistoryFile=$netHistory
@@ -1076,6 +1137,24 @@ try{
  $netHits=Find-InCall 'login'
  if($netHits.Count -ne 0 -or $netWindow.GetType().GetField('findCount',$netFlags).GetValue($netWindow).Text.Length -eq 0){throw 'Network log window: a word of another call must not be found in the picked one.'}
  $netFind.Text=''
+ # WebSocket beside HTTP: one time line, newest first, at most a second apart in a row; heartbeats only when asked for.
+ $netWindow.ImportLog($wsLines.ToArray(),'ws.log')
+ if($netWindow.ShownCalls.Count -ne 5 -or $netWindow.ShownSockets.Count -ne 8){throw "Network log window: expected 5 calls and 8 messages, got $($netWindow.ShownCalls.Count) and $($netWindow.ShownSockets.Count)."}
+ $netRows=($netWindow.ShownRows|ForEach-Object{$(if($_.Call){$_.Call.Url -replace '^.*/|\?.*$',''}else{'-'})+'+'+$(if($_.Socket){$_.Socket.Started.ToString('ss.f')}else{'-'})}) -join ' '
+ if($netRows -ne '-+30.0 -+20.0 -+09.5 -+09.0 -+07.0 login+- second+03.2 first+- slow+01.1 items+00.1'){throw "Network log window: the two columns are not on one time line: $netRows"}
+ $netPick=$netWindow.GetType().GetMethod('PickRow',$netFlags)
+ [void]$netPick.Invoke($netWindow,@(4,1))
+ $netResponseView=$netWindow.GetType().GetField('responseView',$netFlags).GetValue($netWindow)
+ $netBody=$netResponseView.GetType().GetField('text',$netFlags).GetValue($netResponseView)
+ if($netSelected.GetValue($netWindow).Note -ne 'Preparing' -or $netBody.Text -notmatch '"runStatus": "Preparing"' -or $netWindow.GetType().GetField('url',$netFlags).GetValue($netWindow).Text -notmatch 'runStatus Charging → Preparing'){throw 'Network log window: the picked push does not show its content and changes.'}
+ [void]$netPick.Invoke($netWindow,@(8,0))
+ if($netSelected.GetValue($netWindow).Url -notlike '*/slow'){throw 'Network log window: a call beside a message could not be picked.'}
+ $netWindow.GetType().GetField('heartbeats',$netFlags).GetValue($netWindow).Checked=$true
+ if($netWindow.ShownSockets.Count -ne 9){throw 'Network log window: the heartbeats do not show when asked for.'}
+ $netWindow.GetType().GetField('heartbeats',$netFlags).GetValue($netWindow).Checked=$false
+ $netWindow.GetType().GetField('failedOnly',$netFlags).GetValue($netWindow).Checked=$true
+ if($netWindow.ShownSockets.Count -ne 2){throw "Network log window: only-failed should leave the break and the unanswered message, got $($netWindow.ShownSockets.Count)."}
+ $netWindow.GetType().GetField('failedOnly',$netFlags).GetValue($netWindow).Checked=$false
  $netWindow.Close()
 }finally{[Codex.NetLog.NetLogWindow]::Prepare=$null;$netOwner.Close();Remove-Item -LiteralPath $netHistory -ErrorAction SilentlyContinue}
 

@@ -60,9 +60,41 @@ namespace Codex.NetLog
         public string Source = "";
         private string searchText;
 
+        // A WebSocket message or connection event (SocketLogParser); None for an HTTP call. For a received message
+        // Response is the message and Request the app's answer; for a sent one the other way round.
+        public SocketWay Socket;
+        public string Action = "";
+        public string Note = "";
+        public bool Heartbeat;
+        // An answer whose question is not in the log.
+        public bool Answer;
+        public DateTime? Started;
+        // What differs from the push before it, and where that stands in the formatted text; null when there is none.
+        public List<SocketChange> Changes;
+        public List<JsonSpan> Marks;
+        private bool refusalRead;
+        private string refusal;
+
+        /// <summary>The error code of a response that says "result": false (HTTP itself was fine), or null.</summary>
+        public string Refusal
+        {
+            get
+            {
+                if (refusalRead) return refusal;
+                refusalRead = true;
+                refusal = null;
+                if (Socket != SocketWay.None || Response == null || Response.Body == null || Response.Body.IndexOf("\"result\"", StringComparison.Ordinal) < 0) return null;
+                JsonNode json = JsonText.Parse(Response.Body);
+                if (json == null || !json.Children.Any(item => item.Name == "result" && item.Type == JsonNode.Kind.Literal && item.Text == "false")) return null;
+                JsonNode code = json.Children.FirstOrDefault(item => item.Name == "code" && (item.Type == JsonNode.Kind.Number || item.Type == JsonNode.Kind.String));
+                refusal = code != null ? code.Text : "";
+                return refusal;
+            }
+        }
+
         public DateTime? Time
         {
-            get { return Request != null && Request.Time.HasValue ? Request.Time : Response != null ? Response.Time : ErrorTime; }
+            get { return Started.HasValue ? Started : Request != null && Request.Time.HasValue ? Request.Time : Response != null ? Response.Time : ErrorTime; }
         }
 
         public CallState State
@@ -70,6 +102,9 @@ namespace Codex.NetLog
             get
             {
                 if (Error != null) return CallState.Error;
+                if (Socket == SocketWay.Received) return CallState.Success;
+                if (Socket == SocketWay.Link) return Successful == true ? CallState.Success : CallState.Waiting;
+                if (Refusal != null) return CallState.HttpFailure;
                 if (Response == null) return NoResponse ? CallState.NoResponse : CallState.Waiting;
                 if (StatusCode.HasValue) return StatusCode.Value >= 200 && StatusCode.Value < 400 && Successful != false ? CallState.Success : CallState.HttpFailure;
                 return Successful == false ? CallState.HttpFailure : CallState.Success;
@@ -78,7 +113,7 @@ namespace Codex.NetLog
 
         public bool Failed
         {
-            get { var state = State; return state == CallState.HttpFailure || state == CallState.Error; }
+            get { var state = State; return state == CallState.HttpFailure || state == CallState.Error || (Socket == SocketWay.Sent && state == CallState.NoResponse); }
         }
 
         /// <summary>The path and query of the URL ("/app/v1/home/x/ems?a=1"), or the URL itself.</summary>
@@ -109,6 +144,7 @@ namespace Codex.NetLog
                 if (searchText != null) return searchText;
                 var text = new StringBuilder();
                 text.Append(Method).Append(' ').Append(Url).Append(' ').Append(StatusCode).Append(' ').Append(StatusMessage).Append(' ').Append(Error);
+                if (Socket != SocketWay.None) text.Append(" websocket ").Append(Action).Append(' ').Append(Note);
                 foreach (var part in new[] { Request, Response })
                 {
                     if (part == null) continue;
@@ -123,7 +159,7 @@ namespace Codex.NetLog
             }
         }
 
-        internal void Changed() { searchText = null; }
+        internal void Changed() { searchText = null; refusalRead = false; }
     }
 
     /// <summary>One logcat line taken apart.</summary>

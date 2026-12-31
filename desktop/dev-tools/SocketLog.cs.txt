@@ -1,0 +1,454 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Codex.NetLog
+{
+    // Reads the WebSocket log both apps print through baseLibrary's WSManager with LogUtils (tag "WSManager"): a box of
+    //   ┌── / │ thread, class.method(file:line) / ├┄┄ / │ text / └──
+    // for "mWbSocketUrl=…", "retry connect --> 5", "连接成功！", "onFailure！…", "send --> {json}", "客户端收到消息:{json}".
+    // A text over about 1100 characters goes on in further boxes on the same thread that have no "├┄┄" line.
+    // A message and its answer carry the same msgId, whichever side sent the first one.
+
+    public enum SocketWay { None, Received, Sent, Link }
+
+    /// <summary>One field of a push that differs from the push before it.</summary>
+    public sealed class SocketChange
+    {
+        public string Path;
+        public string Name;
+        public string Old;
+        public string New;
+        internal JsonNode Node;
+    }
+
+    /// <summary>One row of the shared time line: a call and a WebSocket message of the same moment, or just one.</summary>
+    public sealed class TimeRow
+    {
+        public Exchange Call;
+        public Exchange Socket;
+
+        /// <summary>Lays both lists (newest first) on one time line. A row is never older than the one below it, and
+        /// the two in one row are at most that many seconds apart; otherwise the other half stays empty.</summary>
+        public static TimeRow[] Align(IList<Exchange> calls, IList<Exchange> sockets, double seconds)
+        {
+            var rows = new List<TimeRow>();
+            int call = 0, socket = 0;
+            TimeRow last = null;
+            while (call < calls.Count || socket < sockets.Count)
+            {
+                bool http = socket >= sockets.Count || (call < calls.Count && Clock(calls[call]) >= Clock(sockets[socket]));
+                Exchange next = http ? calls[call++] : sockets[socket++];
+                Exchange beside = last == null ? null : http ? last.Socket : last.Call;
+                bool free = last != null && (http ? last.Call : last.Socket) == null;
+                if (!free || (Clock(beside) - Clock(next)).TotalSeconds > seconds) rows.Add(last = new TimeRow());
+                if (http) last.Call = next; else last.Socket = next;
+            }
+            return rows.ToArray();
+        }
+
+        private static DateTime Clock(Exchange call) { return call.Time ?? DateTime.MinValue; }
+    }
+
+    public sealed class SocketLogParser
+    {
+        // An answer comes within a second; the app itself gives up on a heartbeat after 30.
+        private const int AnswerSeconds = 30;
+        private const string ReceivedMark = "客户端收到消息:";
+        private const string SentMark = "send --> ";
+        private static readonly Regex Arguments = new Regex(@"\Aargs\[0\] = WSManager\nargs\[1\] = ", RegexOptions.Compiled);
+        private static readonly Regex Attempt = new Regex(@"\Aretry connect --> (\d+)", RegexOptions.Compiled);
+
+        private sealed class Box
+        {
+            public DateTime? Time;
+            public bool Head;
+            public string Process, Thread;
+            public readonly List<string> Lines = new List<string>();
+            public readonly List<string> Raw = new List<string>();
+            public string Text = "";
+        }
+
+        private readonly Dictionary<string, Box> open = new Dictionary<string, Box>();
+        // Messages whose JSON is not complete yet: the rest comes in the thread's next box.
+        private readonly Dictionary<string, Box> cut = new Dictionary<string, Box>();
+        private readonly Dictionary<string, Exchange> byMessage = new Dictionary<string, Exchange>();
+        private readonly List<Exchange> waiting = new List<Exchange>();
+        private readonly Dictionary<string, JsonNode> lastPush = new Dictionary<string, JsonNode>();
+        private readonly string source;
+        private Exchange connecting;
+        private string address = "";
+        private Box addressBox;
+        private bool heartbeatMissed;
+
+        public SocketLogParser(string source = "") { this.source = source ?? ""; }
+
+        /// <summary>Whether the connection is up; null while the log has not told yet.</summary>
+        public bool? Connected { get; private set; }
+        /// <summary>When it came up or went down.</summary>
+        public DateTime? LinkTime { get; private set; }
+        public DateTime? LastHeartbeat { get; private set; }
+
+        public static bool Relevant(string text)
+        {
+            return text != null && text.IndexOf("WSManager", StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>Feeds one log line; returns the messages it created or completed (usually none).</summary>
+        public IList<Exchange> Feed(string text)
+        {
+            var changed = new List<Exchange>();
+            if (!Relevant(text)) return changed;
+            LogLine line = LogLine.Parse(text);
+            if (line == null || line.Tag != "WSManager") return changed;
+            string key = line.Process + "|" + line.Thread;
+            string message = line.Message.TrimStart(' ', '\t');
+            if (message.Length == 0) return changed;
+            Box box;
+            open.TryGetValue(key, out box);
+            switch (message[0])
+            {
+                case '\u250C':
+                    box = new Box { Time = line.Time, Process = line.Process, Thread = line.Thread };
+                    box.Raw.Add(text);
+                    open[key] = box;
+                    break;
+                case '\u251C':
+                    if (box == null) break;
+                    box.Raw.Add(text);
+                    box.Head = true;
+                    box.Lines.Clear();
+                    break;
+                case '\u2502':
+                    if (box == null) break;
+                    box.Raw.Add(text);
+                    string piece = message.Substring(1);
+                    box.Lines.Add(piece.StartsWith(" ", StringComparison.Ordinal) ? piece.Substring(1) : piece);
+                    break;
+                case '\u2514':
+                    if (box == null) break;
+                    box.Raw.Add(text);
+                    open.Remove(key);
+                    Close(key, box, changed);
+                    break;
+            }
+            return changed;
+        }
+
+        /// <summary>The log has ended (a file or a paste): nothing more is coming for what still waits.</summary>
+        public IList<Exchange> EndOfLog()
+        {
+            var changed = new List<Exchange>();
+            foreach (var pair in cut.ToArray()) Accept(pair.Value, true, changed);
+            cut.Clear();
+            open.Clear();
+            GiveUp(null, changed);
+            return changed;
+        }
+
+        /// <summary>Forgets the messages (the list was cleared). What the connection is doing stays known.</summary>
+        public void Reset()
+        {
+            open.Clear();
+            cut.Clear();
+            byMessage.Clear();
+            waiting.Clear();
+            lastPush.Clear();
+            connecting = null;
+        }
+
+        private void Close(string key, Box box, List<Exchange> changed)
+        {
+            box.Text = String.Join("\n", box.Lines);
+            Box begun;
+            cut.TryGetValue(key, out begun);
+            if (!box.Head)
+            {
+                // Goes on where the box before it was cut.
+                if (begun == null) return;
+                begun.Text += box.Text;
+                begun.Raw.AddRange(box.Raw);
+                if (!Complete(begun.Text)) return;
+                cut.Remove(key);
+                Accept(begun, false, changed);
+                return;
+            }
+            if (begun != null)
+            {
+                cut.Remove(key);
+                Accept(begun, true, changed);
+            }
+            box.Text = Arguments.Replace(box.Text, "");
+            if (Complete(box.Text)) Accept(box, false, changed);
+            else cut[key] = box;
+        }
+
+        private static string Payload(string text)
+        {
+            if (text.StartsWith(ReceivedMark, StringComparison.Ordinal)) return text.Substring(ReceivedMark.Length).Trim();
+            return text.StartsWith(SentMark, StringComparison.Ordinal) ? text.Substring(SentMark.Length).Trim() : null;
+        }
+
+        private static bool Complete(string text)
+        {
+            string payload = Payload(text);
+            return String.IsNullOrEmpty(payload) || (payload[0] != '{' && payload[0] != '[') || JsonText.Parse(payload) != null;
+        }
+
+        private void Accept(Box box, bool partial, List<Exchange> changed)
+        {
+            string payload = Payload(box.Text);
+            if (payload != null) AcceptMessage(box, payload, box.Text.StartsWith(SentMark, StringComparison.Ordinal), partial, changed);
+            else AcceptLink(box, changed);
+        }
+
+        // ---- messages ----
+
+        private void AcceptMessage(Box box, string payload, bool sent, bool partial, List<Exchange> changed)
+        {
+            var part = new HttpPart { Time = box.Time, Url = address, Body = payload, Partial = partial };
+            part.Raw.AddRange(box.Raw);
+            JsonNode json = JsonText.Parse(payload);
+            string action = Field(json, "actionId");
+            string id = Field(json, "msgId");
+            string key = box.Process + "|" + id;
+            bool heartbeat = action == "heartBeat";
+            // "send -->" is logged before sending, so only a received message proves the connection.
+            if (!sent) Connected = true;
+            if (heartbeat && !sent) LastHeartbeat = box.Time;
+            if (box.Time.HasValue) GiveUp(box.Time.Value.AddSeconds(-AnswerSeconds), changed);
+
+            Exchange call;
+            if (id.Length > 0 && byMessage.TryGetValue(key, out call)
+                && (sent ? call.Socket == SocketWay.Received && call.Request == null : call.Socket == SocketWay.Sent && call.Response == null))
+            {
+                // The answer to a message already listed.
+                byMessage.Remove(key);
+                waiting.Remove(call);
+                if (sent) call.Request = part; else call.Response = part;
+                call.NoResponse = false;
+                if (box.Time.HasValue && call.Started.HasValue) call.ElapsedMs = (long)Math.Max(0, (box.Time.Value - call.Started.Value).TotalMilliseconds);
+                if (!sent)
+                {
+                    call.Note = State(json);
+                    string status = Field(Child(json, "data"), "status");
+                    if (status.Length > 0 && status != "Accepted") call.Successful = false;
+                }
+                call.Changed();
+                if (!changed.Contains(call)) changed.Add(call);
+                return;
+            }
+
+            bool answer = Field(json, "msgType") == "resp";
+            call = new Exchange
+            {
+                Socket = sent ? SocketWay.Sent : SocketWay.Received, Action = action.Length > 0 ? action : "消息", Heartbeat = heartbeat, Answer = answer,
+                Process = box.Process, Thread = box.Thread, Url = address, Started = box.Time, Source = source, Note = State(json)
+            };
+            if (sent) call.Request = part; else call.Response = part;
+            if (id.Length > 0 && !answer) byMessage[key] = call;
+            if (sent && !answer) waiting.Add(call);
+            if (!sent && !answer && !partial) Compare(call, json);
+            changed.Add(call);
+        }
+
+        private void GiveUp(DateTime? before, List<Exchange> changed)
+        {
+            foreach (Exchange call in waiting.Where(item => before == null || item.Started < before).ToArray())
+            {
+                waiting.Remove(call);
+                call.NoResponse = true;
+                call.Changed();
+                if (!changed.Contains(call)) changed.Add(call);
+            }
+        }
+
+        private static JsonNode Child(JsonNode node, string name)
+        {
+            return node == null ? null : node.Children.FirstOrDefault(item => item.Name == name);
+        }
+
+        private static string Field(JsonNode node, string name)
+        {
+            JsonNode child = Child(node, name);
+            return child == null || child.Type == JsonNode.Kind.Object || child.Type == JsonNode.Kind.Array || child.Text == "null" ? "" : child.Text ?? "";
+        }
+
+        // The word that tells a message from the next one like it: the charger's state, or whether it was accepted.
+        private static string State(JsonNode json)
+        {
+            JsonNode data = Child(json, "data");
+            foreach (string name in new[] { "runStatus", "status", "orderStatus" })
+            {
+                JsonNode child = Child(data, name);
+                if (child != null && child.Type == JsonNode.Kind.String && child.Text.Length > 0) return child.Text;
+            }
+            return "";
+        }
+
+        // ---- what changed since the push before ----
+
+        private void Compare(Exchange call, JsonNode json)
+        {
+            JsonNode data = Child(json, "data");
+            if (data == null || data.Type != JsonNode.Kind.Object) return;
+            string key = call.Action + "|" + Field(data, "cpId") + "|" + Field(data, "meterId") + "|" + Field(data, "connectorNum");
+            JsonNode before;
+            lastPush.TryGetValue(key, out before);
+            lastPush[key] = data;
+            if (before == null) return;
+            var found = new List<SocketChange>();
+            Compare(before, data, "", found);
+            // States first: they are what the page reacts to.
+            call.Changes = found.OrderBy(item => item.Name.EndsWith("Status", StringComparison.OrdinalIgnoreCase) || item.Name == "inOccupied" ? 0 : 1).ToList();
+            call.Marks = Places(json, call.Response.Body, new HashSet<JsonNode>(found.Where(item => item.Node != null).Select(item => item.Node)));
+        }
+
+        private static void Compare(JsonNode before, JsonNode after, string path, List<SocketChange> found)
+        {
+            if (before.Type == JsonNode.Kind.Object && after.Type == JsonNode.Kind.Object)
+            {
+                foreach (JsonNode child in after.Children)
+                {
+                    JsonNode old = Child(before, child.Name);
+                    string place = path.Length > 0 ? path + "." + child.Name : child.Name;
+                    if (old == null) found.Add(new SocketChange { Path = place, Name = child.Name, Old = "没有", New = Show(child), Node = child });
+                    else Compare(old, child, place, found);
+                }
+                foreach (JsonNode child in before.Children.Where(item => Child(after, item.Name) == null))
+                    found.Add(new SocketChange { Path = path.Length > 0 ? path + "." + child.Name : child.Name, Name = child.Name, Old = Show(child), New = "没有" });
+                return;
+            }
+            bool arrays = before.Type == JsonNode.Kind.Array && after.Type == JsonNode.Kind.Array;
+            if (arrays && before.Children.Count == after.Children.Count)
+            {
+                for (int index = 0; index < after.Children.Count; index++) Compare(before.Children[index], after.Children[index], path + "[" + index + "]", found);
+                return;
+            }
+            if (!arrays && before.Type == after.Type && before.Text == after.Text) return;
+            decimal was, now;
+            if (before.Type == JsonNode.Kind.Number && after.Type == JsonNode.Kind.Number
+                && Decimal.TryParse(before.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out was)
+                && Decimal.TryParse(after.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out now) && was == now) return;
+            string name = path.Substring(path.LastIndexOf('.') + 1);
+            found.Add(new SocketChange { Path = path, Name = name, Old = Show(before), New = Show(after), Node = after });
+        }
+
+        private static string Show(JsonNode node)
+        {
+            if (node.Type == JsonNode.Kind.Object) return "{…}";
+            if (node.Type == JsonNode.Kind.Array) return node.Children.Count + " 项";
+            string text = node.Text ?? "";
+            if (node.Type == JsonNode.Kind.String && text.Length == 0) return "空";
+            return text.Length > 40 ? text.Substring(0, 40) + "…" : text;
+        }
+
+        // Where the changed fields stand in the formatted text: from the name to the end of its line. The keys of the
+        // text and the named values of the tree come in the same order.
+        private static List<JsonSpan> Places(JsonNode json, string body, HashSet<JsonNode> nodes)
+        {
+            var places = new List<JsonSpan>();
+            if (nodes.Count == 0) return places;
+            List<JsonSpan> spans;
+            string text = JsonText.Pretty(body, out spans);
+            var named = new List<JsonNode>();
+            Collect(json, named);
+            JsonSpan[] keys = spans.Where(item => item.Kind == JsonTokenKind.Key).ToArray();
+            if (text == null || keys.Length != named.Count) return places;
+            for (int index = 0; index < keys.Length; index++)
+            {
+                if (!nodes.Contains(named[index])) continue;
+                int end = text.IndexOf('\n', keys[index].Start);
+                places.Add(new JsonSpan { Start = keys[index].Start, Length = (end < 0 ? text.Length : end) - keys[index].Start });
+            }
+            return places;
+        }
+
+        private static void Collect(JsonNode node, List<JsonNode> named)
+        {
+            foreach (JsonNode child in node.Children)
+            {
+                if (node.Type == JsonNode.Kind.Object) named.Add(child);
+                Collect(child, named);
+            }
+        }
+
+        // ---- the connection ----
+
+        private void AcceptLink(Box box, List<Exchange> changed)
+        {
+            string text = box.Text.Trim();
+            Match attempt;
+            if (text.StartsWith("mWbSocketUrl=", StringComparison.Ordinal))
+            {
+                address = text.Substring(13).Trim();
+                addressBox = box;
+            }
+            else if ((attempt = Attempt.Match(text)).Success)
+            {
+                var part = new HttpPart { Time = box.Time, Url = address };
+                if (addressBox != null) part.Raw.AddRange(addressBox.Raw);
+                addressBox = null;
+                part.Raw.AddRange(box.Raw);
+                // WSManager counts down from 5: 5 is the first try.
+                int left = Int32.Parse(attempt.Groups[1].Value);
+                connecting = new Exchange
+                {
+                    Socket = SocketWay.Link, Action = "正在连接", Note = left < 5 ? "第 " + (5 - left) + " 次重试" : "",
+                    Process = box.Process, Thread = box.Thread, Url = address, Started = box.Time, Source = source, Request = part
+                };
+                Connected = false;
+                heartbeatMissed = false;
+                changed.Add(connecting);
+            }
+            else if (text.StartsWith("连接成功", StringComparison.Ordinal))
+            {
+                Exchange call = Connection(box, changed);
+                call.Action = "已连接";
+                call.Successful = true;
+                SetLink(true, box.Time);
+            }
+            else if (text.StartsWith("isReceivePong : false", StringComparison.Ordinal)) heartbeatMissed = true;
+            else if (text.StartsWith("onFailure", StringComparison.Ordinal) || text.StartsWith("onClosed", StringComparison.Ordinal))
+            {
+                string reason = text.StartsWith("onFailure", StringComparison.Ordinal) ? text.Substring(9).TrimStart('！', '!').Trim() : "";
+                if (reason == "null") reason = "";
+                bool opening = connecting != null && connecting.Process == box.Process;
+                Exchange call = Connection(box, changed);
+                // OkHttp says this when the app itself closed the connection (WSManager.disconnect), not the server or the network.
+                bool byApp = reason == "Socket closed" || reason == "Canceled";
+                call.Note = "";
+                call.ElapsedMs = null;
+                if (byApp && heartbeatMissed) { call.Action = "连接断开"; call.Error = "心跳没有回应，App 断开重连"; }
+                else if (byApp) { call.Action = "App 断开连接"; call.Note = reason; call.Successful = true; }
+                else { call.Action = opening ? "连接失败" : "连接断开"; call.Error = reason.Length > 0 ? reason : "服务器或网络断开"; }
+                call.Changed();
+                heartbeatMissed = false;
+                SetLink(false, box.Time);
+                GiveUp(null, changed);
+            }
+        }
+
+        private Exchange Connection(Box box, List<Exchange> changed)
+        {
+            Exchange call = connecting != null && connecting.Process == box.Process ? connecting : null;
+            connecting = null;
+            if (call == null)
+                call = new Exchange { Socket = SocketWay.Link, Process = box.Process, Thread = box.Thread, Url = address, Started = box.Time, Source = source };
+            else if (box.Time.HasValue && call.Started.HasValue) call.ElapsedMs = (long)Math.Max(0, (box.Time.Value - call.Started.Value).TotalMilliseconds);
+            call.Response = new HttpPart { Time = box.Time, Url = address };
+            call.Response.Raw.AddRange(box.Raw);
+            call.Changed();
+            changed.Add(call);
+            return call;
+        }
+
+        private void SetLink(bool connected, DateTime? time)
+        {
+            Connected = connected;
+            LinkTime = time;
+        }
+    }
+}

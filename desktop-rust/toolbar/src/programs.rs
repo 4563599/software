@@ -37,6 +37,16 @@ pub fn assistant_window() -> HWND {
     unsafe { FindWindowW(class.as_ptr(), null()) }
 }
 
+pub fn minimize_assistant() -> bool {
+    let window = assistant_window();
+    unsafe {
+        !window.is_null()
+            && IsWindowVisible(window) != 0
+            && IsIconic(window) == 0
+            && ShowWindowAsync(window, SW_MINIMIZE) != 0
+    }
+}
+
 pub fn open_assistant() -> Result<String, String> {
     let mut window = assistant_window();
     if window.is_null() {

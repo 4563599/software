@@ -776,7 +776,9 @@ impl Bar {
                 }
                 AGAIN if accept_press(busy, self.ended, time) => {
                     if self.assistant.as_ref().is_some_and(|b| b.win == l as HWND) {
-                        self.start(0, art::OPENING, programs::open_assistant);
+                        if !programs::minimize_assistant() {
+                            self.start(0, art::OPENING, programs::open_assistant);
+                        }
                     } else if self.recent.button.win == l as HWND {
                         self.again();
                     }
@@ -952,7 +954,14 @@ pub fn run(app: App, test: bool) -> Result<(), String> {
         let home = if test { None } else { Home::of(&app) };
         let recent = Recent::new(win, STYLE, &settings)?;
         let assistant = (test || programs::assistant_exe().is_file())
-            .then(|| Round::new(win, STYLE, "DesktopToolsRust.Assistant", "打开 Claude 助手"))
+            .then(|| {
+                Round::new(
+                    win,
+                    STYLE,
+                    "DesktopToolsRust.Assistant",
+                    "打开或最小化 Claude 助手",
+                )
+            })
             .transpose()?;
         let mut bar = Bar {
             app,

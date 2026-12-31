@@ -132,7 +132,7 @@ def visible(name):
 
 
 def assistant(bar):
-    """The fixed button starts only the fixture, then brings the same window back."""
+    """The fixed button starts only the fixture and toggles the same window."""
     button = window(ASSISTANT)
     left, top, *_ = rect(bar.window)
     assert rect(button) == (left + 12, top - 38, 44, 44)
@@ -141,8 +141,10 @@ def assistant(bar):
     click(button, 22, 22)
     one = window(PROFILE)
     until(lambda: not bar.card() and bar.point(button) == OPEN, "assistant open")
-    user.ShowWindow(one, 6)
+    assert not user.IsIconic(one)
+    click(button, 22, 22)
     until(lambda: user.IsIconic(one), "assistant minimized")
+    assert bar.point(button) == OPEN
     click(button, 22, 22)
     until(lambda: not user.IsIconic(one) and not bar.card(), "assistant restored")
     assert visible(PROFILE) == [one] and not bar.shown()

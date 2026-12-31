@@ -104,15 +104,26 @@ try {
     }
     Write-RecentPicture -Size 44 -Draw {
         Draw-RoundFrame
-        $icon = [Drawing.Image]::FromFile((Join-Path $PSScriptRoot '..\..\help\claude\assets\claude-assistant.png'))
+        # Lucide Bot (desktop/t-notes/client/web/LUCIDE-LICENSE.txt), 24 px at 1:1.
+        $orange = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(207, 70, 27))
+        $pen = [Drawing.Pen]::new([Drawing.Color]::White, 2)
+        $head = New-ToolbarRoundedPath -X 4 -Y 8 -Size 16 -Height 12 -Radius 2
         try {
-            $graphics.InterpolationMode = 'HighQualityBicubic'
-            $brush = [Drawing.TextureBrush]::new($icon)
-            $brush.TranslateTransform(5, 5)
-            $brush.ScaleTransform((34.0 / $icon.Width), (34.0 / $icon.Height))
-            $graphics.FillEllipse($brush, 6, 6, 32, 32)
-            $brush.Dispose()
-        } finally { $icon.Dispose() }
+            $graphics.FillEllipse($orange, 6, 6, 32, 32)
+            $graphics.TranslateTransform(10, 10)
+            $pen.StartCap = $pen.EndCap = 'Round'
+            $graphics.DrawLine($pen, 12, 8, 12, 4)
+            $graphics.DrawLine($pen, 12, 4, 8, 4)
+            $graphics.DrawPath($pen, $head)
+            $graphics.DrawLine($pen, 2, 14, 4, 14)
+            $graphics.DrawLine($pen, 20, 14, 22, 14)
+            $graphics.DrawLine($pen, 9, 13, 9, 15)
+            $graphics.DrawLine($pen, 15, 13, 15, 15)
+        } finally {
+            $head.Dispose()
+            $pen.Dispose()
+            $orange.Dispose()
+        }
     }
     $glyphFont = [Drawing.Font]::new('Segoe MDL2 Assets', 17, [Drawing.GraphicsUnit]::Pixel)
     $glyphFormat = [Drawing.StringFormat]::new()

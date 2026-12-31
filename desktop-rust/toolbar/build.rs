@@ -6,7 +6,6 @@ fn main() {
         "render.ps1",
         "../../desktop/codex-floating-button.ps1",
         "../../desktop/icons/codex-c-1024.png",
-        "../../help/claude/assets/claude-assistant.png",
         "../../desktop/dev-tools/text.json",
     ] {
         println!("cargo:rerun-if-changed={path}");

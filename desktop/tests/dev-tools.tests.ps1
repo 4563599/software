@@ -1138,7 +1138,11 @@ try{
  if($netHits.Count -ne 0 -or $netWindow.GetType().GetField('findCount',$netFlags).GetValue($netWindow).Text.Length -eq 0){throw 'Network log window: a word of another call must not be found in the picked one.'}
  $netFind.Text=''
  # WebSocket beside HTTP: one time line, newest first, at most a second apart in a row; heartbeats only when asked for.
+ # The column is off when the window opens: calls only, the messages are kept and show as soon as the switch is ticked.
+ $netShowSockets=$netWindow.GetType().GetField('showSockets',$netFlags).GetValue($netWindow)
  $netWindow.ImportLog($wsLines.ToArray(),'ws.log')
+ if($netShowSockets.Checked -or $netWindow.ShownCalls.Count -ne 5 -or $netWindow.ShownSockets.Count -ne 0 -or $netWindow.ShownRows.Count -ne 5){throw "Network log window: WebSocket messages must stay hidden until asked for, got $($netWindow.ShownSockets.Count) in $($netWindow.ShownRows.Count) rows."}
+ $netShowSockets.Checked=$true
  if($netWindow.ShownCalls.Count -ne 5 -or $netWindow.ShownSockets.Count -ne 8){throw "Network log window: expected 5 calls and 8 messages, got $($netWindow.ShownCalls.Count) and $($netWindow.ShownSockets.Count)."}
  $netRows=($netWindow.ShownRows|ForEach-Object{$(if($_.Call){$_.Call.Url -replace '^.*/|\?.*$',''}else{'-'})+'+'+$(if($_.Socket){$_.Socket.Started.ToString('ss.f')}else{'-'})}) -join ' '
  if($netRows -ne '-+30.0 -+20.0 -+09.5 -+09.0 -+07.0 login+- second+03.2 first+- slow+01.1 items+00.1'){throw "Network log window: the two columns are not on one time line: $netRows"}
@@ -1155,6 +1159,10 @@ try{
  $netWindow.GetType().GetField('failedOnly',$netFlags).GetValue($netWindow).Checked=$true
  if($netWindow.ShownSockets.Count -ne 2){throw "Network log window: only-failed should leave the break and the unanswered message, got $($netWindow.ShownSockets.Count)."}
  $netWindow.GetType().GetField('failedOnly',$netFlags).GetValue($netWindow).Checked=$false
+ # Switched off with a message picked: the newest call is shown instead.
+ [void]$netPick.Invoke($netWindow,@(4,1))
+ $netShowSockets.Checked=$false
+ if($netWindow.ShownRows.Count -ne 5 -or $netSelected.GetValue($netWindow) -ne $netWindow.ShownCalls[0]){throw 'Network log window: switching WebSocket off must go back to the newest call.'}
  $netWindow.Close()
 }finally{[Codex.NetLog.NetLogWindow]::Prepare=$null;$netOwner.Close();Remove-Item -LiteralPath $netHistory -ErrorAction SilentlyContinue}
 

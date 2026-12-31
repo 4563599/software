@@ -39,6 +39,7 @@ namespace Codex.NetLog
     // Layout (the user's pick, 2026-12-04, "方案一"): the calls on the left, newest first; on the right a summary of the
     // picked call and, below it, the request and the response side by side. Since 2026-12-31 the WebSocket messages
     // stand in a second column between the two, on one time line with the calls: what happened together shares a row.
+    // That column shows only while "显示 WebSocket" is ticked; it is off whenever the window opens.
     public sealed class NetLogWindow : Form
     {
         private static readonly Dictionary<string, NetLogWindow> Windows = new Dictionary<string, NetLogWindow>();
@@ -169,6 +170,10 @@ namespace Codex.NetLog
         private readonly Label status = TextLabel("", Small, Muted);
         private readonly ListBox list = new ListBox();
         private readonly Label count = TextLabel("0 条", Small, Muted);
+        private readonly CheckBox showSockets = new CheckBox { Text = "显示 WebSocket", AutoSize = true, Font = Body, Margin = new Padding(4, 7, 8, 0) };
+        private TableLayoutPanel columns;
+        private TableLayoutPanel heads;
+        private Control socketHead;
         private readonly Label socketCount = TextLabel("0 条", Small, Muted);
         private readonly CheckBox heartbeats = new CheckBox { Text = "心跳", AutoSize = true, Font = Small, ForeColor = Muted, Margin = new Padding(4, 6, 0, 0) };
         private readonly Label socketStatus = new Label { AutoSize = true, Font = Small, Margin = new Padding(0, 5, 16, 0) };
@@ -211,7 +216,7 @@ namespace Codex.NetLog
             var area = owner != null ? Screen.FromControl(owner).WorkingArea : Screen.PrimaryScreen.WorkingArea;
             window.StartPosition = FormStartPosition.Manual;
             window.MinimumSize = new Size(Math.Min(1120, area.Width - 32), Math.Min(620, area.Height - 28));
-            window.Size = new Size(Math.Min(1600, area.Width - 32), Math.Min(940, area.Height - 28));
+            window.Size = new Size(Math.Min(1440, area.Width - 32), Math.Min(940, area.Height - 28));
             window.Location = new Point(area.Left + (area.Width - window.Width) / 2, area.Top + (area.Height - window.Height) / 2);
             Windows[key] = window;
             window.FormClosed += delegate { Windows.Remove(key); };
@@ -301,8 +306,23 @@ namespace Codex.NetLog
             };
             failedOnly.CheckedChanged += delegate { RefreshList(); };
             heartbeats.CheckedChanged += delegate { RefreshList(); };
+            showSockets.CheckedChanged += delegate
+            {
+                // The picked message goes away with its column: back to the newest call.
+                if (!showSockets.Checked && LaneOf(selected) == 1) followNewest = true;
+                LayoutColumns();
+                RefreshList();
+                ShowCall(selected);
+            };
             var phoneLabel = new Label { AutoSize = true, Text = "实时采集：" + phone, Font = Body, ForeColor = Muted, Margin = new Padding(6, 7, 0, 0) };
-            tools.Controls.AddRange(new Control[] { projectLabel, projectBox, start, pause, clear, pasted, opened, search, failedOnly, phoneLabel });
+            tools.Controls.AddRange(new Control[] { projectLabel, projectBox, start, pause, clear, pasted, opened, search, failedOnly, showSockets, phoneLabel });
+            // In a narrow window the search box gives way, so both switches stay in reach.
+            int searchWidth = search.Width;
+            tools.SizeChanged += delegate
+            {
+                int others = tools.Padding.Horizontal + tools.Controls.Cast<Control>().Where(item => item != phoneLabel).Sum(item => item.Margin.Horizontal + (item == search ? 0 : item.Width));
+                search.Width = Math.Max(120, Math.Min(searchWidth, tools.ClientSize.Width - others));
+            };
             root.Controls.Add(tools, 0, 0);
             status.Padding = new Padding(14, 0, 0, 0);
             var states = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
@@ -312,12 +332,13 @@ namespace Codex.NetLog
             states.Controls.Add(socketStatus, 1, 0);
             root.Controls.Add(states, 0, 1);
 
-            var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(8, 0, 8, 8) };
+            columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(8, 0, 8, 8) };
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43));
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57));
             columns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             columns.Controls.Add(BuildList(), 0, 0);
             columns.Controls.Add(BuildDetail(), 1, 0);
+            LayoutColumns();
             root.Controls.Add(columns, 0, 2);
             Controls.Add(root);
             EnableFileDrop(this);
@@ -325,6 +346,7 @@ namespace Codex.NetLog
             tips.SetToolTip(copyCurl, "复制成 curl 命令（Git Bash 里可以直接运行），带上日志里的请求头和请求体");
             tips.SetToolTip(rawButton, "看这次请求在 logcat 里的原始行");
             tips.SetToolTip(failedOnly, "HTTP：状态码 400 以上、接口返回 result: false 或请求出错（超时、断网）\nWebSocket：连接失败、断线，或发出去没有收到回复");
+            tips.SetToolTip(showSockets, "在 HTTP 旁边多显示一列 WebSocket 消息，按时间和请求对齐。\n不勾选时也在记录，随时勾上都能看到前面的消息");
             tips.SetToolTip(heartbeats, "显示心跳：App 每 30 秒发一次，确认连接还在，平时不显示");
             tips.SetToolTip(socketStatus, "从 App 的日志里看出来的 WebSocket 连接状态");
             SetCueBanner(search, "搜索 URL、参数、返回内容（空格分隔多个词）");
@@ -387,7 +409,7 @@ namespace Codex.NetLog
             layout.BackColor = Paper;
             Rows(layout, 34, 0);
             // The two column headings stand over the two halves of the list below (its scroll bar left out).
-            var heads = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty, Padding = new Padding(0, 0, SystemInformation.VerticalScrollBarWidth + 2, 0) };
+            heads = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty, Padding = new Padding(0, 0, SystemInformation.VerticalScrollBarWidth + 2, 0) };
             heads.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, (float)(CallLane * 100)));
             heads.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, (float)(100 - CallLane * 100)));
             heads.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -396,7 +418,8 @@ namespace Codex.NetLog
             followButton.Margin = new Padding(0, 0, 6, 2);
             followButton.Click += delegate { followNewest = true; UpdateFollowButton(); SelectCall(Newest(LaneOf(selected))); };
             heads.Controls.Add(LaneHead("HTTP", followButton, count, new Padding(0, 0, LaneGap, 0)), 0, 0);
-            heads.Controls.Add(LaneHead("WebSocket", heartbeats, socketCount, new Padding(LaneGap, 0, 0, 0)), 1, 0);
+            socketHead = LaneHead("WebSocket", heartbeats, socketCount, new Padding(LaneGap, 0, 0, 0));
+            heads.Controls.Add(socketHead, 1, 0);
             layout.Controls.Add(heads, 0, 0);
             list.Dock = DockStyle.Fill;
             list.IntegralHeight = false;
@@ -431,6 +454,21 @@ namespace Codex.NetLog
             list.Resize += delegate { list.Invalidate(); };
             layout.Controls.Add(list, 0, 1);
             return layout;
+        }
+
+        // One column of calls, or calls and messages side by side with more room for the list.
+        private void LayoutColumns()
+        {
+            bool both = showSockets.Checked;
+            columns.SuspendLayout();
+            columns.ColumnStyles[0].Width = both ? 43 : 27;
+            columns.ColumnStyles[1].Width = both ? 57 : 73;
+            heads.ColumnStyles[0].Width = both ? (float)(CallLane * 100) : 100;
+            heads.ColumnStyles[1].Width = both ? (float)(100 - CallLane * 100) : 0;
+            socketHead.Visible = both;
+            socketStatus.Visible = both;
+            columns.ResumeLayout(true);
+            list.Invalidate();
         }
 
         private static Control LaneHead(string name, Control extra, Label total, Padding margin)
@@ -553,7 +591,7 @@ namespace Codex.NetLog
             {
                 statusShown = true;
                 if (reader.FilteredPackage != null)
-                    SetStatus("实时读取中 · 只读 " + reader.FilteredPackage + " 的 HTTP 和 WebSocket 日志（包括手机日志缓存里已有的）", false);
+                    SetStatus("实时读取中 · 只读 " + reader.FilteredPackage + " 的网络日志（包括手机日志缓存里已有的）", false);
                 else if (!String.IsNullOrEmpty(project.Package))
                     SetStatus("手机上没找到 " + project.Package + "，正在读取所有 App 的网络日志", false);
             }
@@ -808,7 +846,7 @@ namespace Codex.NetLog
             string[] terms = SearchTerms();
             Func<Exchange, bool> wanted = call => (!failedOnly.Checked || call.Failed) && terms.All(term => call.SearchText.Contains(term));
             shown = calls.Where(wanted).OrderByDescending(SortTime).ThenByDescending(call => call.Id).ToArray();
-            var kept = sockets.Where(call => heartbeats.Checked || !call.Heartbeat || call.Failed).ToArray();
+            var kept = !showSockets.Checked ? new Exchange[0] : sockets.Where(call => heartbeats.Checked || !call.Heartbeat || call.Failed).ToArray();
             // Messages of the same moment: the one logged later is the newer one.
             shownSockets = kept.Where(wanted).Reverse().OrderByDescending(SortTime).ToArray();
             count.Text = shown.Length == calls.Count ? calls.Count + " 条" : shown.Length + " / " + calls.Count + " 条";
@@ -859,7 +897,7 @@ namespace Codex.NetLog
 
         private int LaneEdge()
         {
-            return (int)(list.ClientSize.Width * CallLane);
+            return showSockets.Checked ? (int)(list.ClientSize.Width * CallLane) : list.ClientSize.Width;
         }
 
         private void PickRow(int index, int lane)
@@ -911,6 +949,13 @@ namespace Codex.NetLog
             var row = (TimeRow)list.Items[args.Index];
             var g = args.Graphics;
             var bounds = args.Bounds;
+            if (!showSockets.Checked)
+            {
+                using (var back = new SolidBrush(Paper)) g.FillRectangle(back, bounds);
+                using (var line = new Pen(Border)) g.DrawLine(line, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
+                if (row.Call != null) DrawCall(g, row.Call, bounds);
+                return;
+            }
             int edge = LaneEdge();
             var left = new Rectangle(bounds.Left, bounds.Top, edge - LaneGap / 2 - bounds.Left, bounds.Height);
             var right = Rectangle.FromLTRB(edge + LaneGap / 2, bounds.Top, bounds.Right, bounds.Bottom);
@@ -1397,10 +1442,10 @@ namespace Codex.NetLog
             rawButton.Text = rawMode ? "返回解析视图" : "原始日志";
             if (!any)
             {
-                bool none = calls.Count == 0 && sockets.Count == 0;
+                bool none = calls.Count == 0 && (!showSockets.Checked || sockets.Count == 0);
                 title.Text = none ? "还没有网络请求" : "选择左边的一条记录";
                 outcome.Visible = false;
-                url.Text = none ? "在手机上操作 App，它的 HTTP 请求和 WebSocket 消息会按时间列在左边；也可以粘贴日志、打开日志文件，或把文件拖进窗口。" : "";
+                url.Text = none ? "在手机上操作 App，它的网络请求会按时间列在左边；也可以粘贴日志、打开日志文件，或把文件拖进窗口。" : "";
                 info.Text = "";
                 FitUrl();
                 rawBox.Visible = false;
